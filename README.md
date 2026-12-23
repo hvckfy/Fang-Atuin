@@ -2,7 +2,7 @@
 
 An experimental, independent implementation of the Atuin sync server using the [Fang](https://github.com/hvckfy/Rattle-Fang) HTTP framework and Rattle.
 
-The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0). The goal is to preserve the unchanged upstream client protocol and existing database semantics, then measure comparable server workloads. The project is not yet a replacement for Atuin and is not affiliated with upstream.
+The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0), exact [source commit d57805f](https://github.com/atuinsh/atuin/commit/d57805f70157da858c3d7fb6644315cc7720f1dc). The goal is to preserve the unchanged upstream client protocol and existing database semantics, then measure comparable server workloads. The project is not yet a replacement for Atuin and is not affiliated with upstream.
 
 ## Initial candidate
 
@@ -19,7 +19,7 @@ curl --fail http://127.0.0.1:8888/healthz
 
 The example requires an existing compiler/source checkout at the pinned revision; the [hosted workflow](.github/workflows/ci.yml) is the authoritative reproducible setup. No production data, credentials or encryption keys should be supplied. Client-side encryption remains the responsibility of the upstream client.
 
-[Plan](PLAN.md) | [Engineering rules](AGENTS.md) | [Protocol inventory](docs/PROTOCOL.md)
+[Plan](PLAN.md) | [Engineering rules](AGENTS.md) | [Contributing](CONTRIBUTING.md) | [Protocol inventory](docs/PROTOCOL.md)
 
 ## License
 

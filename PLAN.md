@@ -1,6 +1,6 @@
 # Implementation plan
 
-Compatibility baseline: [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0), unchanged client and existing database behavior. Pinned Fang checkout `c5d498fbbc7fc35e201fe0165bd4201da0b2f571` (module version 0.2.0); Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56`, Bazel 9.3.1.
+Compatibility baseline: [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0), source commit `d57805f70157da858c3d7fb6644315cc7720f1dc`, unchanged client and existing database behavior. Pinned Fang checkout `c5d498fbbc7fc35e201fe0165bd4201da0b2f571` (module version 0.2.0); Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56`, Bazel 9.3.1.
 
 | Stage | Acceptance | Tracking |
 |---|---|---|
