@@ -2,8 +2,25 @@
 
 An experimental, independent implementation of the Atuin sync server using the [Fang](https://github.com/hvckfy/Rattle-Fang) HTTP framework and Rattle.
 
-The initial compatibility reference is upstream [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0). The goal is to preserve the unchanged upstream client protocol and existing database semantics, then measure comparable server workloads. The project is not yet a replacement for Atuin; it is not affiliated with upstream.
+The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0). The goal is to preserve the unchanged upstream client protocol and existing database semantics, then measure comparable server workloads. The project is not yet a replacement for Atuin and is not affiliated with upstream.
 
-No production data, credentials or encryption keys should be supplied to experimental builds. Client-side encryption remains the responsibility of the upstream client.
+## Initial candidate
 
-Upstream Atuin is MIT-licensed. Retain its license and copyright notice wherever upstream material is adapted. See the implementation plan and verification notes as they become available.
+This first code slice serves only `GET /healthz` and `HEAD /healthz` over HTTP/1.1 at `127.0.0.1:8888`. It responds with the upstream health shape, media type and two protocol headers. It does not open a database, implement registration or sync, negotiate capabilities, or imply production readiness. It cannot replace a live upstream server. Hosted build and socket fixture evidence is pending for the initial candidate.
+
+Use Bazel 9.3.1 and the pinned Rattle toolchain in [MODULE.bazel](MODULE.bazel):
+
+```sh
+bazel build --override_module="rattle=$RATTLE_WORKSPACE" //:fang_atuin
+./bazel-bin/fang_atuin
+# In another terminal:
+curl --fail http://127.0.0.1:8888/healthz
+```
+
+The example requires an existing compiler/source checkout at the pinned revision; the [hosted workflow](.github/workflows/ci.yml) is the authoritative reproducible setup. No production data, credentials or encryption keys should be supplied. Client-side encryption remains the responsibility of the upstream client.
+
+[Plan](PLAN.md) | [Engineering rules](AGENTS.md) | [Protocol inventory](docs/PROTOCOL.md)
+
+## License
+
+MIT. This independent project is informed by the protocol and source of upstream Atuin v18.29.0; upstream copyright and permission notice are retained in [LICENSE](LICENSE). Fang is an independently licensed Apache-2.0 dependency. No upstream Rust source is copied into this initial implementation.

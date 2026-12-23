@@ -1,0 +1,14 @@
+#![dialect(Rust)]
+
+use fang::ConcurrentConfig;
+use std::io;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+fn main() -> io::Result<()> {
+    // Loopback only. No database or credential configuration is accepted.
+    fang_atuin_core::application()?.run_concurrent_on(
+        "127.0.0.1:8888", &AtomicBool::new(false),
+        ConcurrentConfig { workers: 2, queue_capacity: 128, drain_timeout: Duration::ZERO },
+    )
+}
