@@ -6,7 +6,7 @@ The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh
 
 ## Initial candidate
 
-This first code slice serves only `GET /healthz` and `HEAD /healthz` over HTTP/1.1 at `127.0.0.1:8888`. It responds with the upstream health shape, media type and two protocol headers. It does not open a database, implement registration or sync, negotiate capabilities, or imply production readiness. It cannot replace a live upstream server. Hosted build and socket fixture evidence is pending for the initial candidate.
+This first code slice serves only `GET /healthz` and `HEAD /healthz` over HTTP/1.1 at `127.0.0.1:8888`. It responds with the upstream health shape, media type and two protocol headers. GET has Content-Length 20; the pinned Fang transport omits Content-Length on HEAD, a known HTTP metadata difference pending reconciliation. It does not open a database, implement registration or sync, negotiate capabilities, or imply production readiness. It cannot replace a live upstream server. Hosted build and socket fixture evidence is pending for the initial candidate.
 
 Use Bazel 9.3.1 and the pinned Rattle toolchain in [MODULE.bazel](MODULE.bazel):
 

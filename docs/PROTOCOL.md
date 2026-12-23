@@ -4,7 +4,7 @@ Reference: Atuin [v18.29.0 router](https://github.com/atuinsh/atuin/blob/d57805f
 
 | Method and path | Upstream contract to reproduce | Candidate |
 |---|---|---|
-| GET /healthz (HEAD via GET semantics) | 200 JSON `{"status":"healthy"}` (no trailing newline), application/json, outer headers `Atuin-Version: 18.29.0` and `X-Clacks-Overhead`. Not a database readiness probe. | Implemented; hosted checks pending |
+| GET /healthz (HEAD via GET semantics) | 200 JSON `{"status":"healthy"}` (no trailing newline), application/json, outer headers `Atuin-Version: 18.29.0` and `X-Clacks-Overhead`. Not a database readiness probe. | Implemented; hosted checks pending. Fang HEAD has no payload and omits Content-Length; metadata parity remains open. |
 | GET / | JSON index version and homage; optional configured fake_version | Planned |
 | GET /user/{username} | User lookup; missing user 404, server error 500 | Planned |
 | POST /register | Typed registration, registration policy, username validation, new password hash, transactional user/session, token response, optional webhook | Planned |
