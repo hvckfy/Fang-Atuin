@@ -61,11 +61,12 @@ impl Authenticator for FixtureTrust {
 }
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Fault { AfterCommitSend, BeforeTimingSend, CancelAfterInsertSend, ObserveMigrationTwenty }
+enum Fault { AfterCommitSend, BeforeTimingSend, CancelAfterInsertSend, ObserveMigrationTwenty, ObserveReadiness, CancelReadinessAtRelease }
 struct Trace {
     commits:AtomicUsize, timings:AtomicUsize, cut:AtomicUsize,
     complete_inserts:AtomicUsize, rollbacks:AtomicUsize, cancelled:AtomicBool,
     drop_token:AtomicUsize, drop_verified:AtomicUsize,
+    readiness_parses:AtomicUsize, readiness_forbidden:AtomicUsize, readiness_readonly:AtomicUsize,
 }
 struct FaultTransport {
     stream:TcpStream,
@@ -82,6 +83,35 @@ fn parse_eq(bytes:&[u8],sql:&[u8])->bool {
     bytes.len()>6+sql.len() && bytes[0]==b'P' && bytes[5]==0
         && &bytes[6..6+sql.len()]==sql && bytes[6+sql.len()]==0
 }
+// Diagnostic only for the fixed, actual hosted readiness call. This is
+// not an arbitrary SQL validator or production transport policy. The driver
+// emits the complete leading unnamed Parse as the first request slice.
+fn parse_sql(bytes:&[u8])->Option<&[u8]> {
+    if bytes.len()<=6 || bytes[0]!=b'P' || bytes[5]!=0 {return None;}
+    let mut end=6usize;
+    while end<bytes.len() && bytes[end]!=0 {end+=1;}
+    if end==bytes.len() || end==6 {None} else {Some(&bytes[6..end])}
+}
+fn contains_bytes(haystack:&[u8],needle:&[u8])->bool {
+    if needle.len()>haystack.len() {return false;}
+    for index in 0..=haystack.len()-needle.len() {
+        if &haystack[index..index+needle.len()]==needle {return true;}
+    }
+    false
+}
+const READY_READ_ONLY:&[u8]=b"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY";
+const READY_LEDGER_SELECT:&[u8]=b"SELECT version, description, success, checksum, execution_time FROM public._sqlx_migrations ORDER BY version LIMIT 65";
+fn readiness_parse_allowed(sql:&[u8])->bool {
+    if sql==b"BEGIN" || sql==b"ROLLBACK" || sql==READY_READ_ONLY
+        || sql==b"SET LOCAL search_path TO pg_catalog" || sql==b"SET LOCAL row_security TO off"
+        || sql==READY_LEDGER_SELECT {return true;}
+    // For the observed static queries require catalog-only reads (plus
+    // the one exact ledger projection above). The actual database also
+    // verifies repeatable-read/read-only settings in every snapshot.
+    (sql.starts_with(b"SELECT ") || sql.starts_with(b"SELECT\n") || sql.starts_with(b"WITH "))
+        && contains_bytes(sql,b"pg_catalog.")
+        && !contains_bytes(sql,b"FROM public.") && !contains_bytes(sql,b"JOIN public.")
+}
 impl Transport for FaultTransport {
     fn read_with_timeout(&mut self,buffer:&mut [u8],timeout:Duration)->io::Result<usize> {
         if self.armed && self.left==0 {
@@ -96,6 +126,27 @@ impl Transport for FaultTransport {
     fn write_with_timeout(&mut self,bytes:&[u8],timeout:Duration)->io::Result<usize> {
         if self.left==0 {
             self.inserting=parse_eq(bytes,INSERT_SQL);
+            if self.fault==Fault::CancelReadinessAtRelease
+                && parse_eq(bytes,b"SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8) AS unlocked") {
+                self.trace.cancelled.store(true,Ordering::SeqCst);
+            }
+            if (self.fault==Fault::ObserveReadiness || self.fault==Fault::CancelReadinessAtRelease)
+                && bytes.first()==Some(&b'Q') {
+                // A simple Query bypasses the observed fixed Parse profile.
+                self.trace.readiness_forbidden.fetch_add(1,Ordering::SeqCst);
+            }
+            if (self.fault==Fault::ObserveReadiness || self.fault==Fault::CancelReadinessAtRelease)
+                && bytes.first()==Some(&b'P') {
+                self.trace.readiness_parses.fetch_add(1,Ordering::SeqCst);
+                match parse_sql(bytes) {
+                    Some(sql) if readiness_parse_allowed(sql)=>{
+                        if sql==READY_READ_ONLY {
+                            self.trace.readiness_readonly.fetch_add(1,Ordering::SeqCst);
+                        }
+                    }
+                    _=>{self.trace.readiness_forbidden.fetch_add(1,Ordering::SeqCst);}
+                }
+            }
             if self.fault==Fault::ObserveMigrationTwenty {
                 if parse_eq(bytes,b"drop table if exists user_verification_token;") {
                     self.trace.drop_token.fetch_add(1,Ordering::SeqCst);
@@ -138,7 +189,8 @@ fn fault_session(database: &str, fault:Fault)->(Session<FaultTransport>,Arc<Trac
     socket.set_nodelay(true).unwrap();
     let trace=Arc::new(Trace{commits:AtomicUsize::new(0),timings:AtomicUsize::new(0),
         cut:AtomicUsize::new(0),complete_inserts:AtomicUsize::new(0),rollbacks:AtomicUsize::new(0),
-        cancelled:AtomicBool::new(false),drop_token:AtomicUsize::new(0),drop_verified:AtomicUsize::new(0)});
+        cancelled:AtomicBool::new(false),drop_token:AtomicUsize::new(0),drop_verified:AtomicUsize::new(0),
+        readiness_parses:AtomicUsize::new(0),readiness_forbidden:AtomicUsize::new(0),readiness_readonly:AtomicUsize::new(0)});
     let transport=FaultTransport{stream:socket,fault,left:0,armed:false,inserting:false,trace:trace.clone()};
     let session=Session::authenticate(transport,"fang_oracle",database,&mut FixtureTrust,
         Duration::from_secs(5),Duration::from_secs(5)).unwrap();
@@ -174,6 +226,52 @@ fn late_controls(admin:&mut Connection,database:&str,start:StartingProfile,prefi
     assert_eq!(inspect(database),22);
 }
 
+// Readiness is observed on a real dedicated session. The fixture never
+// logs SQL or row values; positive and negative probes count only actual
+// request classes, read-only snapshot and cleanup acknowledgements.
+fn final_probe(database:&str,expected_database:&str,expected:Option<ApplyProblem>,
+    snapshot:bool,pre_cancelled:bool) {
+    let (session,trace)=fault_session(database,Fault::ObserveReadiness);
+    if pre_cancelled {trace.cancelled.store(true,Ordering::SeqCst);}
+    let scope=Scope::from_trusted_identity(expected_database,"fang_oracle").unwrap();
+    let result=native::verify_final_pinned(session,&scope,Duration::from_secs(60),&trace.cancelled);
+    match expected {
+        None=>result.unwrap(),
+        Some(problem)=>{
+            let failure=apply_error(result.unwrap_err());
+            assert_eq!(failure.problem,problem);
+            assert!(!failure.created_ledger);
+            if snapshot {assert!(failure.lock_released);}
+        }
+    }
+    assert_eq!(trace.readiness_forbidden.load(Ordering::SeqCst),0);
+    assert_eq!(trace.commits.load(Ordering::SeqCst),0);
+    assert_eq!(trace.timings.load(Ordering::SeqCst),0);
+    assert_eq!(trace.complete_inserts.load(Ordering::SeqCst),0);
+    if snapshot {
+        assert_eq!(trace.readiness_readonly.load(Ordering::SeqCst),1);
+        assert_eq!(trace.rollbacks.load(Ordering::SeqCst),1);
+    } else {
+        assert_eq!(trace.readiness_readonly.load(Ordering::SeqCst),0);
+        assert_eq!(trace.rollbacks.load(Ordering::SeqCst),0);
+    }
+    if pre_cancelled {assert_eq!(trace.readiness_parses.load(Ordering::SeqCst),0);}
+    else {assert!(trace.readiness_parses.load(Ordering::SeqCst)>0);}
+}
+fn final_catalog_controls(admin:&mut Connection,database:&str,drifts:&[(&str,&str,&str)]) {
+    final_probe(database,database,None,true,false);
+    for (change,restore,witness) in drifts {
+        assert!(flag(admin,witness,&[]));
+        statement(admin,change);
+        assert!(!flag(admin,witness,&[]));
+        final_probe(database,database,Some(ApplyProblem::HistoricalSchemaRefused),true,false);
+        statement(admin,restore);
+        assert!(flag(admin,witness,&[]));
+        // Re-run the complete readiness profile after every restoration.
+        final_probe(database,database,None,true,false);
+    }
+}
+
 fn main() {
     let args:Vec<String>=std::env::args().collect();
     assert_eq!(args.len(),2);
@@ -192,6 +290,10 @@ fn main() {
         "late-p19"=>"fang_native_p19",
         "late-p21"=>"fang_native_p21",
         "late-rollback"|"late-rollback-retry"=>"fang_native_rollback",
+        "final-catalog"|"final-ok"|"final-dirty"|"final-checksum"|"final-description"|"final-timing"|"final-future"|"final-tombstone"=>"fang_native_final",
+        "final-prefix4"=>"fang_native_final_p04",
+        "final-prefix21"=>"fang_native_final_p21",
+        "final-empty"=>"fang_native_final_empty",
         _=>panic!("invalid isolated fixture case"),
     };
     let mut admin=connect(database);
@@ -373,6 +475,99 @@ fn main() {
         "late-rollback-retry"=>{
             assert_eq!(inspect(database),19);
             assert_eq!(run(database,StartingProfile::AuthorizedOriginalNineteen,22).unwrap().confirmed_prefix,22);
+            assert_eq!(inspect(database),22);
+        }
+        "final-catalog"=>{
+            assert_eq!(inspect(database),22);
+            final_catalog_controls(&mut admin,database,&[
+                ("ALTER TABLE public.store ALTER COLUMN tag DROP NOT NULL",
+                 "ALTER TABLE public.store ALTER COLUMN tag SET NOT NULL",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='public.store'::regclass AND attname='tag' AND attnotnull)"),
+                ("ALTER TABLE public.records ALTER COLUMN data DROP NOT NULL",
+                 "ALTER TABLE public.records ALTER COLUMN data SET NOT NULL",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='public.records'::regclass AND attname='data' AND attnotnull)"),
+                ("ALTER SEQUENCE public.history_user_id_seq INCREMENT BY 2",
+                 "ALTER SEQUENCE public.history_user_id_seq INCREMENT BY 1",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_sequence WHERE seqrelid='public.history_user_id_seq'::regclass AND seqincrement=1)"),
+                ("ALTER TABLE public.history ALTER COLUMN user_id SET DEFAULT nextval('public.history_user_id_seq'::regclass)",
+                 "ALTER TABLE public.history ALTER COLUMN user_id DROP DEFAULT",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='public.history'::regclass AND attname='user_id' AND NOT atthasdef)"),
+                ("ALTER TABLE public.users ENABLE ROW LEVEL SECURITY",
+                 "ALTER TABLE public.users DISABLE ROW LEVEL SECURITY",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class WHERE oid='public.users'::regclass AND NOT relrowsecurity)"),
+                ("ALTER TYPE public.event_type RENAME VALUE 'create' TO 'fixture_changed'",
+                 "ALTER TYPE public.event_type RENAME VALUE 'fixture_changed' TO 'create'",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_enum WHERE enumtypid='public.event_type'::regtype AND enumlabel='create')"),
+                ("CREATE TABLE public.total_history_count_user(id bigint)",
+                 "DROP TABLE public.total_history_count_user",
+                 "SELECT pg_catalog.to_regclass('public.total_history_count_user') IS NULL"),
+                ("CREATE FUNCTION public.user_history_count() RETURNS trigger LANGUAGE plpgsql AS $fixture$BEGIN RETURN NEW; END;$fixture$",
+                 "DROP FUNCTION public.user_history_count()",
+                 "SELECT pg_catalog.to_regprocedure('public.user_history_count()') IS NULL"),
+                ("ALTER TABLE public.store ADD CONSTRAINT fixture_check CHECK (idx>=0)",
+                 "ALTER TABLE public.store DROP CONSTRAINT fixture_check",
+                 "SELECT NOT EXISTS(SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid='public.store'::regclass AND conname='fixture_check')"),
+            ]);
+            final_probe(database,"fang_native_final_p04",Some(ApplyProblem::Operation(AdapterError::Identity)),false,false);
+            final_probe(database,database,Some(ApplyProblem::Operation(AdapterError::Cancelled)),false,true);
+            // Cancel during the actual cleanup unlock request. The adapter
+            // must still acknowledge cleanup, but no readiness may escape.
+            let (session,trace)=fault_session(database,Fault::CancelReadinessAtRelease);
+            let scope=Scope::from_trusted_identity(database,"fang_oracle").unwrap();
+            assert_eq!(native::verify_final_pinned(session,&scope,Duration::from_secs(60),&trace.cancelled).unwrap_err(),
+                Error::FinalObservationCancelled);
+            assert!(trace.cancelled.load(Ordering::SeqCst));
+            assert_eq!(trace.readiness_forbidden.load(Ordering::SeqCst),0);
+            assert_eq!(trace.readiness_readonly.load(Ordering::SeqCst),1);
+            assert_eq!(trace.rollbacks.load(Ordering::SeqCst),1);
+            assert_eq!(trace.commits.load(Ordering::SeqCst),0);
+            assert_eq!(trace.complete_inserts.load(Ordering::SeqCst),0);
+            assert_eq!(trace.timings.load(Ordering::SeqCst),0);
+            wait_unlocked(&mut admin,database);
+            let lock=database_lock_id(database).unwrap();
+            assert!(flag(&mut admin,LOCK,&[Parameter::I64(lock)]));
+            final_probe(database,database,Some(ApplyProblem::Operation(AdapterError::LockBusy)),false,false);
+            assert!(flag(&mut admin,UNLOCK,&[Parameter::I64(lock)]));
+            final_probe(database,database,None,true,false);
+            assert_eq!(inspect(database),22);
+        }
+        "final-ok"=>{
+            final_probe(database,database,None,true,false);
+        }
+        "final-dirty"=>{
+            final_probe(database,database,Some(ApplyProblem::Operation(AdapterError::Profile(fang_sqlx_profile::Error::DirtyLedger))),true,false);
+        }
+        "final-checksum"|"final-description"=>{
+            final_probe(database,database,Some(ApplyProblem::Operation(AdapterError::Profile(fang_sqlx_profile::Error::LedgerMismatch))),true,false);
+        }
+        "final-timing"=>{
+            final_probe(database,database,Some(ApplyProblem::Operation(AdapterError::Profile(fang_sqlx_profile::Error::LedgerTiming))),true,false);
+        }
+        "final-future"=>{
+            final_probe(database,database,Some(ApplyProblem::Operation(AdapterError::Profile(fang_sqlx_profile::Error::LedgerLength))),true,false);
+        }
+        "final-prefix4"=>{
+            assert_eq!(inspect(database),4);
+            final_probe(database,database,Some(ApplyProblem::UnexpectedPrefix),true,false);
+            assert_eq!(inspect(database),4);
+        }
+        "final-prefix21"=>{
+            assert_eq!(inspect(database),21);
+            final_probe(database,database,Some(ApplyProblem::UnexpectedPrefix),true,false);
+            assert_eq!(inspect(database),21);
+        }
+        "final-empty"=>{
+            final_probe(database,database,Some(ApplyProblem::UnexpectedPrefix),true,false);
+            assert!(flag(&mut admin,"SELECT pg_catalog.to_regclass('public._sqlx_migrations') IS NULL",&[]));
+        }
+        "final-tombstone"=>{
+            // Irreversible physical slot drift stays last, disposable only.
+            final_probe(database,database,None,true,false);
+            statement(&mut admin,"ALTER TABLE public.store ADD COLUMN fixture_extra int");
+            final_probe(database,database,Some(ApplyProblem::HistoricalSchemaRefused),true,false);
+            statement(&mut admin,"ALTER TABLE public.store DROP COLUMN fixture_extra");
+            assert!(flag(&mut admin,"SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='public.store'::regclass AND attnum=12 AND attisdropped AND atttypid=0)",&[]));
+            final_probe(database,database,Some(ApplyProblem::HistoricalSchemaRefused),true,false);
             assert_eq!(inspect(database),22);
         }
         _=>panic!("invalid fixture case"),

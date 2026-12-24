@@ -4,3 +4,8 @@
 pub(super) fn admissible(prefix: usize, target: usize) -> bool
     ensures { result ≡ (((eqb prefix 0 || eqb prefix 3) && (eqb target 3 || eqb target 22)) || ((eqb prefix 9 || eqb prefix 13 || eqb prefix 19 || eqb prefix 21) && eqb target 22)) }
 { ((prefix == 0 || prefix == 3) && (target == 3 || target == 22)) || ((prefix == 9 || prefix == 13 || prefix == 19 || prefix == 21) && target == 22) }
+
+#[total]
+pub(super) fn ready_report(prefix: usize, created: bool) -> bool
+    ensures { result ≡ cond created false (eqb prefix 22) }
+{ if created { false } else { prefix == 22 } }
