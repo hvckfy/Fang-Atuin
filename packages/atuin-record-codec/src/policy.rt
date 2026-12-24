@@ -15,3 +15,10 @@ pub(super) fn record_count(count: usize) -> bool
 pub(super) fn field_bytes(size: usize, limit: usize) -> bool
     ensures { result ≡ leb size limit }
 { size <= limit }
+
+// The explicitly expanded profile accepts exactly the selected finite
+// complete document size; it does not change standard 64 KiB admission.
+#[total]
+pub(super) fn profile_document_bytes(size:usize,limit:usize)->bool
+    ensures { result ≡ ((leb 2 limit && leb limit 1048576) && leb size limit) }
+{ (2 <= limit && limit <= 1048576) && size <= limit }

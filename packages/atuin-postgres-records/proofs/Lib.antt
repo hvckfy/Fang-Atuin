@@ -7,3 +7,6 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as policy-write_count-default_ta
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-delete_count_len-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-delete_count_prefix-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-delete_count_digit-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-profile_records-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-profile_rows-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-raw_fits-default_tactic

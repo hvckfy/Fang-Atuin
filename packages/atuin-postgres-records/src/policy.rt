@@ -31,3 +31,28 @@ pub(super) fn delete_count_prefix(size: usize, leading_zero: bool) -> bool
 pub(super) fn delete_count_digit(byte: u8) -> bool
     ensures { result ≡ (leb 48 byte && leb byte 57) }
 { b'0' <= byte && byte <= b'9' }
+
+// The explicit profile may include up to 100 records without changing the
+// original 64-record API. A requested zero count is valid, never clamped.
+#[total]
+pub(super) fn profile_records(maximum:usize,requested:usize)->bool
+    ensures { result ≡ ((leb 1 maximum && leb maximum 100) && leb requested maximum) }
+{ (1 <= maximum && maximum <= 100) && requested <= maximum }
+
+// A second result must contain exactly the observed count from the same
+// read-only snapshot, within the requested explicit page bound.
+#[total]
+pub(super) fn profile_rows(actual:usize,requested:usize,witnessed:usize)->bool
+    ensures { result ≡ ((leb actual requested && eqb actual witnessed) && leb actual 100) }
+{ (actual <= requested && actual == witnessed) && actual <= 100 }
+
+// Never subtract from an underflowing budget. The cumulative raw text-byte
+// witness is compared with the actual response fields; escaping is checked
+// separately by the shared Fang JSON writer.
+#[total]
+pub(super) fn raw_fits(used:usize,offered:usize,limit:usize)->bool
+    ensures { result ≡ (leb used limit && leb offered (limit - used)) }
+{
+    if used > limit { return false; }
+    offered <= limit - used
+}

@@ -1,7 +1,7 @@
 #![dialect(Rust)]
 
 use fang_postgres::{Field, Parameter, QueryResult, Session, TransactionStatus, Transport};
-use super::Error;
+use super::{page,write,Error,WriteError};
 
 fn query<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>])->Result<QueryResult,Error> {
     let result=db.query(sql,params).map_err(|_| Error::Backend)?;
@@ -19,7 +19,7 @@ fn finish<T:Transport>(db:&mut Session<T>)->Result<(),Error> {
     Ok(())
 }
 
-fn in_snapshot<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>])->Result<QueryResult,Error> {
+fn setup<T:Transport>(db:&mut Session<T>)->Result<(),Error> {
     query(db,"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",&[])?;
     query(db,"SET LOCAL search_path TO pg_catalog",&[])?;
     query(db,"SET LOCAL row_security TO off",&[])?;
@@ -33,12 +33,15 @@ fn in_snapshot<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>])
         },
         _=>return Err(Error::Finish),
     }
+    Ok(())
+}
+
+fn in_snapshot<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>])->Result<QueryResult,Error> {
+    setup(db)?;
     query(db,sql,params)
 }
 
-/// Private fixed-query helper; no externally submitted SQL text. Backend
-/// means synchronized/idle restored; Finish means discard the connection.
-pub(super) fn read<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>])->Result<QueryResult,Error> {
+fn begin_idle<T:Transport>(db:&mut Session<T>)->Result<(),Error> {
     if db.transaction_status()!=Some(TransactionStatus::Idle) { return Err(Error::SessionState); }
     if db.begin().is_err() {
         match db.transaction_status() {
@@ -50,7 +53,38 @@ pub(super) fn read<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'
             None=>return Err(Error::Finish),
         }
     }
+    Ok(())
+}
+
+/// Private fixed-query helper; no externally submitted SQL text. Backend
+/// means synchronized/idle restored; Finish means discard the connection.
+pub(super) fn read<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>])->Result<QueryResult,Error> {
+    begin_idle(db)?;
     let result=in_snapshot(db,sql,params);
     finish(db)?;
+    result
+}
+
+fn profiled_in_snapshot<T:Transport>(db:&mut Session<T>,preflight:&str,sql:&str,
+    params:&[Parameter<'_>],requested:usize,limit:usize)->Result<(QueryResult,page::Witness),Error> {
+    setup(db)?;
+    let observed=page::witness(query(db,preflight,params)?,requested,limit)?;
+    // No payload SELECT at all for refused metadata; ordinary valid pages
+    // use exactly the same fixed bound and inclusive query in this snapshot.
+    let rows=query(db,sql,params)?;
+    Ok((rows,observed))
+}
+
+pub(super) fn read_profiled_page<T:Transport>(db:&mut Session<T>,preflight:&str,sql:&str,
+    params:&[Parameter<'_>],requested:usize,limit:usize)->Result<(QueryResult,page::Witness),Error> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::SessionState);}
+    // Reuse the already checked exact empty BEGIN/ROLLBACK command helpers.
+    // This is a read-only transaction; do not use the write configuration.
+    write::begin(db).map_err(|error| match error {
+        WriteError::Backend=>Error::Backend,
+        _=>Error::Finish,
+    })?;
+    let result=profiled_in_snapshot(db,preflight,sql,params,requested,limit);
+    write::rollback(db).map_err(|_| Error::Finish)?;
     result
 }

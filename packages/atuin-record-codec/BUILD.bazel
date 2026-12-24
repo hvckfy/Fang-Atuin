@@ -5,10 +5,11 @@ rattle_library(
     deps = ["@fang//:fang", "@fang_uuid//:fang_uuid", "@rattle//library/std"],
     visibility = ["//visibility:public"],
 )
-rattle_test(name = "record_test", crate = ":atuin_record_codec")
+rattle_test(name = "record_test", crate = ":atuin_record_codec", fallback = False)
 
 rattle_binary(
     name = "record_fixture",
+    fallback = False,
     root = "tests/oracle.rt",
     srcs = ["tests/oracle.rt"],
     deps = [":atuin_record_codec", "@rattle//library/std"],

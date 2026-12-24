@@ -1,0 +1,90 @@
+#![dialect(Rust)]
+
+//! Explicit bounded encoded page admission, separate from the original typed
+//! read and from application authentication or HTTP response configuration.
+
+use atuin_record_codec::{self as codec, FangUuidCodec, RecordDocumentLimit};
+use fang_postgres::{Field, Parameter, QueryResult, Session, Transport};
+use super::{checked_tag,policy,rows,snapshot,Error,ReadScope,NEXT_SQL};
+
+pub const MAX_PROFILE_PAGE_RECORDS: usize = 100;
+
+/// Explicit local count and complete encoded JSON byte ceilings. The old
+/// typed read remains 64 records, and the old codec remains 64 KiB.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct JsonPageProfile {
+    max_records:usize,
+    document:RecordDocumentLimit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum JsonPageError {
+    Profile,
+    Read(Error),
+    Encode(codec::Error),
+}
+
+impl JsonPageProfile {
+    pub fn new(max_records:usize,max_json_bytes:usize)->Result<Self,JsonPageError> {
+        if !policy::profile_records(max_records,0) {return Err(JsonPageError::Profile);}
+        let document=RecordDocumentLimit::new(max_json_bytes).map_err(|_| JsonPageError::Profile)?;
+        Ok(Self { max_records, document })
+    }
+
+    pub fn max_records(&self)->usize {self.max_records}
+    pub fn max_json_bytes(&self)->usize {self.document.max_bytes()}
+}
+
+// Exact same inclusive WHERE / ORDER BY / LIMIT and parameter bindings as
+// NEXT_SQL. Read only scalar metadata for the selected rows, never their
+// payloads here. Widen each length before adding and use a numeric SUM cast
+// back to BIGINT; 100 selected rows of four PG text lengths fit i64. Actual
+// UTF8 wire bytes agree with octet_length only in the explicitly checked
+// UTF8 server/client profile. Per-field limits mirror existing typed codec.
+pub(super) const PREFLIGHT_SQL:&str="SELECT pg_catalog.count(*) AS page_count, COALESCE(pg_catalog.sum(pg_catalog.octet_length(version)::pg_catalog.int8 + pg_catalog.octet_length(tag)::pg_catalog.int8 + pg_catalog.octet_length(data)::pg_catalog.int8 + pg_catalog.octet_length(cek)::pg_catalog.int8),0)::pg_catalog.int8 AS raw_bytes, COALESCE(pg_catalog.bool_and(version IS NOT NULL AND tag IS NOT NULL AND data IS NOT NULL AND cek IS NOT NULL AND pg_catalog.octet_length(version) <= 1024 AND pg_catalog.octet_length(tag) <= 1024 AND pg_catalog.octet_length(data) <= 32768 AND pg_catalog.octet_length(cek) <= 8192),true) AS fields_fit, (pg_catalog.current_setting('server_encoding') = 'UTF8' AND pg_catalog.current_setting('client_encoding') = 'UTF8') AS encoding_fit FROM (SELECT version, tag, data, cek FROM public.store WHERE user_id = $1 AND tag = $2 AND host = pg_catalog.encode($3,'hex')::pg_catalog.uuid AND idx >= $4 ORDER BY idx ASC LIMIT $5) AS selected_page";
+
+#[derive(Clone, Copy)]
+pub(super) struct Witness { pub(super) count:usize, pub(super) raw:usize }
+
+pub(super) fn witness(result:QueryResult,requested:usize,limit:usize)->Result<Witness,Error> {
+    rows::columns(&result.columns,&[(b"page_count",20),(b"raw_bytes",20),(b"fields_fit",16),(b"encoding_fit",16)])?;
+    if result.command.as_slice()!=b"SELECT 1" {return Err(Error::RowShape);}
+    match result.rows.as_slice() {
+        [row]=>match row.as_slice() {
+            [Field::I64(count),Field::I64(raw),Field::Bool(fields),Field::Bool(encoding)]=>{
+                if *count<0 || *raw<0 || !*fields || !*encoding {return Err(Error::RowShape);}
+                let actual=*count as usize;
+                let bytes=*raw as usize;
+                if !policy::profile_rows(actual,requested,actual) || !policy::raw_fits(0,bytes,limit) {
+                    return Err(Error::Limit);
+                }
+                Ok(Witness {count:actual,raw:bytes})
+            }
+            _=>Err(Error::RowShape),
+        },
+        _=>Err(Error::RowShape),
+    }
+}
+
+/// Return one complete canonical JSON page, with the same caller-authorized
+/// scope, inclusive start, exact order and requested count. Metadata preflight
+/// and payload SELECT execute in one repeatable-read read-only snapshot.
+/// Refusal never fetches a shorter replacement page, retries, or returns a
+/// partial JSON document. The actual escaped bytes are checked after rollback
+/// by the shared Fang JSON writer, not inferred from the raw-byte aggregate.
+pub fn next_records_json<T:Transport>(db:&mut Session<T>,scope:ReadScope,
+    host:&[u8;16],tag:&[u8],start:Option<i64>,count:usize,profile:JsonPageProfile)
+    -> Result<Vec<u8>,JsonPageError> {
+    if !policy::profile_records(profile.max_records,count) {return Err(JsonPageError::Read(Error::Page));}
+    let from=start.unwrap_or(0);
+    if from<0 {return Err(JsonPageError::Read(Error::Page));}
+    let tag_text=checked_tag(tag).map_err(JsonPageError::Read)?;
+    let parameters=[Parameter::I64(scope.user_id),Parameter::Text(tag_text),Parameter::Bytes(host),
+        Parameter::I64(from),Parameter::I64(count as i64)];
+    let limit=profile.document.max_bytes();
+    let (result,observed)=snapshot::read_profiled_page(db,PREFLIGHT_SQL,NEXT_SQL,&parameters,count,limit)
+        .map_err(JsonPageError::Read)?;
+    let records=rows::profiled_page(result,scope.user_id,host,tag,from,count,observed,limit)
+        .map_err(JsonPageError::Read)?;
+    codec::encode_with_limit(&records,&FangUuidCodec,profile.document).map_err(JsonPageError::Encode)
+}

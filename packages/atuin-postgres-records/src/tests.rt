@@ -311,3 +311,230 @@ fn actual_record_query_separates_recoverable_error_and_closed_session() {
         assert!(completed.load(Ordering::Acquire));
     }
 }
+
+
+// The explicit page profile adds no larger hidden PostgreSQL allocation.
+// These checks intentionally pin the corresponding source/API constants.
+#[test]
+fn explicit_profile_count_bytes_and_driver_margin() {
+    use atuin_record_codec::{MAX_PROFILE_DOCUMENT_BYTES,MAX_DATA_BYTES,MAX_CEK_BYTES};
+    assert_eq!(MAX_LABEL_BYTES,1024);
+    assert_eq!(MAX_DATA_BYTES,32768);
+    assert_eq!(MAX_CEK_BYTES,8192);
+    assert_eq!(MAX_PROFILE_DOCUMENT_BYTES,1048576);
+    assert_eq!(fang_postgres::MAX_RESULT_BYTES,4*1024*1024);
+    assert_eq!(fang_postgres::MAX_FRAME_BYTES,1024*1024);
+    assert!(fang_postgres::MAX_ROWS>=MAX_PROFILE_PAGE_RECORDS);
+    // The preflight must not use a different user/tag/host/start/count
+    // filter or ordering from the fixed payload query.
+    let suffix=b" WHERE user_id = $1 AND tag = $2 AND host = pg_catalog.encode($3,'hex')::pg_catalog.uuid AND idx >= $4 ORDER BY idx ASC LIMIT $5";
+    assert!(NEXT_SQL.as_bytes().ends_with(suffix));
+    let mut metadata_suffix=suffix.to_vec();
+    metadata_suffix.extend_from_slice(b") AS selected_page");
+    assert!(page::PREFLIGHT_SQL.as_bytes().ends_with(&metadata_suffix));
+    // Ordinary DataRow fixed fields/lengths/frame use 99 bytes per row;
+    // a conservative 128 plus 4096 protocol margin remains below the
+    // old aggregate budget. Notices/unexpected frames remain driver-bounded.
+    assert!(MAX_PROFILE_DOCUMENT_BYTES+MAX_PROFILE_PAGE_RECORDS*128+4096
+        <fang_postgres::MAX_RESULT_BYTES);
+    assert!(MAX_LABEL_BYTES*2+MAX_DATA_BYTES+MAX_CEK_BYTES+128<fang_postgres::MAX_FRAME_BYTES);
+    for maximum in [0,1,64,65,100,101,usize::MAX] {
+        for requested in [0,1,64,65,100,101,usize::MAX] {
+            assert_eq!(policy::profile_records(maximum,requested),
+                maximum>=1 && maximum<=100 && requested<=maximum);
+            for actual in [0,1,64,65,100,101,usize::MAX] {
+                assert_eq!(policy::profile_rows(actual,requested,maximum),
+                    actual<=requested && actual==maximum && actual<=100);
+            }
+        }
+    }
+    for limit in [0,1,2,65536,1048576,usize::MAX] {
+        for used in [0,1,65536,1048576,usize::MAX] {
+            for offered in [0,1,65536,1048576,usize::MAX] {
+                assert_eq!(policy::raw_fits(used,offered,limit),
+                    used<=limit && offered<=limit.saturating_sub(used));
+            }
+        }
+    }
+    assert_eq!(JsonPageProfile::new(0,65536).err(),Some(JsonPageError::Profile));
+    assert_eq!(JsonPageProfile::new(101,65536).err(),Some(JsonPageError::Profile));
+    assert_eq!(JsonPageProfile::new(100,1).err(),Some(JsonPageError::Profile));
+    assert_eq!(JsonPageProfile::new(100,1048577).err(),Some(JsonPageError::Profile));
+    let profile=JsonPageProfile::new(100,1048576).unwrap();
+    assert_eq!(profile.max_records(),100);
+    assert_eq!(profile.max_json_bytes(),1048576);
+    assert!(policy::page_count(64) && !policy::page_count(65));
+}
+
+fn metadata(count:i64,raw:i64,fields:bool,encoding:bool)->QueryResult {
+    QueryResult {
+        columns:columns(&[(b"page_count",20),(b"raw_bytes",20),(b"fields_fit",16),(b"encoding_fit",16)]),
+        rows:vec![vec![Field::I64(count),Field::I64(raw),Field::Bool(fields),Field::Bool(encoding)]],
+        command:b"SELECT 1".to_vec(),
+    }
+}
+
+fn one_raw_size()->usize {
+    b"Legacy-v99".len()+b"history".len()+b"opaque\n\"token".len()+b"{\"kid\":\"x\"}".len()
+}
+
+fn complete_page_result(data:Vec<Vec<Field>>)->QueryResult {
+    let count=data.len();
+    let mut result=page_result(data);
+    result.command=b"SELECT ".to_vec();
+    result.command.extend_from_slice(count.to_string().as_bytes());
+    result
+}
+
+#[test]
+fn exact_metadata_and_payload_witness_no_count_or_byte_mismatch() {
+    let host=identity(9);
+    let at_limit=page::witness(metadata(100,1048576,true,true),100,1048576).unwrap();
+    assert_eq!(at_limit.count,100);
+    assert_eq!(at_limit.raw,1048576);
+    assert_eq!(page::witness(metadata(101,0,true,true),100,1048576).err(),Some(Error::Limit));
+    assert_eq!(page::witness(metadata(65,0,true,true),64,1048576).err(),Some(Error::Limit));
+    assert_eq!(page::witness(metadata(100,1048577,true,true),100,1048576).err(),Some(Error::Limit));
+    for malformed in [metadata(-1,0,true,true),metadata(1,-1,true,true),
+        metadata(1,0,false,true),metadata(1,0,true,false)] {
+        assert_eq!(page::witness(malformed,100,1048576).err(),Some(Error::RowShape));
+    }
+    let mut wrong=metadata(1,0,true,true);
+    wrong.columns[1].oid=23;
+    assert_eq!(page::witness(wrong,100,1048576).err(),Some(Error::RowShape));
+    let mut wrong=metadata(1,0,true,true);
+    wrong.command=b"SELECT 2".to_vec();
+    assert_eq!(page::witness(wrong,100,1048576).err(),Some(Error::RowShape));
+    for count in [64usize,65,100] {
+        let mut data=Vec::new();
+        for n in 0..count {data.push(row(11,(n+1) as u8,9,n as i64,b"history"));}
+        let raw=count*one_raw_size();
+        let witness=page::witness(metadata(count as i64,raw as i64,true,true),100,raw).unwrap();
+        let accepted=rows::profiled_page(complete_page_result(data),11,&host,b"history",0,100,witness,raw).unwrap();
+        assert_eq!(accepted.len(),count);
+        assert_eq!(accepted[count-1].idx(),(count-1) as i64);
+    }
+    let observed=page::Witness{count:1,raw:one_raw_size()};
+    assert_eq!(rows::profiled_page(complete_page_result(Vec::new()),11,&host,b"history",0,100,observed,65536).err(),Some(Error::Limit));
+    let wrong=page::Witness{count:1,raw:one_raw_size()-1};
+    assert_eq!(rows::profiled_page(complete_page_result(vec![row(11,1,9,0,b"history")]),11,&host,b"history",0,100,wrong,65536).err(),Some(Error::RowShape));
+    assert_eq!(rows::profiled_page(complete_page_result(vec![row(11,1,9,0,b"history")]),11,&host,b"history",0,100,observed,one_raw_size()-1).err(),Some(Error::Limit));
+    let mut wrong=complete_page_result(vec![row(11,1,9,0,b"history")]);
+    wrong.command=b"SELECT 0".to_vec();
+    assert_eq!(rows::profiled_page(wrong,11,&host,b"history",0,100,observed,65536).err(),Some(Error::RowShape));
+    assert_eq!(rows::profiled_page(complete_page_result(vec![row(22,1,9,0,b"history")]),11,&host,b"history",0,100,observed,65536).err(),Some(Error::RowScope));
+}
+
+// Direct exact PG binary response to the new two-query snapshot. The scripted
+// peer rejects ANY extra Parse, so a refused preflight cannot fetch payload.
+fn binary_result(bytes:&mut Vec<u8>,result:QueryResult) {
+    frame(bytes,b'1',b"");
+    frame(bytes,b'2',b"");
+    let mut description=Vec::new();
+    description.extend_from_slice(&(result.columns.len() as u16).to_be_bytes());
+    for col in &result.columns {
+        description.extend_from_slice(&col.name);
+        description.push(0);
+        description.extend_from_slice(&0u32.to_be_bytes());
+        description.extend_from_slice(&0u16.to_be_bytes());
+        description.extend_from_slice(&col.oid.to_be_bytes());
+        let length=match col.oid {16=>1u16,20=>8u16,_=>u16::MAX};
+        description.extend_from_slice(&length.to_be_bytes());
+        description.extend_from_slice(&u32::MAX.to_be_bytes());
+        description.extend_from_slice(&1u16.to_be_bytes());
+    }
+    frame(bytes,b'T',&description);
+    for row in result.rows {
+        let mut data=Vec::new();
+        data.extend_from_slice(&(row.len() as u16).to_be_bytes());
+        for field in row {
+            let value=match field {
+                Field::I64(n)=>n.to_be_bytes().to_vec(),
+                Field::Bool(b)=>vec![if b {1u8} else {0u8}],
+                Field::Bytes(v)|Field::Text(v)=>v,
+                _=>panic!("unsupported scripted page field"),
+            };
+            data.extend_from_slice(&(value.len() as u32).to_be_bytes());
+            data.extend_from_slice(&value);
+        }
+        frame(bytes,b'D',&data);
+    }
+    let mut tag=result.command;
+    tag.push(0);
+    frame(bytes,b'C',&tag);
+    frame(bytes,b'Z',b"T");
+}
+
+#[test]
+fn actual_page_preflight_refusal_and_payload_query_share_one_snapshot() {
+    use atuin_record_codec::{decode_with_limit,FangUuidCodec,RecordDocumentLimit};
+    let scope=ReadScope::from_trusted_user_id(11).unwrap();
+    let host=identity(9);
+    let profile=JsonPageProfile::new(100,65536).unwrap();
+    for (summary,expected) in [
+        (metadata(100,65537,true,true),Error::Limit),
+        (metadata(101,0,true,true),Error::Limit),
+        (metadata(1,0,false,true),Error::RowShape),
+        (metadata(1,0,true,false),Error::RowShape),
+    ] {
+        let mut bytes=snapshot_prefix();
+        binary_result(&mut bytes,summary);
+        command(&mut bytes,b"ROLLBACK\0",b'I');
+        let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,SELECT_SETTINGS,
+            page::PREFLIGHT_SQL.as_bytes(),b"ROLLBACK"]);
+        assert_eq!(next_records_json(&mut db,scope,&host,b"history",None,100,profile).err(),Some(JsonPageError::Read(expected)));
+        assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+        assert!(completed.load(Ordering::Acquire));
+    }
+    let mut bytes=snapshot_prefix();
+    sql_error(&mut bytes,b'E');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,SELECT_SETTINGS,
+        page::PREFLIGHT_SQL.as_bytes(),b"ROLLBACK"]);
+    assert_eq!(next_records_json(&mut db,scope,&host,b"history",None,100,profile).err(),Some(JsonPageError::Read(Error::Backend)));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    assert!(completed.load(Ordering::Acquire));
+
+    let mut bytes=snapshot_prefix();
+    binary_result(&mut bytes,metadata(1,one_raw_size() as i64,true,true));
+    binary_result(&mut bytes,complete_page_result(vec![row(11,1,9,0,b"history")]));
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,SELECT_SETTINGS,
+        page::PREFLIGHT_SQL.as_bytes(),NEXT_SQL.as_bytes(),b"ROLLBACK"]);
+    let document=next_records_json(&mut db,scope,&host,b"history",None,100,profile).unwrap();
+    let records=decode_with_limit(&document,&FangUuidCodec,RecordDocumentLimit::new(65536).unwrap()).unwrap();
+    assert_eq!(records.len(),1);
+    assert_eq!(records[0].ciphertext(),b"opaque\n\"token");
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    assert!(completed.load(Ordering::Acquire));
+
+    let mut db=peer(Vec::new(),Vec::new());
+    assert_eq!(next_records_json(&mut db,scope,&host,b"history",None,101,profile).err(),Some(JsonPageError::Read(Error::Page)));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}
+
+
+#[test]
+fn explicit_page_requires_exact_begin_and_rollback_acknowledgment() {
+    let scope=ReadScope::from_trusted_user_id(11).unwrap();
+    let host=identity(9);
+    let profile=JsonPageProfile::new(100,65536).unwrap();
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"SELECT 0\0",b'T');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",b"ROLLBACK"]);
+    assert_eq!(next_records_json(&mut db,scope,&host,b"history",None,100,profile).err(),Some(JsonPageError::Read(Error::Finish)));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    assert!(completed.load(Ordering::Acquire));
+
+    let mut bytes=snapshot_prefix();
+    binary_result(&mut bytes,metadata(1,one_raw_size() as i64,true,true));
+    binary_result(&mut bytes,complete_page_result(vec![row(11,1,9,0,b"history")]));
+    command(&mut bytes,b"COMMIT\0",b'I');
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,SELECT_SETTINGS,
+        page::PREFLIGHT_SQL.as_bytes(),NEXT_SQL.as_bytes(),b"ROLLBACK"]);
+    // Even an Idle status with a wrong cleanup tag cannot publish a page.
+    assert_eq!(next_records_json(&mut db,scope,&host,b"history",None,100,profile).err(),Some(JsonPageError::Read(Error::Finish)));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    assert!(completed.load(Ordering::Acquire));
+}

@@ -1,10 +1,10 @@
 name: PostgreSQL typed record reads
 on:
   pull_request:
-    paths: ['packages/atuin-postgres-records/**', 'packages/atuin-record-codec/**', 'packages/atuin-postgres-schema/fixtures/**', '.github/workflows/postgres-records.yml']
+    paths: ['packages/atuin-postgres-records/**', 'packages/atuin-record-codec/**', 'packages/atuin-postgres-schema/fixtures/**', 'fixtures/check-record-verdict.py', '.github/workflows/postgres-records.yml']
   push:
     branches: [main]
-    paths: ['packages/atuin-postgres-records/**', 'packages/atuin-record-codec/**', 'packages/atuin-postgres-schema/fixtures/**', '.github/workflows/postgres-records.yml']
+    paths: ['packages/atuin-postgres-records/**', 'packages/atuin-record-codec/**', 'packages/atuin-postgres-schema/fixtures/**', 'fixtures/check-record-verdict.py', '.github/workflows/postgres-records.yml']
   workflow_dispatch:
 
 permissions:
@@ -39,11 +39,28 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(grep -Fc '    commit = "ce02a2768a4b208c9d12cc2560d5de4d9c35401e",' MODULE.bazel)" = 1
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
           bazel build --override_module="rattle=$RATTLE_WORKSPACE" --execution_log_json_file="$RUNNER_TEMP/postgres-records-initial-spawns.json" --sandbox_default_allow_network=false //:atuin_postgres_records //:read_fixture //:write_fixture //:reset_fixture
           bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:read_test
+          flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
+          bazel aquery "${flags[@]}" --output=text 'mnemonic("RattleTheorem",outputs(".*/atuin_postgres_records[.]theorem",deps(//:atuin_postgres_records)))' > "$RUNNER_TEMP/atuin-postgres-records-theorem.txt"
+          test "$(grep -Ec '^[[:space:]]*Target: ' "$RUNNER_TEMP/atuin-postgres-records-theorem.txt")" = 1
+          grep -E '^[[:space:]]*Target: //:atuin_postgres_records$' "$RUNNER_TEMP/atuin-postgres-records-theorem.txt"
+          query_flags=(--output=jsonproto --include_commandline=true --include_artifacts=true --include_param_files=true)
+          bazel aquery "${flags[@]}" "${query_flags[@]}" 'mnemonic("RattleVerdict",outputs(".*/read_test_harness[.]verdict",inputs(".*/atuin_postgres_records[.]tests[.]linked-theorem",deps(//:read_test))))' > "$RUNNER_TEMP/read_test_harness-verdict.json"
+          python3 -I ../../fixtures/check-record-verdict.py read_test_harness "$RUNNER_TEMP/read_test_harness-verdict.json"
+          for target in read_fixture write_fixture reset_fixture; do
+            bazel aquery "${flags[@]}" "${query_flags[@]}" "mnemonic(\"RattleVerdict\",outputs(\".*/$target[.]verdict\",inputs(\".*/atuin_postgres_records[.]typing\",deps(//:$target))))" > "$RUNNER_TEMP/$target-verdict.json"
+            python3 -I ../../fixtures/check-record-verdict.py "$target" "$RUNNER_TEMP/$target-verdict.json"
+          done
+          for target in read_test_harness read_fixture write_fixture reset_fixture; do
+            verdict="bazel-bin/$target.verdict.axioms"
+            if test -e "$verdict"; then test -f "$verdict" && test ! -s "$verdict"; fi
+          done
       - name: Observe initial pinned proof-cache action reuse
         continue-on-error: true
         run: |
