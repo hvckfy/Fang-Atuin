@@ -1,0 +1,332 @@
+#![dialect(Rust)]
+
+//! Storage-free admission for the pinned OSS Atuin CLI request shapes.
+//! Password and token fields remain borrowed. No provider, authorization,
+//! database, HTTP route, session issuance or credential storage is exposed.
+mod policy;
+
+use fang::{JsonFieldError, JsonLimits, JsonText, JsonWriter};
+
+pub const MAX_DOCUMENT_BYTES: usize = 16384;
+pub const MAX_NEW_USERNAME_BYTES: usize = 32;
+pub const MAX_LOOKUP_USERNAME_BYTES: usize = 128;
+pub const MAX_EMAIL_BYTES: usize = 512;
+pub const MAX_PASSWORD_BYTES: usize = 1024;
+pub const MAX_TOTP_BYTES: usize = 1024;
+pub const MAX_HEADER_BYTES: usize = 8192;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Field { Username, Email, Password, CurrentPassword, NewPassword, TotpCode }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind { Missing, Duplicate, WrongType, Limit, Invalid }
+
+/// Static error categories contain neither submitted keys nor values.
+/// Exact extractor status/content mapping remains an HTTP integration task.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error { Document, DocumentLimit, Field(Field, Kind), Output }
+
+/// A borrowed JSON string witness with its exact decoded UTF-8 byte count.
+/// Deliberately no Debug, Display, Clone or owned decoded password copy.
+/// The original request remains caller-owned; it is not erased here.
+pub struct PasswordField<'a> {
+    json: JsonText<'a>,
+    decoded_bytes: usize,
+}
+
+impl<'a> PasswordField<'a> {
+    pub fn decoded_bytes(&self) -> usize { self.decoded_bytes }
+
+    /// Explicit secret access for a future bounded credential owner. This is
+    /// the original quoted JSON token, not a decoded password or a verifier.
+    pub fn encoded_json(&self) -> &[u8] { self.json.as_bytes() }
+}
+
+pub struct Register<'a> {
+    username: Vec<u8>,
+    email: Vec<u8>,
+    password: PasswordField<'a>,
+}
+
+impl<'a> Register<'a> {
+    pub fn username(&self) -> &[u8] { &self.username }
+    pub fn email(&self) -> &[u8] { &self.email }
+    pub fn password(&self) -> &PasswordField<'a> { &self.password }
+}
+
+pub struct Login<'a> {
+    username: Vec<u8>,
+    password: PasswordField<'a>,
+}
+
+impl<'a> Login<'a> {
+    pub fn username(&self) -> &[u8] { &self.username }
+    pub fn password(&self) -> &PasswordField<'a> { &self.password }
+}
+
+pub struct ChangePassword<'a> {
+    current_password: PasswordField<'a>,
+    new_password: PasswordField<'a>,
+}
+
+impl<'a> ChangePassword<'a> {
+    pub fn current_password(&self) -> &PasswordField<'a> { &self.current_password }
+    pub fn new_password(&self) -> &PasswordField<'a> { &self.new_password }
+}
+
+pub struct DeleteAccount<'a> { password: PasswordField<'a> }
+
+impl<'a> DeleteAccount<'a> {
+    pub fn password(&self) -> &PasswordField<'a> { &self.password }
+}
+
+fn document(raw: &[u8]) -> Result<JsonText<'_>, Error> {
+    if !policy::document_bytes(raw.len()) { return Err(Error::DocumentLimit); }
+    let limit = JsonLimits::new(MAX_DOCUMENT_BYTES).ok_or(Error::DocumentLimit)?;
+    JsonText::parse_with_limits(raw, limit).map_err(|_| Error::Document)
+}
+
+fn field_error(field: Field, error: JsonFieldError) -> Error {
+    match error {
+        JsonFieldError::DuplicateField => Error::Field(field, Kind::Duplicate),
+        JsonFieldError::TooManyFields => Error::DocumentLimit,
+        JsonFieldError::NotObject | JsonFieldError::Invalid => Error::Document,
+    }
+}
+
+fn optional<'a>(object: &JsonText<'a>, name: &str, field: Field)
+    -> Result<Option<JsonText<'a>>, Error> {
+    object.field(name).map_err(|error| field_error(field, error))
+}
+
+fn required<'a>(object: &JsonText<'a>, name: &str, field: Field)
+    -> Result<JsonText<'a>, Error> {
+    optional(object, name, field)?.ok_or(Error::Field(field, Kind::Missing))
+}
+
+// Count the decoded UTF-8 bytes of a string already validated by Fang's
+// borrowed JSON parser. The scanner allocates no credential buffer and
+// applies the byte cap before producing a witness. Raw UTF-8 spans contribute
+// their actual byte count; only escaped scalar widths need interpretation.
+fn hex_digit(byte: u8) -> Option<u16> {
+    match byte {
+        b'0'..=b'9' => Some((byte - b'0') as u16),
+        b'a'..=b'f' => Some((byte - b'a' + 10) as u16),
+        b'A'..=b'F' => Some((byte - b'A' + 10) as u16),
+        _ => None,
+    }
+}
+
+fn quad(raw: &[u8], position: usize, end: usize) -> Option<u16> {
+    if position > end || end - position < 4 { return None; }
+    let mut value = 0u16;
+    for offset in 0..4 {
+        value = value * 16 + hex_digit(raw[position + offset])?;
+    }
+    Some(value)
+}
+
+fn string_width(value: &JsonText<'_>, limit: usize, field: Field) -> Result<usize, Error> {
+    let raw = value.as_bytes();
+    if raw.len() < 2 || raw[0] != b'"' || raw[raw.len() - 1] != b'"' {
+        return Err(Error::Field(field, Kind::WrongType));
+    }
+    let end = raw.len() - 1;
+    let mut pos = 1;
+    let mut decoded = 0;
+    let invalid = Error::Field(field, Kind::Invalid);
+    while pos < end {
+        let byte = raw[pos];
+        pos += 1;
+        let width = if byte != b'\\' {
+            // Fang has already validated the complete UTF-8 and JSON string.
+            1
+        } else {
+            if pos >= end { return Err(invalid); }
+            let escaped = raw[pos];
+            pos += 1;
+            match escaped {
+                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => 1,
+                b'u' => {
+                    let high = quad(raw, pos, end).ok_or(invalid)?;
+                    pos += 4;
+                    if high >= 55296 && high <= 56319 {
+                        if end - pos < 6 || raw[pos] != b'\\' || raw[pos + 1] != b'u' {
+                            return Err(invalid);
+                        }
+                        let low = quad(raw, pos + 2, end).ok_or(invalid)?;
+                        if !policy::surrogate_pair(high, low) { return Err(invalid); }
+                        pos += 6;
+                        4
+                    } else {
+                        policy::bmp_width(high).ok_or(invalid)?
+                    }
+                }
+                _ => return Err(invalid),
+            }
+        };
+        decoded = policy::add_width(decoded, width, limit).ok_or(Error::Field(field, Kind::Limit))?;
+    }
+    Ok(decoded)
+}
+
+fn decoded_text(value: JsonText<'_>, expected: usize, field: Field) -> Result<Vec<u8>, Error> {
+    // Only identity/email fields are decoded here, never passwords or TOTP.
+    let bytes = value.decode_string().map_err(|_| Error::Field(field, Kind::Invalid))?;
+    if bytes.len() != expected { return Err(Error::Field(field, Kind::Invalid)); }
+    Ok(bytes)
+}
+
+fn text(value: JsonText<'_>, limit: usize, field: Field) -> Result<Vec<u8>, Error> {
+    let expected = string_width(&value, limit, field)?;
+    decoded_text(value, expected, field)
+}
+
+fn password<'a>(value: JsonText<'a>, field: Field) -> Result<PasswordField<'a>, Error> {
+    // The complete document already bounds this allocation-free scan. The
+    // production password-specific cap is applied exactly once below.
+    let decoded_bytes = string_width(&value, MAX_DOCUMENT_BYTES, field)?;
+    if !policy::password_bytes(decoded_bytes) { return Err(Error::Field(field, Kind::Limit)); }
+    Ok(PasswordField { json: value, decoded_bytes })
+}
+
+fn check_totp(object: &JsonText<'_>) -> Result<(), Error> {
+    match optional(object, "totp_code", Field::TotpCode)? {
+        None => Ok(()),
+        Some(value) => {
+            if value.as_bytes() == b"null" { return Ok(()); }
+            string_width(&value, MAX_TOTP_BYTES, Field::TotpCode)?;
+            Ok(())
+        }
+    }
+}
+
+/// New registration applies the ASCII rule and PostgreSQL ASCII username
+/// ceiling. The legacy lookup path deliberately does not use this rule.
+pub fn register(raw: &[u8]) -> Result<Register<'_>, Error> {
+    let object = document(raw)?;
+    let user = required(&object, "username", Field::Username)?;
+    let mail = required(&object, "email", Field::Email)?;
+    let pw = required(&object, "password", Field::Password)?;
+    let username_size = string_width(&user, MAX_DOCUMENT_BYTES, Field::Username)?;
+    if !policy::new_username_size(username_size) {
+        return Err(Error::Field(Field::Username, Kind::Invalid));
+    }
+    let username = decoded_text(user, username_size, Field::Username)?;
+    if !username.iter().all(|b| policy::username_byte(*b)) {
+        return Err(Error::Field(Field::Username, Kind::Invalid));
+    }
+    let email = text(mail, MAX_EMAIL_BYTES, Field::Email)?;
+    let password = password(pw, Field::Password)?;
+    Ok(Register { username, email, password })
+}
+
+/// Existing names remain case-preserving opaque UTF-8 lookup values; no
+/// new-registration grammar or Unicode normalization. Unknown root fields
+/// are ignored within Fang's fixed document/member/depth bounds.
+pub fn login(raw: &[u8]) -> Result<Login<'_>, Error> {
+    let object = document(raw)?;
+    let user = required(&object, "username", Field::Username)?;
+    let pw = required(&object, "password", Field::Password)?;
+    check_totp(&object)?;
+    let username = text(user, MAX_LOOKUP_USERNAME_BYTES, Field::Username)?;
+    let password = password(pw, Field::Password)?;
+    Ok(Login { username, password })
+}
+
+pub fn change_password(raw: &[u8]) -> Result<ChangePassword<'_>, Error> {
+    let object = document(raw)?;
+    let current = required(&object, "current_password", Field::CurrentPassword)?;
+    let new = required(&object, "new_password", Field::NewPassword)?;
+    check_totp(&object)?;
+    let current_password = password(current, Field::CurrentPassword)?;
+    let new_password = password(new, Field::NewPassword)?;
+    Ok(ChangePassword { current_password, new_password })
+}
+
+pub fn delete_account(raw: &[u8]) -> Result<DeleteAccount<'_>, Error> {
+    let object = document(raw)?;
+    let pw = required(&object, "password", Field::Password)?;
+    check_totp(&object)?;
+    Ok(DeleteAccount { password: password(pw, Field::Password)? })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeaderError { Missing, Duplicate, Malformed, Limit }
+
+/// Classification only, not a credential's validity or a lookup policy.
+/// Retains the exact suffix, including an empty value, without re-encoding.
+pub struct OpaqueHeader<'a> { value: &'a [u8] }
+
+impl<'a> OpaqueHeader<'a> {
+    pub fn as_bytes(&self) -> &[u8] { self.value }
+}
+
+/// Input is the caller's already parsed matching Authorization field values
+/// in wire order. A duplicate is rejected intentionally rather than selecting
+/// one. The head-size ceiling is a transport bound, not a token grammar.
+pub fn authorization<'a>(values: &[&'a [u8]]) -> Result<OpaqueHeader<'a>, HeaderError> {
+    if values.is_empty() { return Err(HeaderError::Missing); }
+    if values.len() != 1 { return Err(HeaderError::Duplicate); }
+    let raw = values[0];
+    if !policy::header_bytes(raw.len()) { return Err(HeaderError::Limit); }
+    if raw.len() < 6 || !raw.iter().all(|b| policy::header_byte(*b))
+        || !policy::token_scheme(raw[0], raw[1], raw[2], raw[3], raw[4], raw[5]) {
+        return Err(HeaderError::Malformed);
+    }
+    Ok(OpaqueHeader { value: &raw[6..] })
+}
+
+/// The public user and authenticated me response share this JSON shape. The
+/// caller supplies an identity independently obtained from the database.
+pub fn identity_body(username: &[u8]) -> Result<Vec<u8>, Error> {
+    if username.len() > MAX_LOOKUP_USERNAME_BYTES { return Err(Error::Output); }
+    Ok(JsonWriter::new().string("username", username).map_err(|_| Error::Output)?.finish())
+}
+
+/// Exact successful account/password envelopes, not a successful write.
+pub fn empty_object_body() -> Vec<u8> { b"{}".to_vec() }
+
+/// Fixed upstream handler response shapes, separate from framework extraction,
+/// provider failure mapping, overload policy, or any authorization decision.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reason {
+    RegistrationClosed, InvalidUsername, RegisterFailed, UserNotFound,
+    PasswordIncorrect, DatabaseError, PasswordChangeFailed, DeleteUserFailed,
+    MissingAuthorization, InvalidAuthorization, SessionNotFound, SessionQueryFailed,
+}
+
+impl Reason {
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::RegistrationClosed | Self::InvalidUsername | Self::RegisterFailed
+                | Self::MissingAuthorization | Self::InvalidAuthorization => 400,
+            Self::PasswordIncorrect => 401,
+            Self::SessionNotFound => 403,
+            Self::UserNotFound => 404,
+            Self::DatabaseError | Self::PasswordChangeFailed | Self::DeleteUserFailed
+                | Self::SessionQueryFailed => 500,
+        }
+    }
+
+    pub fn body(&self) -> Result<Vec<u8>, Error> {
+        let reason: &[u8] = match self {
+            Self::RegistrationClosed => b"this server is not open for registrations",
+            Self::InvalidUsername => b"Only alphanumeric and hyphens (-) are allowed in usernames",
+            Self::RegisterFailed => b"failed to register user",
+            Self::UserNotFound => b"user not found",
+            Self::PasswordIncorrect => b"password is not correct",
+            Self::DatabaseError => b"database error",
+            Self::PasswordChangeFailed => b"failed to change user password",
+            Self::DeleteUserFailed => b"failed to delete user",
+            Self::MissingAuthorization => b"missing authorization header",
+            Self::InvalidAuthorization => b"invalid authorization header encoding",
+            Self::SessionNotFound => b"session not found",
+            Self::SessionQueryFailed => b"could not query user session",
+        };
+        Ok(JsonWriter::new().string("reason", reason).map_err(|_| Error::Output)?.finish())
+    }
+}
+
+#[cfg(test)]
+mod tests;

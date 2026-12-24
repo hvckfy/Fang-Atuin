@@ -1,0 +1,223 @@
+#![dialect(Rust)]
+
+use super::*;
+
+fn make_login(quoted: &[u8]) -> Vec<u8> {
+    let mut raw = b"{\"username\":\"legacy\",\"password\":".to_vec();
+    raw.extend_from_slice(quoted);
+    raw.push(b'}');
+    raw
+}
+
+fn insert_byte(raw: &[u8], position: usize, byte: u8) -> Vec<u8> {
+    let mut out = raw[..position].to_vec();
+    out.push(byte);
+    out.extend_from_slice(&raw[position..]);
+    out
+}
+
+fn escaped_password(unit: &[u8], count: usize) -> Vec<u8> {
+    let mut quoted = vec![b'"'];
+    for _ in 0..count { quoted.extend_from_slice(unit); }
+    quoted.push(b'"');
+    make_login(&quoted)
+}
+
+#[test]
+fn new_registration_ascii_rule_and_legacy_lookup_are_separate() {
+    for byte in 0u16..=255 {
+        let b = byte as u8;
+        assert_eq!(policy::username_byte(b), b.is_ascii_alphanumeric() || b == b'-');
+    }
+    let raw = b"{\"username\":\"Al\\u0069ce-2\",\"email\":\"example\",\"password\":\"\",\"unknown\":{\"x\":1}}";
+    let value = register(raw).unwrap();
+    assert!(value.username() == b"Alice-2");
+    assert!(value.email() == b"example");
+    assert_eq!(value.password().decoded_bytes(), 0);
+    assert!(matches!(register(b"{\"username\":\"\",\"email\":\"x\",\"password\":\"x\"}"),
+        Err(Error::Field(Field::Username, Kind::Invalid))));
+    assert!(matches!(register(b"{\"username\":\"old_name\",\"email\":\"x\",\"password\":\"x\"}"),
+        Err(Error::Field(Field::Username, Kind::Invalid))));
+    assert!(matches!(register(b"{\"username\":\"\\u00e9\",\"email\":\"x\",\"password\":\"x\"}"),
+        Err(Error::Field(Field::Username, Kind::Invalid))));
+    let legacy = login(b"{\"username\":\"Old_\\u00e9\",\"password\":\"x\"}").unwrap();
+    assert!(legacy.username() == b"Old_\xc3\xa9");
+    assert!(login(b"{\"username\":\"\",\"password\":\"x\"}").is_ok());
+
+    let mut body = b"{\"username\":\"".to_vec();
+    body.extend_from_slice(&vec![b'a'; 32]);
+    body.extend_from_slice(b"\",\"email\":\"x\",\"password\":\"x\"}");
+    assert!(register(&body).is_ok());
+    let body = insert_byte(&body, 13, b'a');
+    assert!(register(&body).is_err());
+    let mut body = b"{\"username\":\"a\",\"email\":\"".to_vec();
+    for _ in 0..128 { body.extend_from_slice(b"\\ud83d\\ude00"); }
+    body.extend_from_slice(b"\",\"password\":\"x\"}");
+    assert_eq!(register(&body).unwrap().email().len(), 512);
+    let body = insert_byte(&body, 25, b'x');
+    assert!(register(&body).is_err());
+}
+
+#[test]
+fn exact_decoded_secret_width_including_utf8_and_escapes() {
+    let raw = b"{\"username\":\"a\",\"password\":\"x\\n\\t\\b\\f\\r\\/\\\\\\\"\\u0000\\u007f\\u0080\\u07ff\\u0800\\ud7ff\\ue000\\uffff\\ud83d\\ude00\xc3\xa9\xf0\x9f\x98\x80\"}";
+    let value = login(raw).unwrap();
+    // Independently decode the validated fixture with Fang; this test does
+    // not use a secret from a caller or print the decoded bytes.
+    let doc = JsonText::parse(raw).unwrap();
+    let pw = doc.field("password").unwrap().unwrap().decode_string().unwrap();
+    assert_eq!(value.password().decoded_bytes(), pw.len());
+    assert_eq!(value.password().decoded_bytes(), 37);
+    assert!(value.password().encoded_json().starts_with(b"\""));
+    assert!(matches!(login(b"{\"username\":\"a\",\"password\":\"\\ud800\"}"), Err(Error::Document)));
+    assert!(matches!(login(b"{\"username\":\"a\",\"password\":\"\\udc00\"}"), Err(Error::Document)));
+    assert!(matches!(login(b"{\"username\":\"a\",\"password\":\"\\ud800\\u0000\"}"), Err(Error::Document)));
+    assert!(matches!(login(b"{\"username\":\"a\",\"password\":\"\\q\"}"), Err(Error::Document)));
+}
+
+#[test]
+fn password_bound_applies_to_decoded_not_wire_bytes() {
+    for (unit, count) in [(b"x".as_slice(), 1024usize),
+                          (b"\\u0000".as_slice(), 1024),
+                          (b"\\u0080".as_slice(), 512),
+                          (b"\\ud83d\\ude00".as_slice(), 256),
+                          (b"\xf0\x9f\x98\x80".as_slice(), 256)] {
+        let exact = escaped_password(unit, count);
+        let value = login(&exact).unwrap();
+        assert_eq!(value.password().decoded_bytes(), 1024);
+        let excess = escaped_password(unit, count + 1);
+        assert!(matches!(login(&excess), Err(Error::Field(Field::Password, Kind::Limit))));
+    }
+    let mut raw = b"{\"username\":\"a\",\"password\":\"x\"}".to_vec();
+    let remaining = MAX_DOCUMENT_BYTES - raw.len();
+    raw.extend_from_slice(&vec![b' '; remaining]);
+    assert!(login(&raw).is_ok());
+    raw.push(b' ');
+    assert!(matches!(login(&raw), Err(Error::DocumentLimit)));
+    assert!(login(b"{\"username\":\"a\",\"password\":\"\"}").is_ok());
+}
+
+#[test]
+fn duplicate_known_fields_and_unknown_fields_follow_bounded_shape() {
+    assert!(matches!(login(b"{\"username\":\"a\",\"user\\u006eame\":\"b\",\"password\":\"x\"}"),
+        Err(Error::Field(Field::Username, Kind::Duplicate))));
+    assert!(matches!(login(b"{\"username\":\"a\",\"password\":\"x\",\"pass\\u0077ord\":\"y\"}"),
+        Err(Error::Field(Field::Password, Kind::Duplicate))));
+    assert!(matches!(login(b"{\"username\":\"a\",\"password\":\"x\",\"totp_code\":null,\"totp\\u005fcode\":\"x\"}"),
+        Err(Error::Field(Field::TotpCode, Kind::Duplicate))));
+    assert!(matches!(login(b"{\"username\":\"a\",\"password\":null}"),
+        Err(Error::Field(Field::Password, Kind::WrongType))));
+    assert!(matches!(login(b"{\"username\":\"a\"}"),
+        Err(Error::Field(Field::Password, Kind::Missing))));
+    assert!(matches!(login(b"{\"username\":false,\"password\":\"x\"}"),
+        Err(Error::Field(Field::Username, Kind::WrongType))));
+    assert!(matches!(login(b"{\"username\":\"a\",\"password\":\"x\",\"totp_code\":1}"),
+        Err(Error::Field(Field::TotpCode, Kind::WrongType))));
+    assert!(login(b"{\"username\":\"a\",\"password\":\"x\",\"totp_code\":null}").is_ok());
+    assert!(login(b"{\"username\":\"a\",\"password\":\"x\",\"totp_code\":\"x\"}").is_ok());
+    assert!(login(b"{\"username\":\"a\",\"password\":\"x\",\"ignored\":1,\"ignored\":2}").is_ok());
+    assert!(register(b"{\"username\":\"a\",\"email\":\"x\",\"password\":\"x\",\"totp_code\":1}").is_ok());
+    let mut raw = b"{\"username\":\"a\",\"password\":\"x\",\"totp_code\":\"".to_vec();
+    raw.extend_from_slice(&vec![b'x'; 1024]);
+    raw.extend_from_slice(b"\"}");
+    assert!(login(&raw).is_ok());
+    let end = raw.len() - 2;
+    let raw = insert_byte(&raw, end, b'x');
+    assert!(matches!(login(&raw), Err(Error::Field(Field::TotpCode, Kind::Limit))));
+
+    let mut raw = b"{\"username\":\"a\",\"password\":\"x\"".to_vec();
+    for _ in 0..30 { raw.extend_from_slice(b",\"ignored\":0"); }
+    raw.push(b'}');
+    assert!(login(&raw).is_ok());
+    raw.pop();
+    raw.extend_from_slice(b",\"ignored\":0}");
+    assert!(matches!(login(&raw), Err(Error::DocumentLimit)));
+    assert!(matches!(login(b"[]"), Err(Error::Document)));
+    assert!(matches!(login(b"{\"username\":\"a\",\"password\":\"x\"} null"), Err(Error::Document)));
+}
+
+#[test]
+fn change_delete_shape_and_borrowed_fields() {
+    let value = change_password(b"{\"current_password\":\"x\",\"new_password\":\"\\u0000\",\"totp_code\":null}").unwrap();
+    assert_eq!(value.current_password().decoded_bytes(), 1);
+    assert_eq!(value.new_password().decoded_bytes(), 1);
+    assert!(matches!(change_password(b"{\"current_password\":\"x\",\"current\\u005fpassword\":\"y\",\"new_password\":\"z\"}"),
+        Err(Error::Field(Field::CurrentPassword, Kind::Duplicate))));
+    assert!(matches!(change_password(b"{\"current_password\":\"x\",\"new_password\":\"y\",\"new\\u005fpassword\":\"z\"}"),
+        Err(Error::Field(Field::NewPassword, Kind::Duplicate))));
+    assert!(matches!(change_password(b"{\"current_password\":\"x\"}"),
+        Err(Error::Field(Field::NewPassword, Kind::Missing))));
+    assert_eq!(delete_account(b"{\"password\":\"\\ud83d\\ude00\",\"totp_code\":\"\"}").unwrap().password().decoded_bytes(), 4);
+    assert!(matches!(delete_account(b"{\"password\":\"x\",\"totp_code\":false}"),
+        Err(Error::Field(Field::TotpCode, Kind::WrongType))));
+}
+
+#[test]
+fn header_classification_retains_opaque_suffix_not_generated_grammar() {
+    for byte in 0u16..=255 {
+        let b = byte as u8;
+        assert_eq!(policy::header_byte(b), (b >= 32 && b < 127) || b == 9);
+    }
+    assert!(matches!(authorization(&[]), Err(HeaderError::Missing)));
+    assert!(matches!(authorization(&[b"Token x", b"Token y"]), Err(HeaderError::Duplicate)));
+    for raw in [b"Token".as_slice(), b"token x", b"Bearer x", b"Token\tx", b"Token \x7f", b"Token \xff"] {
+        assert!(matches!(authorization(&[raw]), Err(HeaderError::Malformed)));
+    }
+    assert!(authorization(&[b"Token "]).unwrap().as_bytes().is_empty());
+    assert!(authorization(&[b"Token  legacy+/\topaque"]).unwrap().as_bytes() == b" legacy+/\topaque");
+    let mut raw = b"Token ".to_vec();
+    raw.extend_from_slice(&vec![b'x'; MAX_HEADER_BYTES - 6]);
+    assert!(authorization(&[&raw]).is_ok());
+    raw.push(b'x');
+    assert!(matches!(authorization(&[&raw]), Err(HeaderError::Limit)));
+}
+
+#[test]
+fn response_shapes_only_fixed_reason_not_credential_output() {
+    let body = identity_body(b"Old_\xc3\xa9").unwrap();
+    let doc = JsonText::parse(&body).unwrap();
+    assert!(doc.field("username").unwrap().unwrap().decode_string().unwrap() == b"Old_\xc3\xa9");
+    assert!(identity_body(b"\xff").is_err());
+    assert!(identity_body(&vec![b'x'; 129]).is_err());
+    assert!(empty_object_body() == b"{}");
+    for (reason, status, message) in [
+        (Reason::RegistrationClosed, 400, b"this server is not open for registrations".as_slice()),
+        (Reason::InvalidUsername, 400, b"Only alphanumeric and hyphens (-) are allowed in usernames"),
+        (Reason::RegisterFailed, 400, b"failed to register user"),
+        (Reason::UserNotFound, 404, b"user not found"),
+        (Reason::PasswordIncorrect, 401, b"password is not correct"),
+        (Reason::DatabaseError, 500, b"database error"),
+        (Reason::PasswordChangeFailed, 500, b"failed to change user password"),
+        (Reason::DeleteUserFailed, 500, b"failed to delete user"),
+        (Reason::MissingAuthorization, 400, b"missing authorization header"),
+        (Reason::InvalidAuthorization, 400, b"invalid authorization header encoding"),
+        (Reason::SessionNotFound, 403, b"session not found"),
+        (Reason::SessionQueryFailed, 500, b"could not query user session"),
+    ] {
+        assert_eq!(reason.status(), status);
+        let body = reason.body().unwrap();
+        let doc = JsonText::parse(&body).unwrap();
+        assert!(doc.field("reason").unwrap().unwrap().decode_string().unwrap() == message);
+    }
+}
+
+#[test]
+fn scalar_boundaries_and_maximum_width_do_not_wrap() {
+    assert_eq!(policy::add_width(1023, 1, 1024), Some(1024));
+    assert_eq!(policy::add_width(1024, 1, 1024), None);
+    assert_eq!(policy::add_width(usize::MAX, 1, usize::MAX), None);
+    assert_eq!(policy::add_width(usize::MAX - 1, 1, usize::MAX), Some(usize::MAX));
+    assert_eq!(policy::add_width(2, 0, 1), None);
+    assert_eq!(policy::bmp_width(127), Some(1));
+    assert_eq!(policy::bmp_width(128), Some(2));
+    assert_eq!(policy::bmp_width(2047), Some(2));
+    assert_eq!(policy::bmp_width(2048), Some(3));
+    assert_eq!(policy::bmp_width(55295), Some(3));
+    assert_eq!(policy::bmp_width(55296), None);
+    assert_eq!(policy::bmp_width(57343), None);
+    assert_eq!(policy::bmp_width(57344), Some(3));
+    assert!(policy::surrogate_pair(55296, 57343));
+    assert!(policy::surrogate_pair(56319, 56320));
+    assert!(!policy::surrogate_pair(56320, 56320));
+    assert!(!policy::surrogate_pair(55296, 56319));
+}

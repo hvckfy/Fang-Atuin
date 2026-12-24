@@ -1,0 +1,77 @@
+#![dialect(Rattle)]
+
+// Pure predicates used by the production admission paths. The caller owns
+// the validated borrowed document and applies one checked byte increment.
+#[total]
+pub(super) fn document_bytes(size: usize) -> bool
+    ensures { result ≡ leb size 16384 }
+{ size <= 16384 }
+
+#[total]
+pub(super) fn new_username_size(size: usize) -> bool
+    ensures { result ≡ (leb 1 size && leb size 32) }
+{ size >= 1 && size <= 32 }
+
+#[total]
+pub(super) fn username_byte(byte: u8) -> bool
+    ensures {
+        result ≡ ((leb 48 byte && leb byte 57) || (leb 65 byte && leb byte 90)
+            || (leb 97 byte && leb byte 122) || eqb byte 45)
+    }
+{
+    (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90)
+        || (byte >= 97 && byte <= 122) || byte == 45
+}
+
+#[total]
+pub(super) fn password_bytes(size: usize) -> bool
+    ensures { result ≡ leb size 1024 }
+{ size <= 1024 }
+
+#[total]
+pub(super) fn add_width(used: usize, width: usize, limit: usize) -> Option<usize>
+    ensures { result ≡ cond (leb (used + width) limit) (Some (used + width)) None }
+{
+    if used > limit { return None; }
+    if width > limit - used { return None; }
+    prove! { used + width ≤ limit };
+    Some(used + width)
+}
+
+#[total]
+pub(super) fn bmp_width(code: u16) -> Option<usize>
+    ensures {
+        result ≡ cond (leb code 127) (Some 1) (cond (leb code 2047) (Some 2)
+            (cond (leb 55296 code && leb code 57343) None (Some 3)))
+    }
+{
+    if code <= 127 { return Some(1); }
+    if code <= 2047 { return Some(2); }
+    if code >= 55296 && code <= 57343 { return None; }
+    Some(3)
+}
+
+#[total]
+pub(super) fn surrogate_pair(high: u16, low: u16) -> bool
+    ensures {
+        result ≡ (leb 55296 high && leb high 56319 && leb 56320 low && leb low 57343)
+    }
+{ high >= 55296 && high <= 56319 && low >= 56320 && low <= 57343 }
+
+#[total]
+pub(super) fn header_byte(byte: u8) -> bool
+    ensures { result ≡ ((leb 32 byte && ltb byte 127) || eqb byte 9) }
+{ (byte >= 32 && byte < 127) || byte == 9 }
+
+#[total]
+pub(super) fn token_scheme(a: u8, b: u8, c: u8, d: u8, e: u8, separator: u8) -> bool
+    ensures {
+        result ≡ (eqb a 84 && eqb b 111 && eqb c 107 && eqb d 101
+            && eqb e 110 && eqb separator 32)
+    }
+{ a == 84 && b == 111 && c == 107 && d == 101 && e == 110 && separator == 32 }
+
+#[total]
+pub(super) fn header_bytes(size: usize) -> bool
+    ensures { result ≡ leb size 8192 }
+{ size <= 8192 }
