@@ -61,10 +61,11 @@ impl Authenticator for FixtureTrust {
 }
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Fault { AfterCommitSend, BeforeTimingSend, CancelAfterInsertSend }
+enum Fault { AfterCommitSend, BeforeTimingSend, CancelAfterInsertSend, ObserveMigrationTwenty }
 struct Trace {
     commits:AtomicUsize, timings:AtomicUsize, cut:AtomicUsize,
     complete_inserts:AtomicUsize, rollbacks:AtomicUsize, cancelled:AtomicBool,
+    drop_token:AtomicUsize, drop_verified:AtomicUsize,
 }
 struct FaultTransport {
     stream:TcpStream,
@@ -95,6 +96,14 @@ impl Transport for FaultTransport {
     fn write_with_timeout(&mut self,bytes:&[u8],timeout:Duration)->io::Result<usize> {
         if self.left==0 {
             self.inserting=parse_eq(bytes,INSERT_SQL);
+            if self.fault==Fault::ObserveMigrationTwenty {
+                if parse_eq(bytes,b"drop table if exists user_verification_token;") {
+                    self.trace.drop_token.fetch_add(1,Ordering::SeqCst);
+                }
+                if parse_eq(bytes,b"\nalter table users drop column if exists verified_at;\n") {
+                    self.trace.drop_verified.fetch_add(1,Ordering::SeqCst);
+                }
+            }
             if parse_eq(bytes,b"ROLLBACK"){self.trace.rollbacks.fetch_add(1,Ordering::SeqCst);}
             if parse_eq(bytes,b"COMMIT") {
                 self.trace.commits.fetch_add(1,Ordering::SeqCst);
@@ -129,11 +138,40 @@ fn fault_session(database: &str, fault:Fault)->(Session<FaultTransport>,Arc<Trac
     socket.set_nodelay(true).unwrap();
     let trace=Arc::new(Trace{commits:AtomicUsize::new(0),timings:AtomicUsize::new(0),
         cut:AtomicUsize::new(0),complete_inserts:AtomicUsize::new(0),rollbacks:AtomicUsize::new(0),
-        cancelled:AtomicBool::new(false)});
+        cancelled:AtomicBool::new(false),drop_token:AtomicUsize::new(0),drop_verified:AtomicUsize::new(0)});
     let transport=FaultTransport{stream:socket,fault,left:0,armed:false,inserting:false,trace:trace.clone()};
     let session=Session::authenticate(transport,"fang_oracle",database,&mut FixtureTrust,
         Duration::from_secs(5),Duration::from_secs(5)).unwrap();
     (session,trace)
+}
+
+// Revalidate the exact historical schema separately on each operation;
+// refusal cannot advance the ledger, and restoring each reversible drift
+// must re-admit the same complete source before actual migration.
+fn late_controls(admin:&mut Connection,database:&str,start:StartingProfile,prefix:usize,
+    drifts:&[(&str,&str,&str)]) {
+    assert_eq!(inspect(database),prefix);
+    assert_eq!(run(database,start,3).unwrap_err(),Error::UnsupportedTarget);
+    let stale=apply_error(run(database,StartingProfile::AuthorizedOriginalThree,22).unwrap_err());
+    assert_eq!(stale.problem,ApplyProblem::UnexpectedPrefix);
+    for (change,restore,witness) in drifts {
+        assert!(flag(admin,witness,&[]));
+        statement(admin,change);
+        assert!(!flag(admin,witness,&[]));
+        let stopped=apply_error(run(database,start,22).unwrap_err());
+        assert_eq!(stopped.problem,ApplyProblem::HistoricalSchemaRefused);
+        assert!(stopped.lock_released);
+        assert_eq!(inspect(database),prefix);
+        statement(admin,restore);
+        assert!(flag(admin,witness,&[]));
+    }
+    let report=run(database,start,22).unwrap();
+    assert_eq!(report.confirmed_prefix,22);
+    assert!(!report.created_ledger);
+    assert_eq!(inspect(database),22);
+    let stale=apply_error(run(database,start,22).unwrap_err());
+    assert_eq!(stale.problem,ApplyProblem::UnexpectedPrefix);
+    assert_eq!(inspect(database),22);
 }
 
 fn main() {
@@ -149,6 +187,11 @@ fn main() {
         "empty-ledger"=>"fang_oracle_p21",
         "dirty"=>"fang_oracle_p13",
         "lock"=>"fang_oracle_lock",
+        "late-p09"=>"fang_native_p09",
+        "late-p13"=>"fang_native_p13",
+        "late-p19"=>"fang_native_p19",
+        "late-p21"=>"fang_native_p21",
+        "late-rollback"|"late-rollback-retry"=>"fang_native_rollback",
         _=>panic!("invalid isolated fixture case"),
     };
     let mut admin=connect(database);
@@ -257,6 +300,80 @@ fn main() {
             assert_eq!(stopped.confirmed_prefix,None);
             assert!(flag(&mut admin,UNLOCK,&[Parameter::I64(key)]));
             assert!(flag(&mut admin,"SELECT pg_catalog.to_regclass('public._sqlx_migrations') IS NULL",&[]));
+        }
+        "late-p09"=>{
+            let start=StartingProfile::AuthorizedOriginalNine;
+            late_controls(&mut admin,database,start,9,&[
+                ("ALTER TABLE public.history DISABLE TRIGGER tg_user_history_count",
+                 "ALTER TABLE public.history ENABLE TRIGGER tg_user_history_count",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid='public.history'::regclass AND tgname='tg_user_history_count' AND tgenabled='O')"),
+                ("ALTER FUNCTION public.user_history_count() COST 101",
+                 "ALTER FUNCTION public.user_history_count() COST 100",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_proc WHERE oid='public.user_history_count()'::regprocedure AND procost=100)"),
+                ("ALTER TYPE public.event_type RENAME VALUE 'create' TO 'fixture_changed'",
+                 "ALTER TYPE public.event_type RENAME VALUE 'fixture_changed' TO 'create'",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_enum WHERE enumtypid='public.event_type'::regtype AND enumlabel='create')"),
+            ]);
+        }
+        "late-p13"=>{
+            let start=StartingProfile::AuthorizedOriginalThirteen;
+            late_controls(&mut admin,database,start,13,&[
+                ("ALTER TABLE public.records ALTER COLUMN tag DROP NOT NULL",
+                 "ALTER TABLE public.records ALTER COLUMN tag SET NOT NULL",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='public.records'::regclass AND attname='tag' AND attnotnull)"),
+                ("ALTER TABLE public.history ALTER COLUMN user_id DROP DEFAULT",
+                 "ALTER TABLE public.history ALTER COLUMN user_id SET DEFAULT nextval('public.history_user_id_seq'::regclass)",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='public.history'::regclass AND attname='user_id' AND atthasdef)"),
+            ]);
+        }
+        "late-p19"=>{
+            let start=StartingProfile::AuthorizedOriginalNineteen;
+            late_controls(&mut admin,database,start,19,&[
+                ("ALTER TABLE public.user_verification_token DROP CONSTRAINT user_verification_token_user_id_fkey",
+                 "ALTER TABLE public.user_verification_token ADD CONSTRAINT user_verification_token_user_id_fkey FOREIGN KEY(user_id) REFERENCES public.users(id)",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid='public.user_verification_token'::regclass AND conname='user_verification_token_user_id_fkey' AND contype='f' AND convalidated)"),
+                ("ALTER TABLE public.store_idx_cache ALTER COLUMN idx SET DEFAULT 0",
+                 "ALTER TABLE public.store_idx_cache ALTER COLUMN idx DROP DEFAULT",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='public.store_idx_cache'::regclass AND attname='idx' AND NOT atthasdef)"),
+            ]);
+        }
+        "late-p21"=>{
+            let start=StartingProfile::AuthorizedOriginalTwentyOne;
+            late_controls(&mut admin,database,start,21,&[
+                ("ALTER SEQUENCE public.sessions_user_id_seq INCREMENT BY 2",
+                 "ALTER SEQUENCE public.sessions_user_id_seq INCREMENT BY 1",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_sequence WHERE seqrelid='public.sessions_user_id_seq'::regclass AND seqincrement=1)"),
+                ("ALTER TABLE public.history ALTER COLUMN user_id SET DEFAULT nextval('public.history_user_id_seq'::regclass)",
+                 "ALTER TABLE public.history ALTER COLUMN user_id DROP DEFAULT",
+                 "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='public.history'::regclass AND attname='user_id' AND NOT atthasdef)"),
+            ]);
+        }
+        "late-rollback"=>{
+            let start=StartingProfile::AuthorizedOriginalNineteen;
+            assert_eq!(inspect(database),19);
+            let (session,trace)=fault_session(database,Fault::ObserveMigrationTwenty);
+            let stopped=apply_error(apply(session,database,start,22,&trace.cancelled).unwrap_err());
+            // The generic driver deliberately redacts backend SQLSTATE. Prove
+            // this was a real DDL attempt, not a catalog-admission refusal: the
+            // second original command was sent only after the first exact tag.
+            assert_eq!(stopped.problem,ApplyProblem::Operation(AdapterError::Backend));
+            assert_eq!(stopped.confirmed_prefix,Some(19));
+            assert!(stopped.lock_released);
+            assert_eq!(trace.drop_token.load(Ordering::SeqCst),1);
+            assert_eq!(trace.drop_verified.load(Ordering::SeqCst),1);
+            assert_eq!(trace.complete_inserts.load(Ordering::SeqCst),0);
+            assert_eq!(trace.commits.load(Ordering::SeqCst),0);
+            assert_eq!(trace.timings.load(Ordering::SeqCst),0);
+            assert_eq!(trace.rollbacks.load(Ordering::SeqCst),2);
+            wait_unlocked(&mut admin,database);
+            assert_eq!(inspect(database),19);
+            // The separate original SQLx harness inspects all old rows and
+            // ledger before repairing its own external dependency and retrying.
+        }
+        "late-rollback-retry"=>{
+            assert_eq!(inspect(database),19);
+            assert_eq!(run(database,StartingProfile::AuthorizedOriginalNineteen,22).unwrap().confirmed_prefix,22);
+            assert_eq!(inspect(database),22);
         }
         _=>panic!("invalid fixture case"),
     }

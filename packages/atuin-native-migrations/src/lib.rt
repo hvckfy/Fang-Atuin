@@ -4,6 +4,7 @@
 //! profile. No default startup write, public HTTP route, raw SQL input, source
 //! selection from callers, real database credentials or automatic replay.
 mod catalog;
+mod historical;
 mod policy;
 mod sources;
 
@@ -13,8 +14,8 @@ use fang_sqlx_profile::Migration;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-/// This first slice admits only known empty databases (with explicit absent
-/// or canonical empty ledger) and the exact original three-file schema.
+/// Only known empty databases (with explicit absent or canonical empty
+/// ledger) and exact original historical schemas 3/9/13/19/21 are admitted.
 /// Each variant requires independent caller authorization and maintenance
 /// exclusion, not inference from a count, an earlier report, or service startup.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,6 +23,10 @@ pub enum StartingProfile {
     AuthorizedNewEmpty,
     AuthorizedEmptyLedger,
     AuthorizedOriginalThree,
+    AuthorizedOriginalNine,
+    AuthorizedOriginalThirteen,
+    AuthorizedOriginalNineteen,
+    AuthorizedOriginalTwentyOne,
 }
 
 impl StartingProfile {
@@ -30,6 +35,10 @@ impl StartingProfile {
             Self::AuthorizedNewEmpty => (0, LedgerStart::InitializeEmpty, catalog::EMPTY_CHECKS),
             Self::AuthorizedEmptyLedger => (0, LedgerStart::Existing, catalog::LEDGER_CHECKS),
             Self::AuthorizedOriginalThree => (3, LedgerStart::Existing, catalog::P03_CHECKS),
+            Self::AuthorizedOriginalNine => (9, LedgerStart::Existing, historical::P09_CHECKS),
+            Self::AuthorizedOriginalThirteen => (13, LedgerStart::Existing, historical::P13_CHECKS),
+            Self::AuthorizedOriginalNineteen => (19, LedgerStart::Existing, historical::P19_CHECKS),
+            Self::AuthorizedOriginalTwentyOne => (21, LedgerStart::Existing, historical::P21_CHECKS),
         }
     }
 }
@@ -41,8 +50,8 @@ pub enum Error {
     Apply(ApplyFailure),
 }
 
-/// Explicit dedicated-session migration. Only targets 3 and 22, and the
-/// three supported starting profiles, are admitted. A confirmed prefix
+/// Explicit dedicated-session migration. Target 3 is limited to empty or
+/// prefix three; all seven supported starting variants may target 22. A confirmed prefix
 /// is historical evidence, not durable authorization. On any failure
 /// reconcile independently; unsupported intermediate prefixes require new
 /// reviewed historical witnesses and no automatic replay.
@@ -80,7 +89,11 @@ pub fn inspect_pinned<T: Transport>(
 fn exact_supported_start_and_target_profile() {
     for from in 0..=23 {
         for target in 0..=23 {
-            let expected = (from == 0 || from == 3) && (target == 3 || target == 22);
+            let expected = match (from,target) {
+                (0,3) | (3,3) | (0,22) | (3,22) |
+                (9,22) | (13,22) | (19,22) | (21,22) => true,
+                _ => false,
+            };
             assert_eq!(policy::admissible(from, target), expected);
         }
     }
@@ -99,6 +112,19 @@ fn exact_supported_start_and_target_profile() {
     assert_eq!(old, 3);
     assert_eq!(mode, LedgerStart::Existing);
     assert_eq!(old_checks.len(), 5);
+    for (mode, expected) in [(StartingProfile::AuthorizedOriginalNine,9),
+        (StartingProfile::AuthorizedOriginalThirteen,13),
+        (StartingProfile::AuthorizedOriginalNineteen,19),
+        (StartingProfile::AuthorizedOriginalTwentyOne,21)] {
+        let (prefix, ledger, checks) = mode.plan_parts();
+        assert_eq!(prefix,expected);
+        assert_eq!(ledger,LedgerStart::Existing);
+        assert_eq!(checks.len(),8);
+        assert_ne!(checks[3],old_checks[1]);
+    }
+    assert_ne!(historical::P09_CHECKS[3],historical::P13_CHECKS[3]);
+    assert_ne!(historical::P13_CHECKS[3],historical::P19_CHECKS[3]);
+    assert_ne!(historical::P19_CHECKS[3],historical::P21_CHECKS[3]);
 }
 
 #[test]
@@ -115,10 +141,13 @@ fn entire_immutable_manifest_admission_even_for_initial_three() {
     }
     assert_eq!(bytes, 9000);
     assert_eq!(spans, 35);
-    for mode in [StartingProfile::AuthorizedNewEmpty, StartingProfile::AuthorizedEmptyLedger, StartingProfile::AuthorizedOriginalThree] {
+    for mode in [StartingProfile::AuthorizedNewEmpty, StartingProfile::AuthorizedEmptyLedger,
+        StartingProfile::AuthorizedOriginalThree, StartingProfile::AuthorizedOriginalNine,
+        StartingProfile::AuthorizedOriginalThirteen, StartingProfile::AuthorizedOriginalNineteen,
+        StartingProfile::AuthorizedOriginalTwentyOne] {
         let (prefix, ledger, checks) = mode.plan_parts();
         for target in [3,22] {
-            assert!(TrustedPlan::from_reviewed_sources(&reviewed,prefix,target,ledger,checks).is_ok());
+            assert_eq!(TrustedPlan::from_reviewed_sources(&reviewed,prefix,target,ledger,checks).is_ok(),policy::admissible(prefix,target));
         }
     }
 }

@@ -20,7 +20,12 @@ INPUTS = ("packages/atuin-native-migrations",)
 CASES = (
     ("admissible", "prefix == 0 || prefix == 3", "prefix == 0 || prefix == 4", "authorize unreviewed prefix"),
     ("admissible", "target == 3 || target == 22", "target == 3 || target == 21", "authorize unreviewed target"),
-    ("admissible", ") && (target", ") || (target", "omit joint authorization"),
+    ("admissible", ") && (target", ") || (target", "omit initial joint authorization"),
+    ("admissible", "prefix == 9 || prefix == 13", "prefix == 10 || prefix == 13", "replace original nine with unreviewed ten"),
+    ("admissible", "prefix == 19 || prefix == 21", "prefix == 19 || prefix == 20", "replace original twenty-one with unreviewed twenty"),
+    ("admissible", "prefix == 13 || prefix == 19", "prefix == 13 || prefix == 18", "replace original nineteen with unreviewed eighteen"),
+    ("admissible", "prefix == 21) && target == 22", "prefix == 21) && target == 3", "allow reverse historical targets"),
+    ("admissible", "prefix == 21) && target", "prefix == 21) || target", "omit late joint authorization"),
 )
 EQUIVALENT = ("prefix == 0 || prefix == 3", "prefix == 3 || prefix == 0")
 
