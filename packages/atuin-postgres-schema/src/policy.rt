@@ -17,3 +17,9 @@ pub(super) fn store_fact_count(fields: usize) -> bool
 pub(super) fn account_fact_count(fields: usize) -> bool
     ensures { result ≡ leb 10 fields && leb fields 10 }
 { 10 <= fields && fields <= 10 }
+
+// Exactly eleven fixed history/ledger catalog facts, never omit trailing ones.
+#[total]
+pub(super) fn history_fact_count(fields: usize) -> bool
+    ensures { result ≡ leb 11 fields && leb fields 11 }
+{ 11 <= fields && fields <= 11 }
