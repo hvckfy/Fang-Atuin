@@ -1,6 +1,6 @@
 # Upstream protocol inventory
 
-Reference: Atuin [v18.29.0 router](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/router.rs), [handlers](https://github.com/atuinsh/atuin/tree/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/handlers), [domain models](https://github.com/atuinsh/atuin/tree/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-domain/src). This table is an initial implementation inventory, not evidence that the route is supported. Preserve differences between unauthenticated, malformed and authenticated failures.
+Reference: Atuin [v18.29.0 router](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/router.rs), [handlers](https://github.com/atuinsh/atuin/tree/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/handlers), [domain models](https://github.com/atuinsh/atuin/tree/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-domain/src). This table is an initial implementation inventory, not evidence that the route is supported. Preserve differences between unauthenticated, malformed and authenticated failures. The separate [exact compatibility contract](COMPATIBILITY.md) and [fixture definitions](../fixtures/compatibility-cases.json) specify the target behavior and oracle comparisons without marking unimplemented routes ready.
 
 | Method and path | Upstream contract to reproduce | Candidate |
 |---|---|---|

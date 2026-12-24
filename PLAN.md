@@ -10,6 +10,8 @@ Compatibility baseline: [Atuin v18.29.0](https://github.com/atuinsh/atuin/releas
 | 4. Backend and operational parity | SQLite/MySQL migrations, conflict and transaction semantics; TOML/environment/CLI, secrets, proxy policy, logging/metrics, graceful stop, optional real webhook. | #5, #6 | Ordinary proof, real-backend and compatibility tests; benchmark only if an explicit request or meaningful performance regression requires it. |
 | 5. Final verification and comparison | Full unchanged-client parity across supported backends and deployment options; security and release review, document unsupported behavior. Public showcase remains a post-Fang-1.0 goal. | #7 | Final matched real-service comparison, with independent workload reproduction and raw evidence. |
 
+The [exact protocol compatibility contract](docs/COMPATIBILITY.md) and [fixture corpus](fixtures/compatibility-cases.json) specify the stage 1 acceptance inventory and the cases to implement in stages 2–5. The definitions are inert; no route, backend, authentication or CLI compatibility is established merely by documenting it.
+
 ## Benchmark policy
 
 Run ordinary CI and applicable proof, unit, protocol and independent integration tests for every change. Do not start benchmarks on ordinary pull requests or pushes. Run stage 1, 3 and 5 calibration/comparison through explicit milestone workflow dispatch or a separately approved, dedicated label-triggered run only; preserve exact head, source/backend/toolchain pins, resource controls and raw artifacts. Stage 1 is not an application performance result. See [health calibration methodology](benchmarks/README.md).
