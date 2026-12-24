@@ -27,6 +27,10 @@ The five implementation stages are tracked in the plan. Benchmarks are deliberat
 
 The independently versioned [schema package](packages/atuin-postgres-schema/README.md) implements a narrow, read-only snapshot of the 22 exact upstream SQLx migration checksums and selected catalog columns/indexes using the pinned Fang PostgreSQL driver. It does not open a database by default, alter existing databases, implement auth or record storage, or add a runtime dependency to the health executable. A matching snapshot is not a readiness or full compatibility verdict. The [hosted proof, mutation and real-backend run](https://github.com/hvckfy/Fang-Atuin/actions/runs/51480383193/job/159091231278) passed on the initial exact head `005695d0`; [package verification details](packages/atuin-postgres-schema/README.md#hosted-evidence) distinguish that result from later revisions. [#3](https://github.com/hvckfy/Fang-Atuin/issues/3) remains open.
 
+## Stage 2: optional typed record codec
+
+The [typed-record package](packages/atuin-record-codec/README.md) implements a bounded JSON record batch, exact PostgreSQL-compatible integers, opaque ciphertext/envelope strings, legacy aliases and canonical field output. It reuses pinned Fang JSON; it supplies an explicit UUID dependency interface, not a production UUID parser. Actual UUID behavior depends on [Fang #464](https://github.com/hvckfy/Rattle-Fang/issues/464) and its legacy-spelling extension. There are no routes, database operations, client encryption, or new root executable dependencies. The provisional limits are not upstream workload parity. Hosted verification is pending in this candidate.
+
 ## License
 
 MIT. This independent project is informed by the protocol and source of upstream Atuin v18.29.0; upstream copyright and permission notice are retained in [LICENSE](LICENSE). Fang is an independently licensed Apache-2.0 dependency. No upstream Rust source is copied into this initial implementation.

@@ -1,0 +1,17 @@
+#![dialect(Rattle)]
+
+// These guards are invoked by both the production decoder and encoder.
+#[total]
+pub(super) fn document_bytes(size: usize) -> bool
+    ensures { result ≡ leb size 65536 }
+{ size <= 65536 }
+
+#[total]
+pub(super) fn record_count(count: usize) -> bool
+    ensures { result ≡ leb count 128 }
+{ count <= 128 }
+
+#[total]
+pub(super) fn field_bytes(size: usize, limit: usize) -> bool
+    ensures { result ≡ leb size limit }
+{ size <= limit }

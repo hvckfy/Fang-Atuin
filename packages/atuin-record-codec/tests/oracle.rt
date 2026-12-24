@@ -1,0 +1,32 @@
+#![dialect(Rust)]
+
+// Test executable uses only two synthetic UUID identities; this is not a
+// production adapter or an upstream UUID admission oracle.
+use atuin_record_codec::{decode, encode, UuidCodec};
+use std::io::{self,Write};
+
+struct FixtureUuid;
+const ID: &[u8;36]=b"00000000-0000-0000-0000-000000000001";
+const HOST: &[u8;36]=b"00000000-0000-0000-0000-000000000002";
+
+fn identity(last: u8)->[u8;16] { let mut bytes=[0u8;16]; bytes[15]=last; bytes }
+
+impl UuidCodec for FixtureUuid {
+    fn decode(&self, spelling: &[u8])->Option<[u8;16]> {
+        match spelling {
+            b"00000000000000000000000000000001" => Some(identity(1)),
+            b"urn:uuid:00000000-0000-0000-0000-000000000002" => Some(identity(2)),
+            _ => None,
+        }
+    }
+    fn encode(&self,id:&[u8;16])->Option<[u8;36]> {
+        if id==&identity(1) {Some(*ID)} else if id==&identity(2) {Some(*HOST)} else {None}
+    }
+}
+
+fn main()->io::Result<()> {
+    let raw=b"[{\"id\":\"00000000000000000000000000000001\",\"idx\":9007199254740993,\"host\":{\"id\":\"urn:uuid:00000000-0000-0000-0000-000000000002\",\"name\":false},\"timestamp\":9223372036854775807,\"version\":\"V99-\\u00e9\",\"tag\":\"Packfile-\\u2603\",\"data\":{\"raw\":\"opaque\\n\\\"token\",\"cek\":\"{\\\"wpk\\\":\\\"A\\\",\\\"kid\\\":\\\"B\\\"}\"}}]";
+    let records=decode(raw,&FixtureUuid).unwrap();
+    let document=encode(&records,&FixtureUuid).unwrap();
+    io::stdout().write_all(&document)
+}
