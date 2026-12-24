@@ -1,0 +1,34 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test", "rattle_binary")
+
+rattle_library(
+    name = "atuin_native_migrations",
+    # Fixed catalog witness arrays contain references to core::str::RefStr.
+    const_eval = True,
+    deps = [
+        "@fang_postgres//:fang_postgres",
+        "@fang_sqlx_profile//:fang_sqlx_profile",
+        "@fang_sqlx_postgres//:fang_sqlx_postgres",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+rattle_test(
+    name = "migration_test",
+    crate = ":atuin_native_migrations",
+    fallback = False,
+)
+
+rattle_binary(
+    name = "migration_fixture",
+    root = "tests/backend.rt",
+    srcs = ["tests/backend.rt"],
+    deps = [
+        ":atuin_native_migrations",
+        "@fang_postgres//:fang_postgres",
+        "@fang_sqlx_profile//:fang_sqlx_profile",
+        "@fang_sqlx_postgres//:fang_sqlx_postgres",
+        "@rattle//library/std",
+    ],
+    fallback = False,
+)

@@ -1,0 +1,266 @@
+#![dialect(Rust)]
+
+// Hosted disposable loopback fixture only; no configurable connection URL.
+use atuin_native_migrations::{self as native, Error, StartingProfile};
+use fang_postgres::{AuthResponse, Authenticator, Connection, Field, Parameter, Session, Transport};
+use fang_sqlx_postgres::{ApplyProblem, CommitStage, Error as AdapterError, Scope};
+use fang_sqlx_profile::database_lock_id;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr,TcpStream};
+use std::sync::{Arc,atomic::{AtomicBool,AtomicUsize,Ordering}};
+use std::time::Duration;
+
+const INSERT_SQL: &[u8] = b"INSERT INTO public._sqlx_migrations(version,description,success,checksum,execution_time) VALUES ($1,$2,true,$3,-1)";
+const TIMING_SQL: &[u8] = b"UPDATE public._sqlx_migrations SET execution_time=$1 WHERE version OPERATOR(pg_catalog.=) $2::pg_catalog.int8";
+const LOCK: &str = "SELECT pg_catalog.pg_try_advisory_lock($1::pg_catalog.int8)";
+const UNLOCK: &str = "SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)";
+
+fn connect(database:&str)->Connection {
+    Connection::connect_loopback_trust(15434,"fang_oracle",database,Duration::from_secs(5)).unwrap()
+}
+fn flag(db:&mut Connection,sql:&str,params:&[Parameter<'_>])->bool {
+    db.query(sql,params).unwrap().rows==vec![vec![Field::Bool(true)]]
+}
+fn statement(db:&mut Connection,sql:&str) { db.query(sql,&[]).unwrap(); }
+fn inspect(database:&str)->usize {
+    let scope=Scope::from_trusted_identity(database,"fang_oracle").unwrap();
+    native::inspect_pinned(connect(database),&scope,Duration::from_secs(30),&AtomicBool::new(false)).unwrap().applied()
+}
+fn apply<T:Transport>(session:Session<T>,database:&str,start:StartingProfile,target:usize,cancelled:&AtomicBool)
+    ->Result<fang_sqlx_postgres::ApplyReport,Error> {
+    let scope=Scope::from_trusted_identity(database,"fang_oracle").unwrap();
+    native::apply_pinned(session,&scope,start,target,Duration::from_secs(60),cancelled)
+}
+fn run(database:&str,start:StartingProfile,target:usize)->Result<fang_sqlx_postgres::ApplyReport,Error> {
+    apply(connect(database),database,start,target,&AtomicBool::new(false))
+}
+fn wait_unlocked(db:&mut Connection,database:&str) {
+    let key=database_lock_id(database).unwrap();
+    let mut released=false;
+    for _ in 0..200 {
+        if flag(db,LOCK,&[Parameter::I64(key)]){released=true;break;}
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(released);
+    assert!(flag(db,UNLOCK,&[Parameter::I64(key)]));
+}
+fn apply_error(error:Error)->fang_sqlx_postgres::ApplyFailure {
+    let Error::Apply(failure)=error else{panic!("expected real migration failure");};
+    failure
+}
+
+// Fault injection adapted from Fang's Apache-2.0 reviewed #495 fixture;
+// see LICENSE-FANG-FIXTURE. Only test
+// transport. The actual original SQL and real PG backend are unchanged.
+struct FixtureTrust;
+impl Authenticator for FixtureTrust {
+    fn respond(&mut self,body:&[u8])->Result<AuthResponse,fang_postgres::Error> {
+        if body==b"\0\0\0\0" {Ok(AuthResponse::Complete)}
+        else {Err(fang_postgres::Error::AuthenticationRequired)}
+    }
+}
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Fault { AfterCommitSend, BeforeTimingSend, CancelAfterInsertSend }
+struct Trace {
+    commits:AtomicUsize, timings:AtomicUsize, cut:AtomicUsize,
+    complete_inserts:AtomicUsize, rollbacks:AtomicUsize, cancelled:AtomicBool,
+}
+struct FaultTransport {
+    stream:TcpStream,
+    fault:Fault,
+    left:usize,
+    armed:bool,
+    inserting:bool,
+    trace:Arc<Trace>,
+}
+// Verify the exact leading unnamed Parse SQL in the real driver request.
+// The writer passes the complete first slice and then suffixes after short writes;
+// left separates request boundaries. No arbitrary production peer is accessed.
+fn parse_eq(bytes:&[u8],sql:&[u8])->bool {
+    bytes.len()>6+sql.len() && bytes[0]==b'P' && bytes[5]==0
+        && &bytes[6..6+sql.len()]==sql && bytes[6+sql.len()]==0
+}
+impl Transport for FaultTransport {
+    fn read_with_timeout(&mut self,buffer:&mut [u8],timeout:Duration)->io::Result<usize> {
+        if self.armed && self.left==0 {
+            self.trace.cut.fetch_add(1,Ordering::SeqCst);
+            // Real PostgreSQL may have executed COMMIT, but its response is
+            // never delivered to Session. Drop closes the owned socket.
+            return Err(io::ErrorKind::ConnectionReset.into());
+        }
+        self.stream.set_read_timeout(Some(timeout))?;
+        self.stream.read(buffer)
+    }
+    fn write_with_timeout(&mut self,bytes:&[u8],timeout:Duration)->io::Result<usize> {
+        if self.left==0 {
+            self.inserting=parse_eq(bytes,INSERT_SQL);
+            if parse_eq(bytes,b"ROLLBACK"){self.trace.rollbacks.fetch_add(1,Ordering::SeqCst);}
+            if parse_eq(bytes,b"COMMIT") {
+                self.trace.commits.fetch_add(1,Ordering::SeqCst);
+                if self.fault==Fault::AfterCommitSend {self.armed=true;}
+            }
+            if parse_eq(bytes,TIMING_SQL) {
+                self.trace.timings.fetch_add(1,Ordering::SeqCst);
+                if self.fault==Fault::BeforeTimingSend && self.trace.timings.load(Ordering::SeqCst)==3 {
+                    self.trace.cut.fetch_add(1,Ordering::SeqCst);
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+            }
+        }
+        self.stream.set_write_timeout(Some(timeout))?;
+        let sent=self.stream.write(bytes)?;
+        self.left=bytes.len()-sent;
+        if self.inserting && self.left==0 {
+            self.inserting=false;
+            self.trace.complete_inserts.fetch_add(1,Ordering::SeqCst);
+            // Deliver the genuine backend acknowledgement normally; only
+            // the next cooperative apply budget check observes cancellation.
+            if self.fault==Fault::CancelAfterInsertSend {
+                self.trace.cancelled.store(true,Ordering::SeqCst);
+            }
+        }
+        Ok(sent)
+    }
+}
+fn fault_session(database: &str, fault:Fault)->(Session<FaultTransport>,Arc<Trace>) {
+    let address:SocketAddr="127.0.0.1:15434".parse().unwrap();
+    let socket=TcpStream::connect_timeout(&address,Duration::from_secs(5)).unwrap();
+    socket.set_nodelay(true).unwrap();
+    let trace=Arc::new(Trace{commits:AtomicUsize::new(0),timings:AtomicUsize::new(0),
+        cut:AtomicUsize::new(0),complete_inserts:AtomicUsize::new(0),rollbacks:AtomicUsize::new(0),
+        cancelled:AtomicBool::new(false)});
+    let transport=FaultTransport{stream:socket,fault,left:0,armed:false,inserting:false,trace:trace.clone()};
+    let session=Session::authenticate(transport,"fang_oracle",database,&mut FixtureTrust,
+        Duration::from_secs(5),Duration::from_secs(5)).unwrap();
+    (session,trace)
+}
+
+fn main() {
+    let args:Vec<String>=std::env::args().collect();
+    assert_eq!(args.len(),2);
+    // Each admitted name is a separate freshly provisioned fixture database.
+    let database=match args[1].as_str() {
+        "empty"=>"fang_oracle_empty",
+        "prefix"=>"fang_oracle_p03",
+        "cancel"=>"fang_oracle_control",
+        "unknown"=>"fang_oracle_rollback",
+        "timing"=>"fang_oracle_p09",
+        "empty-ledger"=>"fang_oracle_p21",
+        "dirty"=>"fang_oracle_p13",
+        "lock"=>"fang_oracle_lock",
+        _=>panic!("invalid isolated fixture case"),
+    };
+    let mut admin=connect(database);
+    match args[1].as_str() {
+        "empty"=>{
+            let stopped=apply_error(run(database,StartingProfile::AuthorizedEmptyLedger,22).unwrap_err());
+            assert_eq!(stopped.problem,ApplyProblem::UnexpectedPrefix);
+            assert!(flag(&mut admin,"SELECT pg_catalog.to_regclass('public._sqlx_migrations') IS NULL",&[]));
+            let report=run(database,StartingProfile::AuthorizedNewEmpty,22).unwrap();
+            assert!(report.created_ledger);
+            assert_eq!(report.confirmed_prefix,22);
+            assert_eq!(inspect(database),22);
+            let stopped=apply_error(run(database,StartingProfile::AuthorizedNewEmpty,22).unwrap_err());
+            assert_eq!(stopped.problem,ApplyProblem::UnexpectedPrefix);
+            assert_eq!(inspect(database),22);
+        }
+        "prefix"=>{
+            assert_eq!(inspect(database),3);
+            // Reject a genuine SQLx ledger with a changed app schema under the
+            // actual held-lock witness. Reversible drift; restore before apply.
+            statement(&mut admin,"ALTER TABLE public.users ALTER COLUMN username DROP NOT NULL");
+            let stopped=apply_error(run(database,StartingProfile::AuthorizedOriginalThree,22).unwrap_err());
+            assert_eq!(stopped.problem,ApplyProblem::HistoricalSchemaRefused);
+            assert_eq!(inspect(database),3);
+            statement(&mut admin,"ALTER TABLE public.users ALTER COLUMN username SET NOT NULL");
+            assert_eq!(run(database,StartingProfile::AuthorizedOriginalThree,3).unwrap().confirmed_prefix,3);
+            assert_eq!(run(database,StartingProfile::AuthorizedOriginalThree,22).unwrap().confirmed_prefix,22);
+        }
+        "cancel"=>{
+            let (session,trace)=fault_session(database,Fault::CancelAfterInsertSend);
+            let stopped=apply_error(apply(session,database,StartingProfile::AuthorizedOriginalThree,22,&trace.cancelled).unwrap_err());
+            assert_eq!(stopped.problem,ApplyProblem::Operation(AdapterError::Cancelled));
+            assert_eq!(stopped.confirmed_prefix,Some(3));
+            assert!(stopped.lock_released);
+            assert_eq!(trace.complete_inserts.load(Ordering::SeqCst),1);
+            assert_eq!(trace.commits.load(Ordering::SeqCst),0);
+            assert_eq!(trace.timings.load(Ordering::SeqCst),0);
+            assert_eq!(trace.rollbacks.load(Ordering::SeqCst),2);
+            wait_unlocked(&mut admin,database);
+            assert_eq!(inspect(database),3);
+            assert!(flag(&mut admin,"SELECT pg_catalog.to_regclass('public.total_history_count_user') IS NULL",&[]));
+            // Only independent new observation and explicitly authorized
+            // prefix-three apply may retry; no automatic replay.
+            assert_eq!(run(database,StartingProfile::AuthorizedOriginalThree,22).unwrap().confirmed_prefix,22);
+        }
+        "unknown"=>{
+            let (session,trace)=fault_session(database,Fault::AfterCommitSend);
+            let stopped=apply_error(apply(session,database,StartingProfile::AuthorizedOriginalThree,22,&trace.cancelled).unwrap_err());
+            assert_eq!(stopped.problem,ApplyProblem::CommitUnknown(CommitStage::Migration(20220419082412)));
+            assert_eq!(stopped.confirmed_prefix,Some(3));
+            assert!(!stopped.lock_released);
+            assert_eq!(trace.commits.load(Ordering::SeqCst),1);
+            assert_eq!(trace.timings.load(Ordering::SeqCst),0);
+            assert_eq!(trace.cut.load(Ordering::SeqCst),1);
+            wait_unlocked(&mut admin,database);
+            let observed=inspect(database);
+            assert!(observed==3 || observed==4);
+            let counter=flag(&mut admin,"SELECT pg_catalog.to_regclass('public.total_history_count_user') IS NOT NULL AND pg_catalog.to_regprocedure('public.user_history_count()') IS NOT NULL",&[]);
+            assert_eq!(counter,observed==4);
+            if observed==3 {
+                assert_eq!(run(database,StartingProfile::AuthorizedOriginalThree,22).unwrap().confirmed_prefix,22);
+            } else {
+                // Prefix four has not been authorized by this narrow profile.
+                // Refuse the stale source prefix and retain committed -1 timing.
+                let stopped=apply_error(run(database,StartingProfile::AuthorizedOriginalThree,22).unwrap_err());
+                assert_eq!(stopped.problem,ApplyProblem::UnexpectedPrefix);
+                assert_eq!(inspect(database),4);
+                assert!(flag(&mut admin,"SELECT execution_time=-1 FROM public._sqlx_migrations WHERE version=20220419082412",&[]));
+            }
+        }
+        "timing"=>{
+            let (session,trace)=fault_session(database,Fault::BeforeTimingSend);
+            let stopped=apply_error(apply(session,database,StartingProfile::AuthorizedNewEmpty,3,&trace.cancelled).unwrap_err());
+            assert_eq!(stopped.problem,ApplyProblem::TimingUnknown(20210425153800));
+            assert_eq!(stopped.confirmed_prefix,Some(3));
+            assert!(stopped.created_ledger);
+            assert_eq!(trace.commits.load(Ordering::SeqCst),4);
+            assert_eq!(trace.timings.load(Ordering::SeqCst),3);
+            assert_eq!(trace.cut.load(Ordering::SeqCst),1);
+            wait_unlocked(&mut admin,database);
+            assert_eq!(inspect(database),3);
+            assert!(flag(&mut admin,"SELECT execution_time=-1 FROM public._sqlx_migrations WHERE version=20210425153800",&[]));
+            assert_eq!(run(database,StartingProfile::AuthorizedOriginalThree,3).unwrap().confirmed_prefix,3);
+            assert!(flag(&mut admin,"SELECT execution_time=-1 FROM public._sqlx_migrations WHERE version=20210425153800",&[]));
+        }
+        "empty-ledger"=>{
+            assert_eq!(inspect(database),0);
+            let report=run(database,StartingProfile::AuthorizedEmptyLedger,3).unwrap();
+            assert!(!report.created_ledger);
+            assert_eq!(report.confirmed_prefix,3);
+            assert_eq!(inspect(database),3);
+        }
+        "dirty"=>{
+            assert_eq!(inspect(database),3);
+            statement(&mut admin,"UPDATE public._sqlx_migrations SET success=false WHERE version=20210425153745");
+            let stopped=apply_error(run(database,StartingProfile::AuthorizedOriginalThree,22).unwrap_err());
+            assert!(matches!(stopped.problem,ApplyProblem::Operation(AdapterError::Profile(fang_sqlx_profile::Error::DirtyLedger))));
+            statement(&mut admin,"UPDATE public._sqlx_migrations SET success=true WHERE version=20210425153745");
+            assert_eq!(inspect(database),3);
+        }
+        "lock"=>{
+            let key=database_lock_id(database).unwrap();
+            assert!(flag(&mut admin,LOCK,&[Parameter::I64(key)]));
+            let stopped=apply_error(run(database,StartingProfile::AuthorizedNewEmpty,3).unwrap_err());
+            assert_eq!(stopped.problem,ApplyProblem::Operation(AdapterError::LockBusy));
+            assert_eq!(stopped.confirmed_prefix,None);
+            assert!(flag(&mut admin,UNLOCK,&[Parameter::I64(key)]));
+            assert!(flag(&mut admin,"SELECT pg_catalog.to_regclass('public._sqlx_migrations') IS NULL",&[]));
+        }
+        _=>panic!("invalid fixture case"),
+    }
+    wait_unlocked(&mut admin,database);
+    admin.close().unwrap();
+    println!("Native migration fixture passed");
+}
