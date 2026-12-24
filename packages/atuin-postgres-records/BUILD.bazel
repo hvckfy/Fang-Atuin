@@ -19,3 +19,10 @@ rattle_binary(
     srcs = ["tests/write_backend.rt"],
     deps = [":atuin_postgres_records", "@fang_postgres//:fang_postgres", "@atuin_record_codec//:atuin_record_codec", "@rattle//library/std"],
 )
+
+rattle_binary(
+    name = "reset_fixture",
+    root = "tests/reset_backend.rt",
+    srcs = ["tests/reset_backend.rt"],
+    deps = [":atuin_postgres_records", "@fang_postgres//:fang_postgres", "@rattle//library/std"],
+)
