@@ -5,6 +5,7 @@
 mod policy;
 mod ledger;
 mod catalog;
+mod history_catalog;
 
 use fang_postgres::{Field, QueryResult, Session, TransactionStatus, Transport};
 
@@ -75,6 +76,8 @@ fn inspect<T: Transport>(db: &mut Session<T>) -> Result<Report, Error> {
     catalog::validate_store_facts(&store_facts.rows)?;
     let account_facts = query(db, catalog::ACCOUNT_FACTS_SQL)?;
     catalog::validate_account_facts(&account_facts.rows)?;
+    let history_facts = query(db, history_catalog::HISTORY_FACTS_SQL)?;
+    history_catalog::validate_history_facts(&history_facts.rows)?;
     Ok(Report::LedgerAndCatalogSlice)
 }
 

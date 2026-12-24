@@ -44,7 +44,7 @@ jobs:
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
           bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:atuin_postgres_schema //:schema_fixture
           bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:schema_test
-      - name: Reject all exact ledger, store and account fact proof mutations
+      - name: Reject all exact ledger, store, account and history fact proof mutations
         working-directory: packages/atuin-postgres-schema
         run: bash fixtures/proof-mutations.sh
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd

@@ -15,6 +15,8 @@ mutations = [
         (b"{ 7 <= fields && fields <= 8 }", b"{ 8 <= fields && fields <= 9 }")),
     ("account_fact_count", b"{ 10 <= fields && fields <= 10 }",
         (b"{ 9 <= fields && fields <= 10 }", b"{ 10 <= fields && fields <= 11 }")),
+    ("history_fact_count", b"{ 11 <= fields && fields <= 11 }",
+        (b"{ 10 <= fields && fields <= 11 }", b"{ 11 <= fields && fields <= 12 }")),
 ]
 command = [
     "bazel", "build", "--color=no", "--sandbox_default_allow_network=false",

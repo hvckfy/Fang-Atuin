@@ -144,6 +144,9 @@ drift 'CREATE SEQUENCE public.extra_users_seq OWNED BY public.users.id' 'DROP SE
 drift 'CREATE TABLE public.users_child() INHERITS (public.users)' 'DROP TABLE public.users_child'
 drift 'ALTER TABLE public.sessions ALTER COLUMN token TYPE varchar(128) COLLATE pg_catalog."C"' 'ALTER TABLE public.sessions ALTER COLUMN token TYPE varchar(128) COLLATE pg_catalog."default"'
 
+# Additional legacy history/SQLx ledger catalog-only drift controls.
+source fixtures/history-catalog.sh
+
 # Run the additional-domain negative last: dropping the column leaves a
 # physical pg_attribute tombstone. The intentionally strict exact-migration
 # profile must reject both the extra live column and its dropped slot.
