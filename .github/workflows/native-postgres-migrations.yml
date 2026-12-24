@@ -81,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I packages/atuin-native-migrations/fixtures/verify_embedded.py . atuin-reference
-          cat packages/atuin-native-migrations/fixtures/native_reference.rs >> atuin-reference/crates/atuin-server/tests/fang_sqlx_oracle.rs
+          cat packages/atuin-native-migrations/fixtures/native_reference.rs packages/atuin-native-migrations/fixtures/native_history_reference.rs >> atuin-reference/crates/atuin-server/tests/fang_sqlx_oracle.rs
       - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
         with:
           commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
@@ -141,7 +141,7 @@ jobs:
             -e POSTGRES_HOST_AUTH_METHOD=trust "$POSTGRES_IMAGE"
           timeout 90 bash -c 'until docker exec fang-atuin-native-migrations-pg pg_isready -h 127.0.0.1 -U fang_oracle -d postgres; do sleep 1; done'
           test "$(docker exec fang-atuin-native-migrations-pg psql -X -U fang_oracle -d postgres -Atc 'SHOW server_version_num')" = 170006
-          for name in fang_oracle_empty fang_oracle_p03 fang_oracle_p09 fang_oracle_p13 fang_oracle_p19 fang_oracle_p21 fang_oracle_lock fang_oracle_control fang_oracle_rollback; do
+          for name in fang_oracle_empty fang_oracle_p03 fang_oracle_p09 fang_oracle_p13 fang_oracle_p19 fang_oracle_p21 fang_oracle_lock fang_oracle_control fang_oracle_rollback fang_native_p09 fang_native_p13 fang_native_p19 fang_native_p21 fang_native_rollback; do
             docker exec fang-atuin-native-migrations-pg createdb -U fang_oracle "$name"
           done
       - name: Run actual upstream prefix creation and independent native outcome witnesses
@@ -152,6 +152,7 @@ jobs:
         run: |
           set -euo pipefail
           timeout 480 cargo +1.98.0 test --locked --offline --jobs 2 -p atuin-server --test fang_sqlx_oracle native_first_differential -- --nocapture --test-threads=1
+          timeout 480 cargo +1.98.0 test --locked --offline --jobs 2 -p atuin-server --test fang_sqlx_oracle native_history_differential -- --nocapture --test-threads=1
           test "$(git hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
           git diff --exit-code HEAD --
       - name: Delete only this run's disposable backend
