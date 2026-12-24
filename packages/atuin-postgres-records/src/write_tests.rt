@@ -1,0 +1,305 @@
+use super::*;
+use atuin_record_codec::Record;
+use fang_postgres::{AuthResponse,Authenticator,Field,QueryResult,Session,TransactionStatus};
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+fn identity(last:u8)->[u8;16] {let mut out=[0u8;16]; out[15]=last; out}
+
+// Fixture-only deterministic source for known tests. No production generator.
+fn v7(last:u8)->[u8;16] {
+    let mut id=identity(last);
+    id[6]=0x70;
+    id[8]=0x80;
+    id
+}
+struct FixtureIds {ids:Vec<[u8;16]>,calls:usize}
+impl InternalUuidV7Source for FixtureIds {
+    fn next_id(&mut self)->Option<[u8;16]> {
+        self.calls+=1;
+        self.ids.get(self.calls-1).copied()
+    }
+}
+fn source(ids:Vec<[u8;16]>)->FixtureIds {FixtureIds{ids,calls:0}}
+
+fn record(idx:i64)->Record {
+    Record::from_parts(identity(1),idx,identity(9),i64::MAX,b"v1".to_vec(),
+        b"history".to_vec(),b"opaque".to_vec(),b"".to_vec()).unwrap()
+}
+
+#[test]
+fn preallocated_internal_ids_shape_uniqueness_and_source_failures() {
+    let mut ids=source(vec![v7(1),v7(2)]);
+    let result=write::prepared_ids(&mut ids,2,&AtomicBool::new(false)).unwrap();
+    assert_eq!(result,vec![v7(1),v7(2)]);
+    assert_eq!(ids.calls,2);
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(write::prepared_ids(&mut ids,2,&AtomicBool::new(false)).err(),Some(WriteError::IdSource));
+    assert_eq!(ids.calls,2);
+    let mut wrong=v7(1); wrong[6]=0x40;
+    let mut ids=source(vec![wrong]);
+    assert_eq!(write::prepared_ids(&mut ids,1,&AtomicBool::new(false)).err(),Some(WriteError::InvalidId));
+    let mut wrong=v7(1); wrong[8]=0xc0;
+    let mut ids=source(vec![wrong]);
+    assert_eq!(write::prepared_ids(&mut ids,1,&AtomicBool::new(false)).err(),Some(WriteError::InvalidId));
+    let mut ids=source(vec![v7(1),v7(1)]);
+    assert_eq!(write::prepared_ids(&mut ids,2,&AtomicBool::new(false)).err(),Some(WriteError::DuplicateId));
+    let mut ids=source(Vec::new());
+    assert_eq!(write::prepared_ids(&mut ids,MAX_WRITE_RECORDS+1,&AtomicBool::new(false)).err(),Some(WriteError::BatchLimit));
+    assert_eq!(ids.calls,0);
+    assert!(write::prepared_ids(&mut ids,0,&AtomicBool::new(false)).unwrap().is_empty());
+    assert_eq!(ids.calls,0);
+    let mut many=Vec::new();
+    for i in 0..MAX_WRITE_RECORDS {many.push(v7(i as u8));}
+    let mut ids=source(many);
+    assert_eq!(write::prepared_ids(&mut ids,MAX_WRITE_RECORDS,&AtomicBool::new(false)).unwrap().len(),MAX_WRITE_RECORDS);
+    assert!(policy::write_count(MAX_WRITE_RECORDS));
+    assert!(!policy::write_count(MAX_WRITE_RECORDS+1));
+    assert!(!policy::write_count(usize::MAX));
+    assert_eq!(WriteScope::from_trusted_user_id(0).err(),Some(WriteError::Scope));
+}
+
+fn result(command:&[u8])->QueryResult {
+    QueryResult{columns:Vec::new(),rows:Vec::new(),command:command.to_vec()}
+}
+
+#[test]
+fn exact_insert_tag_requires_no_rows_or_columns() {
+    assert_eq!(write::inserted(&result(b"INSERT 0 1")),Ok(true));
+    assert_eq!(write::inserted(&result(b"INSERT 0 0")),Ok(false));
+    assert_eq!(write::inserted(&result(b"INSERT 0 2")),Err(WriteError::UnexpectedResult));
+    assert_eq!(write::inserted(&result(b"SELECT 1")),Err(WriteError::UnexpectedResult));
+    let mut bad=result(b"INSERT 0 1");
+    bad.rows.push(vec![Field::Bool(true)]);
+    assert_eq!(write::inserted(&bad),Err(WriteError::UnexpectedResult));
+}
+
+// Scripted PostgreSQL wire states; actual pinned Session methods and valid
+// ErrorResponse fields, no production authenticator or network fixture.
+struct FixtureAuth;
+impl Authenticator for FixtureAuth {
+    fn respond(&mut self,bytes:&[u8])->Result<AuthResponse,fang_postgres::Error> {
+        if bytes==b"\0\0\0\0" {Ok(AuthResponse::Complete)}
+        else {Err(fang_postgres::Error::AuthenticationFailed)}
+    }
+}
+struct Peer {input:Vec<u8>,pos:usize,writes:usize,commands:Vec<&'static [u8]>,cancelled:Option<Arc<AtomicBool>>,cancel_after_write:usize}
+impl Transport for Peer {
+    fn read_with_timeout(&mut self,buffer:&mut [u8],_:Duration)->io::Result<usize> {
+        let n=buffer.len().min(self.input.len()-self.pos);
+        buffer[..n].copy_from_slice(&self.input[self.pos..self.pos+n]);
+        self.pos+=n;
+        Ok(n)
+    }
+    fn write_with_timeout(&mut self,bytes:&[u8],_:Duration)->io::Result<usize> {
+        if self.writes>0 {
+            let expected=self.commands[self.writes-1];
+            assert!(bytes.len()>6+expected.len());
+            assert_eq!(bytes[0],b'P');
+            assert_eq!(&bytes[6..6+expected.len()],expected);
+            assert_eq!(bytes[6+expected.len()],0);
+        }
+        self.writes+=1;
+        if self.writes==self.cancel_after_write {
+            if let Some(flag)=&self.cancelled {flag.store(true,Ordering::Release);}
+        }
+        Ok(bytes.len())
+    }
+}
+fn frame(bytes:&mut Vec<u8>,tag:u8,payload:&[u8]) {
+    bytes.push(tag);
+    bytes.extend_from_slice(&((payload.len()+4) as u32).to_be_bytes());
+    bytes.extend_from_slice(payload);
+}
+fn command(bytes:&mut Vec<u8>,name:&[u8],status:u8) {
+    frame(bytes,b'1',b"");
+    frame(bytes,b'2',b"");
+    frame(bytes,b'n',b"");
+    frame(bytes,b'C',name);
+    frame(bytes,b'Z',&[status]);
+}
+fn sql_error(bytes:&mut Vec<u8>,status:u8) {
+    frame(bytes,b'E',b"SERROR\0VERROR\0C25000\0Mfixture transaction error\0\0");
+    frame(bytes,b'Z',&[status]);
+}
+fn scripted(bytes:Vec<u8>,commands:Vec<&'static [u8]>,cancelled:Option<Arc<AtomicBool>>,
+    cancel_after_write:usize)->Session<Peer> {
+    let mut input=b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I".to_vec();
+    input.extend_from_slice(&bytes);
+    Session::authenticate(Peer{input,pos:0,writes:0,commands,cancelled,cancel_after_write},"fixture","fixture",
+        &mut FixtureAuth,Duration::from_secs(5),Duration::from_secs(5)).unwrap()
+}
+
+fn peer(bytes:Vec<u8>,commands:Vec<&'static [u8]>)->Session<Peer> {
+    scripted(bytes,commands,None,0)
+}
+
+#[test]
+fn source_failure_and_empty_batch_never_begin() {
+    let mut db=peer(Vec::new(),Vec::new());
+    let scope=WriteScope::from_trusted_user_id(11).unwrap();
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(add_records(&mut db,scope,&[record(1),record(2)],&mut ids,&AtomicBool::new(false)).err(),Some(WriteError::IdSource));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    let mut ids=source(Vec::new());
+    let report=add_records(&mut db,scope,&[],&mut ids,&AtomicBool::new(false)).unwrap();
+    assert_eq!(report.inserted(),0);
+    assert_eq!(report.duplicates(),0);
+    assert_eq!(ids.calls,0);
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}
+
+#[test]
+fn caller_owned_transaction_is_not_disturbed_or_ids_allocated() {
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",b"ROLLBACK"]);
+    db.begin().unwrap();
+    let scope=WriteScope::from_trusted_user_id(11).unwrap();
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(add_records(&mut db,scope,&[record(1)],&mut ids,&AtomicBool::new(false)).err(),Some(WriteError::SessionState));
+    assert_eq!(ids.calls,0);
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::InTransaction));
+    db.rollback().unwrap();
+}
+
+#[test]
+fn commit_failure_is_unknown_even_if_rollback_restores_idle() {
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    command(&mut bytes,b"COMMIT\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",b"COMMIT"]);
+    db.begin().unwrap();
+    assert_eq!(write::commit_transaction(&mut db),Ok(()));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    let mut db=peer(bytes,vec![b"BEGIN",b"COMMIT"]);
+    db.begin().unwrap();
+    // EOF after COMMIT request: do not infer rollback, do not replay.
+    assert_eq!(write::commit_transaction(&mut db),Err(WriteError::CommitUnknown));
+    assert_eq!(db.transaction_status(),None);
+
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    sql_error(&mut bytes,b'E');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",b"COMMIT",b"ROLLBACK"]);
+    db.begin().unwrap();
+    assert_eq!(write::commit_transaction(&mut db),Err(WriteError::CommitUnknown));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    sql_error(&mut bytes,b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",b"COMMIT"]);
+    db.begin().unwrap();
+    assert_eq!(write::commit_transaction(&mut db),Err(WriteError::CommitUnknown));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}
+
+
+const SET_WRITE:&[u8]=b"SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE";
+
+#[test]
+fn begin_or_setup_error_rolls_back_without_insert() {
+    let scope=WriteScope::from_trusted_user_id(11).unwrap();
+    let mut bytes=Vec::new();
+    sql_error(&mut bytes,b'E');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",b"ROLLBACK"]);
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(add_records(&mut db,scope,&[record(1)],&mut ids,&AtomicBool::new(false)).err(),Some(WriteError::Backend));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    sql_error(&mut bytes,b'E');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",SET_WRITE,b"ROLLBACK"]);
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(add_records(&mut db,scope,&[record(1)],&mut ids,&AtomicBool::new(false)).err(),Some(WriteError::Backend));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    sql_error(&mut bytes,b'E');
+    sql_error(&mut bytes,b'E');
+    let mut db=peer(bytes,vec![b"BEGIN",SET_WRITE,b"ROLLBACK"]);
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(add_records(&mut db,scope,&[record(1)],&mut ids,&AtomicBool::new(false)).err(),Some(WriteError::Finish));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Failed));
+}
+
+
+struct CancellingSource<'a> {flag:&'a AtomicBool,calls:usize}
+impl InternalUuidV7Source for CancellingSource<'_> {
+    fn next_id(&mut self)->Option<[u8;16]> {
+        self.calls+=1;
+        self.flag.store(true,Ordering::Release);
+        Some(v7(1))
+    }
+}
+
+#[test]
+fn cooperative_cancellation_before_and_during_transaction() {
+    let scope=WriteScope::from_trusted_user_id(11).unwrap();
+    let mut db=peer(Vec::new(),Vec::new());
+    let cancelled=AtomicBool::new(true);
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(add_records(&mut db,scope,&[record(1)],&mut ids,&cancelled).err(),Some(WriteError::Cancelled));
+    assert_eq!(ids.calls,0);
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let cancelled=AtomicBool::new(false);
+    let mut ids=CancellingSource{flag:&cancelled,calls:0};
+    assert_eq!(add_records(&mut db,scope,&[record(1),record(2)],&mut ids,&cancelled).err(),Some(WriteError::Cancelled));
+    assert_eq!(ids.calls,1);
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let flag=Arc::new(AtomicBool::new(false));
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    command(&mut bytes,b"SET\0",b'T');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    // Signal cancellation during SET. Driver completes that call, then
+    // writer rolls back before the next query or any INSERT.
+    let mut db=scripted(bytes,vec![b"BEGIN",SET_WRITE,b"ROLLBACK"],Some(flag.clone()),3);
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(add_records(&mut db,scope,&[record(1)],&mut ids,&flag).err(),Some(WriteError::Cancelled));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}
+
+
+#[test]
+fn transaction_command_tags_must_match_requested_operation() {
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",b"COMMIT"]);
+    db.begin().unwrap();
+    // A ReadyForQuery Idle state with ROLLBACK tag is not successful commit.
+    assert_eq!(write::commit_transaction(&mut db),Err(WriteError::CommitUnknown));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let scope=WriteScope::from_trusted_user_id(11).unwrap();
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"SET\0",b'T');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",b"ROLLBACK"]);
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(add_records(&mut db,scope,&[record(1)],&mut ids,&AtomicBool::new(false)).err(),Some(WriteError::Finish));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let mut bytes=Vec::new();
+    sql_error(&mut bytes,b'E');
+    command(&mut bytes,b"COMMIT\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",b"ROLLBACK"]);
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(add_records(&mut db,scope,&[record(1)],&mut ids,&AtomicBool::new(false)).err(),Some(WriteError::Finish));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}

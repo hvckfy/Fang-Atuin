@@ -9,3 +9,8 @@ pub(super) fn page_count(count: usize) -> bool
 pub(super) fn series_count(count: usize) -> bool
     ensures { result ≡ leb count 128 }
 { count <= 128 }
+
+#[total]
+pub(super) fn write_count(batch: usize) -> bool
+    ensures { result ≡ leb batch 128 }
+{ batch <= 128 }

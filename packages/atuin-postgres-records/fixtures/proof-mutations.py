@@ -13,6 +13,8 @@ cases = [
     ("page_count", b"{ count <= 64 }", b"{ count <= 65 }"),
     ("series_count", b"{ count <= 128 }", b"{ count < 128 }"),
     ("series_count", b"{ count <= 128 }", b"{ count <= 129 }"),
+    ("write_count", b"{ batch <= 128 }", b"{ batch < 128 }"),
+    ("write_count", b"{ batch <= 128 }", b"{ batch <= 129 }"),
 ]
 try:
     for name, old, new in cases:

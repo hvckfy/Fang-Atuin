@@ -1,0 +1,247 @@
+#![dialect(Rust)]
+
+//! Bounded atomic insert only. A caller supplies authorized scope and an
+//! independently reviewed UUIDv7 source; this is not auth or a generator.
+use atuin_record_codec::Record;
+use fang_postgres::{Field, Parameter, QueryResult, Session, TransactionStatus, Transport};
+use super::policy;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const MAX_WRITE_RECORDS: usize = 128;
+
+/// An independently reviewed reusable UUIDv7 source, eventually Fang #470.
+/// It owns clock/randomness/error policy and must be bounded and trustworthy.
+/// No implementation, fallback, private RNG or test adapter is supplied by
+/// the production package. This module checks supplied shape and batch-local
+/// uniqueness, not randomness or global collision freedom.
+pub trait InternalUuidV7Source {
+    fn next_id(&mut self) -> Option<[u8;16]>;
+}
+
+/// Caller must establish identity and permission to mutate this user's
+/// store. A submitted user_id is not authentication or authorization.
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub struct WriteScope {user_id:i64}
+
+impl WriteScope {
+    pub fn from_trusted_user_id(user_id:i64)->Result<Self,WriteError> {
+        if user_id<=0 {return Err(WriteError::Scope);}
+        Ok(Self{user_id})
+    }
+}
+
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+pub enum WriteError {
+    Scope,
+    BatchLimit,
+    Cancelled,
+    SessionState,
+    IdSource,
+    InvalidId,
+    DuplicateId,
+    IdCollision,
+    Field,
+    Backend,
+    UnexpectedResult,
+    /// Failed to restore a synchronized idle session before commit; discard.
+    Finish,
+    /// COMMIT failed or its outcome is not synchronized; always discard.
+    /// No automatic replay. Reconcile/retry only at a higher idempotency layer.
+    CommitUnknown,
+}
+
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+pub struct WriteReport {inserted:usize,duplicates:usize}
+
+impl WriteReport {
+    pub fn inserted(&self)->usize {self.inserted}
+    pub fn duplicates(&self)->usize {self.duplicates}
+}
+
+fn check_cancelled(cancelled:&AtomicBool)->Result<(),WriteError> {
+    if cancelled.load(Ordering::Acquire) {return Err(WriteError::Cancelled);}
+    Ok(())
+}
+
+pub(super) fn prepared_ids<S:InternalUuidV7Source>(source:&mut S,count:usize,cancelled:&AtomicBool)->Result<Vec<[u8;16]>,WriteError> {
+    if !policy::write_count(count) {return Err(WriteError::BatchLimit);}
+    check_cancelled(cancelled)?;
+    let mut ids:Vec<[u8;16]>=Vec::new();
+    for _ in 0..count {
+        check_cancelled(cancelled)?;
+        let id=source.next_id().ok_or(WriteError::IdSource)?;
+        // Admission only: UUID version nibble 7 and RFC variant 10. The
+        // reusable source owns timestamp and all 74 random bits.
+        if (id[6]&0xf0)!=0x70 || (id[8]&0xc0)!=0x80 {return Err(WriteError::InvalidId);}
+        if ids.iter().any(|old| old==&id) {return Err(WriteError::DuplicateId);}
+        ids.push(id);
+    }
+    check_cancelled(cancelled)?;
+    Ok(ids)
+}
+
+// No submitted value is interpolated into SQL. The existing PostgreSQL
+// driver binds bytea and converts via PostgreSQL's native UUID input.
+const COLLISION_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = pg_catalog.encode($1,'hex')::pg_catalog.uuid) AS present";
+const INSERT_SQL:&str="INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES (pg_catalog.encode($1,'hex')::pg_catalog.uuid,pg_catalog.encode($2,'hex')::pg_catalog.uuid,pg_catalog.encode($3,'hex')::pg_catalog.uuid,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING";
+
+fn query<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>],cancelled:&AtomicBool)->Result<QueryResult,WriteError> {
+    check_cancelled(cancelled)?;
+    let result=db.query(sql,params).map_err(|_| WriteError::Backend)?;
+    if db.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(WriteError::Finish);}
+    Ok(result)
+}
+
+fn exact_command(result:&QueryResult,expected:&[u8])->bool {
+    result.rows.is_empty() && result.columns.is_empty() && result.command.as_slice()==expected
+}
+
+fn rollback<T:Transport>(db:&mut Session<T>)->Result<(),WriteError> {
+    match db.transaction_status() {
+        Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>(),
+        _=>return Err(WriteError::Finish),
+    }
+    // The pinned Session helpers verify ReadyForQuery but not the command
+    // tag. On this write path also insist on an actual ROLLBACK result.
+    let result=db.query("ROLLBACK",&[]).map_err(|_| WriteError::Finish)?;
+    if !exact_command(&result,b"ROLLBACK") || db.transaction_status()!=Some(TransactionStatus::Idle) {
+        return Err(WriteError::Finish);
+    }
+    Ok(())
+}
+
+pub(super) fn commit_transaction<T:Transport>(db:&mut Session<T>)->Result<(),WriteError> {
+    if db.transaction_status()==Some(TransactionStatus::InTransaction) {
+        if let Ok(result)=db.query("COMMIT",&[]) {
+            if exact_command(&result,b"COMMIT") && db.transaction_status()==Some(TransactionStatus::Idle) {
+                return Ok(());
+            }
+        }
+    }
+    // A wrong tag, including ROLLBACK with Idle, is not acknowledged COMMIT.
+    // Error after sending COMMIT is not proof of rollback. Clean up only
+    // synchronized open states, but always report unknown and never replay.
+    match db.transaction_status() {
+        Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>{let _=rollback(db);}
+        _=>(),
+    }
+    Err(WriteError::CommitUnknown)
+}
+
+fn begin<T:Transport>(db:&mut Session<T>)->Result<(),WriteError> {
+    let result=db.query("BEGIN",&[]);
+    let error=match result {
+        Ok(value) if exact_command(&value,b"BEGIN") && db.transaction_status()==Some(TransactionStatus::InTransaction)=>return Ok(()),
+        Ok(_)=>WriteError::Finish,
+        Err(_)=>WriteError::Backend,
+    };
+    match db.transaction_status() {
+        Some(TransactionStatus::Idle)=>Err(error),
+        Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>{
+            rollback(db)?;
+            Err(error)
+        }
+        None=>Err(WriteError::Finish),
+    }
+}
+
+fn configure<T:Transport>(db:&mut Session<T>,cancelled:&AtomicBool)->Result<(),WriteError> {
+    query(db,"SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE",&[],cancelled)?;
+    query(db,"SET LOCAL search_path TO pg_catalog",&[],cancelled)?;
+    query(db,"SET LOCAL row_security TO off",&[],cancelled)?;
+    let settings=query(db,"SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')",&[],cancelled)?;
+    match settings.rows.as_slice() {
+        [row]=>match row.as_slice() {
+            [Field::Text(iso),Field::Text(readonly),Field::Text(path),Field::Text(rls)]
+                if iso.as_slice()==b"read committed" && readonly.as_slice()==b"off"
+                    && path.as_slice()==b"pg_catalog" && rls.as_slice()==b"off"=>Ok(()),
+            _=>Err(WriteError::Finish),
+        },
+        _=>Err(WriteError::Finish),
+    }
+}
+
+fn collision<T:Transport>(db:&mut Session<T>,id:&[u8;16],cancelled:&AtomicBool)->Result<bool,WriteError> {
+    let result=query(db,COLLISION_SQL,&[Parameter::Bytes(id)],cancelled)?;
+    if result.columns.len()!=1 || result.columns[0].name.as_slice()!=b"present" || result.columns[0].oid!=16 {
+        return Err(WriteError::UnexpectedResult);
+    }
+    match result.rows.as_slice() {
+        [row]=>match row.as_slice() {
+            [Field::Bool(present)]=>Ok(*present),
+            _=>Err(WriteError::UnexpectedResult),
+        },
+        _=>Err(WriteError::UnexpectedResult),
+    }
+}
+
+pub(super) fn inserted(result:&QueryResult)->Result<bool,WriteError> {
+    if !result.rows.is_empty() || !result.columns.is_empty() {return Err(WriteError::UnexpectedResult);}
+    match result.command.as_slice() {
+        b"INSERT 0 1"=>Ok(true),
+        b"INSERT 0 0"=>Ok(false),
+        _=>Err(WriteError::UnexpectedResult),
+    }
+}
+
+fn text(bytes:&[u8])->Result<&str,WriteError> {
+    std::str::from_utf8(bytes).map_err(|_| WriteError::Field)
+}
+
+fn insert<T:Transport>(db:&mut Session<T>,scope:WriteScope,id:&[u8;16],record:&Record,cancelled:&AtomicBool)->Result<bool,WriteError> {
+    // Reject a visible accidental internal ID collision even on a duplicate
+    // series tuple. The unique DB primary key independently protects actual
+    // inserts against concurrent collisions, including outside this module.
+    if collision(db,id,cancelled)? {return Err(WriteError::IdCollision);}
+    let version=text(record.version())?;
+    let tag=text(record.tag())?;
+    let data=text(record.ciphertext())?;
+    let cek=text(record.content_key())?;
+    let result=query(db,INSERT_SQL,&[Parameter::Bytes(id),Parameter::Bytes(record.id()),
+        Parameter::Bytes(record.host()),Parameter::I64(record.idx()),Parameter::I64(record.timestamp()),
+        Parameter::Text(version),Parameter::Text(tag),Parameter::Text(data),Parameter::Text(cek),
+        Parameter::I64(scope.user_id)],cancelled)?;
+    let did_insert=inserted(&result)?;
+    // A skipped duplicate leaves its newly allocated ID unused. Check visible
+    // collisions again without claiming a global reservation of an unused ID.
+    if !did_insert && collision(db,id,cancelled)? {return Err(WriteError::IdCollision);}
+    Ok(did_insert)
+}
+
+fn inside<T:Transport>(db:&mut Session<T>,scope:WriteScope,ids:&[[u8;16]],records:&[Record],cancelled:&AtomicBool)
+    ->Result<WriteReport,WriteError> {
+    if ids.len()!=records.len() {return Err(WriteError::UnexpectedResult);}
+    configure(db,cancelled)?;
+    let mut report=WriteReport{inserted:0,duplicates:0};
+    for (id,record) in ids.iter().zip(records.iter()) {
+        if insert(db,scope,id,record,cancelled)? {report.inserted+=1;}
+        else {report.duplicates+=1;}
+    }
+    check_cancelled(cancelled)?;
+    Ok(report)
+}
+
+/// Atomically insert a finite batch into the caller-authorized user's store.
+/// Preallocate and validate all independent internal UUIDv7 identifiers before
+/// BEGIN. Empty batches are no-ops after checking caller Idle. First stored
+/// series payload wins; no update, delete, implicit trust or auto retry.
+/// Caller cancellation is cooperative between operations, not an interrupt
+/// of an in-flight call or guarantee after COMMIT is sent.
+/// On Finish or CommitUnknown discard the session; latter is not rollback
+/// evidence. Authentication/authorization and compatibility remain separate.
+pub fn add_records<T:Transport,S:InternalUuidV7Source>(db:&mut Session<T>,scope:WriteScope,
+    records:&[Record],source:&mut S,cancelled:&AtomicBool)->Result<WriteReport,WriteError> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
+    let ids=prepared_ids(source,records.len(),cancelled)?;
+    if records.is_empty() {return Ok(WriteReport{inserted:0,duplicates:0});}
+    check_cancelled(cancelled)?;
+    begin(db)?;
+    match inside(db,scope,&ids,records,cancelled) {
+        Ok(report)=>{
+            if check_cancelled(cancelled).is_err() {rollback(db)?; return Err(WriteError::Cancelled);}
+            commit_transaction(db)?;
+            Ok(report)
+        }
+        Err(error)=>{rollback(db)?; Err(error)}
+    }
+}
