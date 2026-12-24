@@ -5,3 +5,9 @@
 pub(super) fn ledger_count(rows: usize) -> bool
     ensures { result ≡ leb rows 22 }
 { rows <= 22 }
+
+// Accept exactly the fixed catalog witness width, never ignore extra facts.
+#[total]
+pub(super) fn store_fact_count(fields: usize) -> bool
+    ensures { result ≡ leb 8 fields && leb fields 8 }
+{ 8 <= fields && fields <= 8 }

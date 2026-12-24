@@ -1,7 +1,7 @@
 #![dialect(Rust)]
 
 use fang_postgres::Field;
-use super::Error;
+use super::{Error, policy};
 
 pub(super) const COLUMNS_SQL: &str = "SELECT c.relname::pg_catalog.text, a.attname::pg_catalog.text, t.typname::pg_catalog.text, tn.nspname::pg_catalog.text, t.oid::pg_catalog.int4, a.atttypmod, a.attnotnull FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid JOIN pg_catalog.pg_type t ON t.oid=a.atttypid JOIN pg_catalog.pg_namespace tn ON tn.oid=t.typnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relname IN ('_sqlx_migrations','history','sessions','store','users') AND a.attnum>0 AND NOT a.attisdropped ORDER BY c.relname::pg_catalog.text COLLATE pg_catalog.\"C\", a.attnum LIMIT 34";
 
@@ -92,4 +92,37 @@ fn strict_catalog_shape_and_index_columns() {
     assert_eq!(validate_index(&rows),Ok(()));
     rows[0].swap(8,9);
     assert_eq!(validate_index(&rows),Err(Error::CatalogMismatch));
+}
+
+// Fixed catalog-only facts for the intentionally strict PG17 store profile.
+// A false, null, malformed or missing fact refuses the full slice.
+pub(super) const STORE_FACTS_SQL: &str = "WITH target AS ( SELECT c.oid, c.relam, c.relpersistence, c.relispartition, c.relrowsecurity, c.relforcerowsecurity FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='store' AND c.relkind='r' ), store_default_collation AS ( SELECT coll.oid FROM pg_catalog.pg_collation coll JOIN pg_catalog.pg_namespace n ON n.oid=coll.collnamespace WHERE n.nspname='pg_catalog' AND coll.collname='default' AND coll.collisdeterministic ), btree_ops AS ( SELECT op.oid, op.opcname FROM pg_catalog.pg_opclass op JOIN pg_catalog.pg_namespace n ON n.oid=op.opcnamespace JOIN pg_catalog.pg_am am ON am.oid=op.opcmethod WHERE n.nspname='pg_catalog' AND am.amname='btree' AND op.opcdefault AND ((op.opcname='uuid_ops' AND op.opcintype=2950) OR (op.opcname='int8_ops' AND op.opcintype=20) OR (op.opcname='text_ops' AND op.opcintype=25)) ), store_indexes AS ( SELECT i.*, idx.relname FROM pg_catalog.pg_index i JOIN target t ON t.oid=i.indrelid JOIN pg_catalog.pg_class idx ON idx.oid=i.indexrelid JOIN pg_catalog.pg_namespace n ON n.oid=idx.relnamespace JOIN pg_catalog.pg_am am ON am.oid=idx.relam WHERE n.nspname='public' AND idx.relkind='i' AND am.amname='btree' AND i.indisvalid AND i.indisready AND i.indislive AND i.indisunique AND i.indimmediate AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct AND i.indpred IS NULL AND i.indexprs IS NULL ) SELECT (t.relpersistence='p' AND NOT t.relispartition AND EXISTS (SELECT 1 FROM pg_catalog.pg_am am WHERE am.oid=t.relam AND am.amname='heap') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h WHERE h.inhparent=t.oid OR h.inhrelid=t.oid)), (NOT t.relrowsecurity AND NOT t.relforcerowsecurity AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid=t.oid) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger tr WHERE tr.tgrelid=t.oid) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite r WHERE r.ev_class=t.oid)), ((SELECT pg_catalog.count(*) FROM pg_catalog.pg_constraint co WHERE co.conrelid=t.oid)=1 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint co WHERE co.confrelid=t.oid) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint co JOIN store_indexes i ON i.indexrelid=co.conindid WHERE co.conrelid=t.oid AND co.contype='p' AND co.conname='store_pkey' AND co.convalidated AND NOT co.condeferrable AND NOT co.condeferred AND co.conkey=ARRAY[1]::pg_catalog.int2[] AND i.relname='store_pkey')), ((SELECT pg_catalog.count(*) FROM pg_catalog.pg_attrdef d WHERE d.adrelid=t.oid)=1 AND EXISTS (SELECT 1 FROM pg_catalog.pg_attrdef d WHERE d.adrelid=t.oid AND d.adnum=11 AND pg_catalog.pg_get_expr(d.adbin,d.adrelid)='CURRENT_TIMESTAMP')), ((SELECT pg_catalog.count(*) FROM pg_catalog.pg_index i WHERE i.indrelid=t.oid)=2), EXISTS (SELECT 1 FROM store_indexes i WHERE i.relname='store_pkey' AND i.indisprimary AND i.indnatts=1 AND i.indnkeyatts=1 AND i.indkey[0]=1 AND i.indoption[0]=0 AND i.indcollation[0]=0 AND i.indclass[0]=(SELECT oid FROM btree_ops WHERE opcname='uuid_ops')), EXISTS (SELECT 1 FROM store_indexes i WHERE i.relname='record_uniq' AND NOT i.indisprimary AND i.indnatts=4 AND i.indnkeyatts=4 AND i.indkey[0]=10 AND i.indkey[1]=3 AND i.indkey[2]=7 AND i.indkey[3]=4 AND i.indoption[0]=0 AND i.indoption[1]=0 AND i.indoption[2]=0 AND i.indoption[3]=0 AND i.indcollation[0]=0 AND i.indcollation[1]=0 AND i.indcollation[2]=(SELECT oid FROM store_default_collation) AND i.indcollation[3]=0 AND i.indclass[0]=(SELECT oid FROM btree_ops WHERE opcname='int8_ops') AND i.indclass[1]=(SELECT oid FROM btree_ops WHERE opcname='uuid_ops') AND i.indclass[2]=(SELECT oid FROM btree_ops WHERE opcname='text_ops') AND i.indclass[3]=(SELECT oid FROM btree_ops WHERE opcname='int8_ops')), ((SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute a WHERE a.attrelid=t.oid AND a.attnum>0)=11 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid=t.oid AND a.attnum>0 AND (a.attisdropped OR a.attgenerated<>'' OR a.attidentity<>'' OR a.attinhcount<>0 OR NOT a.attislocal OR (a.attnum IN (6,7,8,9) AND a.attcollation IS DISTINCT FROM (SELECT oid FROM store_default_collation)) OR (a.attnum NOT IN (6,7,8,9) AND a.attcollation<>0)))) FROM target t LIMIT 2";
+
+pub(super) fn validate_store_facts(rows: &[Vec<Field>]) -> Result<(), Error> {
+    match rows {
+        [row] if policy::store_fact_count(row.len()) => {
+            for field in row {
+                if !matches!(field, Field::Bool(true)) { return Err(Error::CatalogMismatch); }
+            }
+            Ok(())
+        },
+        _ => Err(Error::CatalogMismatch),
+    }
+}
+
+#[test]
+fn exact_store_catalog_fact_vector() {
+    fn facts(n: usize) -> Vec<Field> { (0..n).map(|_| Field::Bool(true)).collect() }
+    assert_eq!(validate_store_facts(&[facts(8)]), Ok(()));
+    assert_eq!(validate_store_facts(&[]), Err(Error::CatalogMismatch));
+    assert_eq!(validate_store_facts(&[facts(8),facts(8)]), Err(Error::CatalogMismatch));
+    for n in [0,7,9] { assert_eq!(validate_store_facts(&[facts(n)]), Err(Error::CatalogMismatch)); }
+    for i in 0..8 {
+        let mut row=facts(8);
+        row[i]=Field::Bool(false);
+        assert_eq!(validate_store_facts(&[row]),Err(Error::CatalogMismatch));
+        let mut row=facts(8);
+        row[i]=Field::I32(1);
+        assert_eq!(validate_store_facts(&[row]),Err(Error::CatalogMismatch));
+    }
 }
