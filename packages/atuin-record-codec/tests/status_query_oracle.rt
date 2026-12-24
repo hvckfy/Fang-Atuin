@@ -1,0 +1,79 @@
+#![dialect(Rust)]
+
+// Synthetic independent process witness for actual production codecs.
+use atuin_record_codec::{decode_next_query, encode_status, FangUuidCodec, NextPageLimit,
+    NextQueryError, NextField, RecordDocumentLimit, StatusTail, UuidCodec, MAX_STATUS_SERIES};
+use fang::JsonWriter;
+use std::io::{self,Write};
+
+fn host(n:u8)->[u8;16] { let mut id=[0u8;16]; id[15]=n; id }
+fn limit()->RecordDocumentLimit { RecordDocumentLimit::new(1048576).unwrap() }
+
+fn status()->io::Result<()> {
+    let rows = [
+        StatusTail::new(host(2), b"z\n\"\\\xc3\xa9", i64::MAX).unwrap(),
+        StatusTail::new(host(1), b"", 0).unwrap(),
+        StatusTail::new(host(2), b"history", 9007199254740993).unwrap(),
+        StatusTail::new(host(1), b"History", 7).unwrap(),
+    ];
+    io::stdout().write_all(&encode_status(&rows,limit()).unwrap())
+}
+
+fn large()->io::Result<()> {
+    let tag=vec![b'\x01';1024];
+    let mut rows:Vec<StatusTail<'_>>=Vec::new();
+    for i in 0..MAX_STATUS_SERIES {
+        rows.push(StatusTail::new(host(i as u8),&tag,i as i64).unwrap());
+    }
+    let body=encode_status(&rows,limit()).unwrap();
+    io::stdout().write_all(&body)
+}
+
+fn query(maximum:usize, spelling:&[u8], tag:&[u8], start:Option<&[u8]>, count:&[u8])->io::Result<()> {
+    let mut pairs:Vec<(&[u8],&[u8])>=vec![(b"unknown",b"ignored"),(b"count",count),(b"host",spelling),(b"tag",tag)];
+    if let Some(start)=start {pairs.push((b"start",start));}
+    let decoded=decode_next_query(&pairs,NextPageLimit::new(maximum).unwrap()).unwrap();
+    let host=FangUuidCodec.encode(decoded.host()).unwrap();
+    let writer=JsonWriter::new().string("host",&host).unwrap().string("tag",decoded.tag()).unwrap();
+    let writer=writer.integer("count",decoded.count() as i64).unwrap();
+    let writer=match decoded.start() {
+        Some(n)=>writer.integer("start",n).unwrap(),
+        None=>writer.null("start").unwrap(),
+    };
+    io::stdout().write_all(&writer.finish())
+}
+
+fn refusals()->io::Result<()> {
+    let known=b"00000000-0000-0000-0000-000000000001";
+    let p=NextPageLimit::new(100).unwrap();
+    let cases:[(&[u8],&[u8],&[u8],NextQueryError);5]=[
+        (known,b"9223372036854775808",b"1",NextQueryError::Range(NextField::Start)),
+        (known,b"",b"1",NextQueryError::Invalid(NextField::Start)),
+        (known,b"0",b"101",NextQueryError::Range(NextField::Count)),
+        (known,b"0",b"+1",NextQueryError::Invalid(NextField::Count)),
+        (b"bad-host",b"0",b"1",NextQueryError::Invalid(NextField::Host)),
+    ];
+    let mut writer=JsonWriter::new();
+    for (i,(spelling,start,count,expected)) in cases.iter().enumerate() {
+        let pairs=[(b"host".as_slice(),*spelling),(b"tag".as_slice(),b"history".as_slice()),
+            (b"start".as_slice(),*start),(b"count".as_slice(),*count)];
+        let refused=matches!(decode_next_query(&pairs,p),Err(error) if error==*expected);
+        let key=i.to_string();
+        writer=writer.boolean(key.as_str(),refused).unwrap();
+    }
+    io::stdout().write_all(&writer.finish())
+}
+
+fn main()->io::Result<()> {
+    let args:Vec<String>=std::env::args().collect();
+    assert_eq!(args.len(),2);
+    match args[1].as_str() {
+        "status"=>status(),
+        "large"=>large(),
+        "query-max"=>query(100,b"urn:uuid:00000000-0000-0000-0000-000000000001",
+            b"Old + %2F \xe2\x98\x83",Some(b"0009223372036854775807"),b"00100"),
+        "query-absent"=>query(64,b"{00000000-0000-0000-0000-000000000002}",b"",None,b"0"),
+        "refusals"=>refusals(),
+        _=>panic!("unknown fixture mode"),
+    }
+}

@@ -14,3 +14,13 @@ rattle_binary(
     srcs = ["tests/oracle.rt"],
     deps = [":atuin_record_codec", "@rattle//library/std"],
 )
+
+# Separate synthetic independent status/query fixture, no HTTP or database.
+rattle_binary(
+    name = "status_query_fixture",
+    fallback = False,
+    root = "tests/status_query_oracle.rt",
+    srcs = ["tests/status_query_oracle.rt"],
+    proofs = [],
+    deps = [":atuin_record_codec", "@fang//:fang", "@rattle//library/std"],
+)

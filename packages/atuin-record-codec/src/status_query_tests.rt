@@ -1,0 +1,205 @@
+#![dialect(Rust)]
+
+use crate::{decode_next_query, encode_status, NextField, NextPageLimit, NextQueryError,
+    RecordDocumentLimit, StatusError, StatusTail, MAX_NEXT_PAGE_RECORDS, MAX_NEXT_QUERY_BYTES,
+    MAX_NEXT_QUERY_PAIRS, MAX_STATUS_SERIES};
+use crate::status_query_policy as admission;
+
+fn limit() -> RecordDocumentLimit { RecordDocumentLimit::new(1048576).unwrap() }
+fn page() -> NextPageLimit { NextPageLimit::new(MAX_NEXT_PAGE_RECORDS).unwrap() }
+fn host(n: u8) -> [u8; 16] {
+    let mut id = [0u8; 16];
+    id[15] = n;
+    id
+}
+
+#[test]
+fn status_empty_and_permuted_map_preserve_exact_keys_and_integer() {
+    assert_eq!(encode_status(&[], limit()).unwrap().as_slice(), b"{\"hosts\":{}}");
+    let a = StatusTail::new(host(2), b"history", 9007199254740993).unwrap();
+    let b = StatusTail::new(host(1), b"", 0).unwrap();
+    let c = StatusTail::new(host(2), b"z\n\"\\\xc3\xa9", i64::MAX).unwrap();
+    let d = StatusTail::new(host(1), b"History", 7).unwrap();
+    let first = encode_status(&[c, b, d, a], limit()).unwrap();
+    let again = encode_status(&[
+        StatusTail::new(host(1), b"History", 7).unwrap(),
+        StatusTail::new(host(2), b"history", 9007199254740993).unwrap(),
+        StatusTail::new(host(1), b"", 0).unwrap(),
+        StatusTail::new(host(2), b"z\n\"\\\xc3\xa9", i64::MAX).unwrap(),
+    ], limit()).unwrap();
+    assert_eq!(first, again);
+    assert_eq!(again.as_slice(), b"{\"hosts\":{\"00000000-0000-0000-0000-000000000001\":{\"\":0,\"History\":7},\"00000000-0000-0000-0000-000000000002\":{\"history\":9007199254740993,\"z\\u000a\\\"\\\\\xc3\xa9\":9223372036854775807}}}");
+}
+
+#[test]
+fn status_reject_duplicate_and_invalid_values_without_collapsing() {
+    let a = StatusTail::new(host(1), b"tag", 1).unwrap();
+    let b = StatusTail::new(host(1), b"tag", 2).unwrap();
+    let c = StatusTail::new(host(2), b"tag", 1).unwrap();
+    assert!(matches!(encode_status(&[a, c, b], limit()), Err(StatusError::DuplicateSeries)));
+    assert!(matches!(StatusTail::new(host(1), b"tag", -1), Err(StatusError::IndexRange)));
+    assert!(matches!(StatusTail::new(host(1), b"\0", 1), Err(StatusError::Tag)));
+    assert!(matches!(StatusTail::new(host(1), b"\xff", 1), Err(StatusError::Tag)));
+    let exact = vec![b'x'; 1024];
+    let excess = vec![b'x'; 1025];
+    assert!(StatusTail::new(host(1), &exact, 1).is_ok());
+    assert!(matches!(StatusTail::new(host(1), &excess, 1), Err(StatusError::Tag)));
+    // Same tag in different hosts and case-different tags in one host are distinct.
+    assert!(encode_status(&[
+        StatusTail::new(host(1), b"tag", 1).unwrap(),
+        StatusTail::new(host(1), b"Tag", 2).unwrap(),
+        StatusTail::new(host(2), b"tag", 1).unwrap(),
+    ], limit()).is_ok());
+}
+
+#[test]
+fn status_exact_count_and_escaped_output_limit() {
+    let raw = vec![b'\x01'; 1024];
+    let mut rows: Vec<StatusTail<'_>> = Vec::new();
+    for i in 0..MAX_STATUS_SERIES {
+        rows.push(StatusTail::new(host(i as u8), &raw, i as i64).unwrap());
+    }
+    let output = encode_status(&rows, limit()).unwrap();
+    assert!(output.len() > 65536 && output.len() <= 1048576);
+    assert_eq!(encode_status(&rows, RecordDocumentLimit::new(output.len()).unwrap()).unwrap(), output);
+    assert!(matches!(encode_status(&rows, RecordDocumentLimit::new(output.len()-1).unwrap()), Err(StatusError::OutputLimit)));
+    rows.push(StatusTail::new(host(128), &raw, 1).unwrap());
+    assert!(matches!(encode_status(&rows, limit()), Err(StatusError::SeriesLimit)));
+    assert!(matches!(encode_status(&[], RecordDocumentLimit::new(11).unwrap()), Err(StatusError::OutputLimit)));
+    assert_eq!(encode_status(&[], RecordDocumentLimit::new(12).unwrap()).unwrap().as_slice(), b"{\"hosts\":{}}");
+}
+
+const HOST: &[u8] = b"00000000-0000-0000-0000-000000000001";
+
+fn query<'a>(tag: &'a [u8], start: &'a [u8], count: &'a [u8])
+    -> [(&'a [u8], &'a [u8]); 4] {
+    [(b"host", HOST), (b"tag", tag), (b"start", start), (b"count", count)]
+}
+
+#[test]
+fn decoded_query_fields_preserve_legacy_tag_and_compatible_uuid() {
+    let pairs: [(&[u8], &[u8]); 4] = [
+        (b"count", b"00100"), (b"ignored", b"ignored"),
+        (b"host", b"urn:uuid:00000000-0000-0000-0000-000000000001"),
+        (b"tag", b"Old + %2F \xe2\x98\x83"),
+    ];
+    let got = decode_next_query(&pairs, page()).unwrap();
+    assert_eq!(got.host(), &host(1));
+    assert_eq!(got.tag(), b"Old + %2F \xe2\x98\x83");
+    assert_eq!(got.start(), None);
+    assert_eq!(got.count(), 100);
+    let explicit = query(b"", b"0009223372036854775807", b"0");
+    let zero = decode_next_query(&explicit, page()).unwrap();
+    assert_eq!(zero.start(), Some(i64::MAX));
+    assert_eq!(zero.count(), 0);
+    assert_eq!(zero.tag(), b"");
+    for raw in [b"00000000000000000000000000000001".as_slice(),
+                b"{00000000-0000-0000-0000-000000000001}".as_slice(), HOST] {
+        let pairs = [(b"host".as_slice(),raw),(b"tag".as_slice(),b"history".as_slice()),
+            (b"count".as_slice(),b"1".as_slice())];
+        assert_eq!(decode_next_query(&pairs,page()).unwrap().host(), &host(1));
+    }
+}
+
+#[test]
+fn decoded_query_rejects_missing_duplicate_invalid_and_overflow() {
+    let cases: [(&[u8], NextQueryError); 5] = [
+        (b"", NextQueryError::Invalid(NextField::Start)),
+        (b"-1", NextQueryError::Invalid(NextField::Start)),
+        (b"+1", NextQueryError::Invalid(NextField::Start)),
+        (b" 1", NextQueryError::Invalid(NextField::Start)),
+        (b"9223372036854775808", NextQueryError::Range(NextField::Start)),
+    ];
+    for (value, expected) in cases {
+        let input = query(b"tag", value, b"1");
+        assert!(matches!(decode_next_query(&input,page()), Err(error) if error == expected));
+    }
+    let input = query(b"tag", b"99999999999999999999999999999999999999", b"1");
+    assert!(matches!(decode_next_query(&input,page()), Err(NextQueryError::Range(NextField::Start))));
+    let missing: [(&[u8], &[u8]); 2] = [(b"host", HOST), (b"tag", b"tag")];
+    assert!(matches!(decode_next_query(&missing,page()), Err(NextQueryError::Missing(NextField::Count))));
+    let bad_host: [(&[u8], &[u8]); 3] = [(b"host",b"NOTUUID"), (b"tag",b"tag"), (b"count",b"1")];
+    assert!(matches!(decode_next_query(&bad_host,page()), Err(NextQueryError::Invalid(NextField::Host))));
+    let bad_tag = query(b"\xff", b"0", b"1");
+    assert!(matches!(decode_next_query(&bad_tag,page()), Err(NextQueryError::Invalid(NextField::Tag))));
+    let bad_name: [(&[u8], &[u8]); 4] = [(b"host",HOST),(b"tag",b"tag"),(b"count",b"1"),(b"\xff",b"ignored")];
+    assert!(matches!(decode_next_query(&bad_name,page()), Err(NextQueryError::InvalidName)));
+    let complete = query(b"tag", b"0", b"1");
+    for (name, field) in [(b"host".as_slice(),NextField::Host),(b"tag".as_slice(),NextField::Tag),
+                         (b"start".as_slice(),NextField::Start),(b"count".as_slice(),NextField::Count)] {
+        let mut duplicate=complete.to_vec();
+        duplicate.push((name,b"anything"));
+        assert!(matches!(decode_next_query(&duplicate,page()),Err(NextQueryError::Duplicate(actual)) if actual == field));
+    }
+}
+
+#[test]
+fn decoded_query_explicit_page_bound_never_clamps() {
+    for (count, expected) in [(b"0".as_slice(),0),(b"64".as_slice(),64),(b"65".as_slice(),65),(b"100".as_slice(),100)] {
+        let input = query(b"tag", b"0", count);
+        let got = decode_next_query(&input, page()).unwrap();
+        assert_eq!(got.count(), expected);
+    }
+    let beyond = query(b"tag", b"0", b"101");
+    assert!(matches!(decode_next_query(&beyond,page()),Err(NextQueryError::Range(NextField::Count))));
+    let legacy = NextPageLimit::new(64).unwrap();
+    let exact = query(b"tag", b"0", b"64");
+    let over = query(b"tag", b"0", b"65");
+    assert_eq!(decode_next_query(&exact,legacy).unwrap().count(),64);
+    assert!(matches!(decode_next_query(&over,legacy),Err(NextQueryError::Range(NextField::Count))));
+    assert!(matches!(NextPageLimit::new(0),Err(NextQueryError::PageLimit)));
+    assert!(matches!(NextPageLimit::new(101),Err(NextQueryError::PageLimit)));
+    for count in [b"".as_slice(),b"+1".as_slice(),b"1.0".as_slice(),b"1e0".as_slice()] {
+        let input=query(b"tag",b"0",count);
+        assert!(matches!(decode_next_query(&input,page()),Err(NextQueryError::Invalid(NextField::Count))));
+    }
+}
+
+#[test]
+fn decoded_query_exact_aggregate_pair_and_tag_limits() {
+    let mut p: Vec<(&[u8], &[u8])> = vec![(b"host",HOST),(b"tag",b"tag"),(b"count",b"1")];
+    for _ in 3..MAX_NEXT_QUERY_PAIRS { p.push((b"ignored",b"")); }
+    assert!(decode_next_query(&p,page()).is_ok());
+    p.push((b"ignored",b""));
+    assert!(matches!(decode_next_query(&p,page()),Err(NextQueryError::PairLimit)));
+    let base = query(b"tag",b"0",b"1");
+    let mut total: usize = 0;
+    for (key,value) in &base { total += key.len()+value.len(); }
+    let extra = vec![b'x';MAX_NEXT_QUERY_BYTES-total-1];
+    let mut p=base.to_vec(); p.push((b"x",&extra));
+    assert!(decode_next_query(&p,page()).is_ok());
+    let too = vec![b'x';extra.len()+1];
+    let mut p=base.to_vec(); p.push((b"x",&too));
+    assert!(matches!(decode_next_query(&p,page()),Err(NextQueryError::BytesLimit)));
+    // Unknown repeated names consume the finite budget, but are ignored.
+    let mut p=base.to_vec(); p.push((b"unknown",b"one")); p.push((b"unknown",b"two"));
+    assert!(decode_next_query(&p,page()).is_ok());
+    let exact = vec![b'x';1024]; let over=vec![b'x';1025];
+    assert_eq!(decode_next_query(&query(&exact,b"0",b"1"),page()).unwrap().tag(),exact.as_slice());
+    assert!(matches!(decode_next_query(&query(&over,b"0",b"1"),page()),Err(NextQueryError::Limit(NextField::Tag))));
+    assert!(matches!(decode_next_query(&query(b"\0",b"0",b"1"),page()),Err(NextQueryError::Invalid(NextField::Tag))));
+}
+
+#[test]
+fn scalar_controls_cover_full_byte_class_and_numeric_edges() {
+    for byte in 0..=255u16 {
+        let byte=byte as u8;
+        assert_eq!(admission::decimal_byte(byte),byte.is_ascii_digit());
+        assert_eq!(admission::byte_before(byte,0),false);
+        assert_eq!(admission::byte_before(0,byte),byte!=0);
+    }
+    assert_eq!(admission::add_query_bytes(8192,0),Some(8192));
+    assert_eq!(admission::add_query_bytes(8192,1),None);
+    assert_eq!(admission::add_query_bytes(usize::MAX,0),None);
+    assert_eq!(admission::add_query_bytes(1,usize::MAX),None);
+    assert!(admission::decimal_prefix(922337203685477580,7));
+    assert!(!admission::decimal_prefix(922337203685477580,8));
+    assert!(!admission::decimal_prefix(922337203685477581,0));
+    assert!(!admission::decimal_prefix(0,10));
+    assert!(admission::pg_counter(9223372036854775807));
+    assert!(!admission::pg_counter(9223372036854775808));
+    assert!(!admission::pg_counter(u64::MAX));
+    for n in 0..=46 {
+        assert_eq!(admission::uuid_spelling_bytes(n),matches!(n,32|36|38|45));
+    }
+}

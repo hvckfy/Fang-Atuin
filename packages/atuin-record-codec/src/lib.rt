@@ -3,6 +3,14 @@
 //! Bounded application-specific Atuin record JSON. No HTTP routes, database
 //! operations or client encryption. UUID conversion delegates to Fang.
 mod policy;
+mod status_query;
+mod status_query_policy;
+#[cfg(test)]
+mod status_query_tests;
+
+pub use crate::status_query::{decode_next_query, encode_status, NextField, NextPageLimit, NextQuery,
+    NextQueryError, StatusError, StatusTail, MAX_NEXT_PAGE_RECORDS, MAX_NEXT_QUERY_BYTES,
+    MAX_NEXT_QUERY_PAIRS, MAX_STATUS_SERIES};
 
 use fang::{InputError, InputErrorKind, JsonArray, JsonLimits, JsonTree, JsonValue, JsonWriter};
 use fang_uuid::Uuid;
