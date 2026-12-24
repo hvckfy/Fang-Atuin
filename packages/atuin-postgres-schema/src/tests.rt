@@ -35,6 +35,8 @@ fn rejects_dirty_missing_sequence_digest_and_future_migration() {
 // not a duplicate transaction model. Only test code has this authenticator.
 use fang_postgres::{AuthResponse, Authenticator};
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 struct FixtureAuth;
@@ -50,6 +52,7 @@ struct ScriptedPeer {
     pos: usize,
     writes: usize,
     commands: Vec<&'static [u8]>,
+    completed: Option<Arc<AtomicBool>>,
 }
 
 impl Transport for ScriptedPeer {
@@ -69,6 +72,11 @@ impl Transport for ScriptedPeer {
             assert_eq!(bytes[6+expected.len()],0);
         }
         self.writes+=1;
+        // Startup is one write; each subsequent write is checked against
+        // the next allowed Parse SQL above. Extra commands panic on indexing.
+        if self.writes==self.commands.len()+1 {
+            if let Some(flag)=&self.completed { flag.store(true,Ordering::Release); }
+        }
         Ok(bytes.len())
     }
 }
@@ -92,11 +100,22 @@ fn sql_error(bytes: &mut Vec<u8>, status: u8) {
     frame(bytes,b'Z',&[status]);
 }
 
-fn peer(bytes: Vec<u8>, commands: Vec<&'static [u8]>) -> Session<ScriptedPeer> {
+fn peer_with_completion(bytes: Vec<u8>, commands: Vec<&'static [u8]>,
+    completed: Option<Arc<AtomicBool>>) -> Session<ScriptedPeer> {
     let mut input=b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I".to_vec();
     input.extend_from_slice(&bytes);
-    Session::authenticate(ScriptedPeer{bytes:input,pos:0,writes:0,commands},
+    Session::authenticate(ScriptedPeer{bytes:input,pos:0,writes:0,commands,completed},
         "fixture","fixture",&mut FixtureAuth,Duration::from_secs(5),Duration::from_secs(5)).unwrap()
+}
+
+fn peer(bytes: Vec<u8>, commands: Vec<&'static [u8]>) -> Session<ScriptedPeer> {
+    peer_with_completion(bytes,commands,None)
+}
+
+fn observed_peer(bytes: Vec<u8>, commands: Vec<&'static [u8]>) -> (Session<ScriptedPeer>,Arc<AtomicBool>) {
+    let completed=Arc::new(AtomicBool::new(false));
+    let db=peer_with_completion(bytes,commands,Some(completed.clone()));
+    (db,completed)
 }
 
 const SET_SNAPSHOT: &[u8] = b"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY";
@@ -153,4 +172,71 @@ fn set_transaction_requires_open_snapshot() {
     let mut db=peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,b"ROLLBACK"]);
     assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::Finish));
     assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}
+
+
+#[test]
+fn unavailable_driver_session_never_yields_schema_observation() {
+    // All cases append a fake Idle ReadyForQuery. A peer that has lost
+    // synchronization must not be trusted again, even if those bytes follow.
+    for payload in [
+        b"SFATAL\0VFATAL\0C57P01\0Mfixture fatal\0\0".as_slice(),
+        b"SPANIC\0VPANIC\0C57P01\0Mfixture panic\0\0".as_slice(),
+        b"C25000\0\0".as_slice(),
+        b"SERROR\0VERROR\0C25000\0\0".as_slice(),
+        b"SERROR\0VERROR\0Mfixture missing code\0\0".as_slice(),
+        b"SERROR\0SERROR\0C25000\0Mfixture duplicate severity\0\0".as_slice(),
+        b"SERROR\0VERROR\0C25000\0C25000\0Mfixture duplicate code\0\0".as_slice(),
+        b"SERROR\0VERROR\0C25000\0Mfirst\0Msecond\0\0".as_slice(),
+        b"SERROR\0VFATAL\0C57P01\0Mfixture conflict\0\0".as_slice(),
+    ] {
+        let mut bytes=Vec::new();
+        frame(&mut bytes,b'E',payload);
+        frame(&mut bytes,b'Z',b"I");
+        let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN"]);
+        assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::Finish));
+        assert_eq!(db.transaction_status(),None);
+        assert!(completed.load(Ordering::Acquire));
+        // No subsequent SQL or rollback on the discarded connection.
+        assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::SessionState));
+        assert_eq!(db.transaction_status(),None);
+        assert!(completed.load(Ordering::Acquire));
+    }
+
+    let mut bytes=Vec::new();
+    frame(&mut bytes,b'E',b"SERROR\0VERROR\0C25000\0Mfirst\0\0");
+    frame(&mut bytes,b'E',b"SERROR\0VERROR\0C25000\0Msecond\0\0");
+    frame(&mut bytes,b'Z',b"I");
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN"]);
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::Finish));
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::SessionState));
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
+
+    let mut bytes=Vec::new();
+    frame(&mut bytes,b'E',b"SERROR\0VERROR\0C25000\0Mfixture error\0\0");
+    frame(&mut bytes,b'Z',b"II");
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN"]);
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::Finish));
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::SessionState));
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
+
+    // Loss of session during snapshot setup must not read any catalog or
+    // migration rows. The transport permits precisely BEGIN and SET.
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    frame(&mut bytes,b'E',b"SFATAL\0VFATAL\0C57P01\0Mfixture fatal\0\0");
+    frame(&mut bytes,b'Z',b"I");
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT]);
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::Finish));
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::SessionState));
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
 }
