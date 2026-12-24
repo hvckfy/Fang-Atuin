@@ -1,0 +1,174 @@
+use super::*;
+
+// Fixture-only oracle for two fixed identities; it is deliberately not a
+// general UUID parser and cannot be reached by the production module.
+struct FixtureUuid;
+const ID1: &[u8; 36] = b"00000000-0000-0000-0000-000000000001";
+const ID2: &[u8; 36] = b"00000000-0000-0000-0000-000000000002";
+
+fn identity(last: u8) -> [u8; 16] {
+    let mut bytes=[0u8;16];
+    bytes[15]=last;
+    bytes
+}
+
+impl UuidCodec for FixtureUuid {
+    fn decode(&self, spelling: &[u8]) -> Option<[u8;16]> {
+        match spelling {
+            b"00000000-0000-0000-0000-000000000001" |
+            b"00000000000000000000000000000001" |
+            b"{00000000-0000-0000-0000-000000000001}" |
+            b"urn:uuid:00000000-0000-0000-0000-000000000001" => Some(identity(1)),
+            b"00000000-0000-0000-0000-000000000002" |
+            b"urn:uuid:00000000-0000-0000-0000-000000000002" => Some(identity(2)),
+            _ => None,
+        }
+    }
+
+    fn encode(&self, id: &[u8;16]) -> Option<[u8;36]> {
+        if id==&identity(1) { Some(*ID1) }
+        else if id==&identity(2) { Some(*ID2) }
+        else { None }
+    }
+}
+
+const SINGLE: &[u8] = b"[{\"id\":\"00000000-0000-0000-0000-000000000001\",\"idx\":9007199254740993,\"host\":{\"id\":\"urn:uuid:00000000-0000-0000-0000-000000000002\",\"name\":{\"ignored\":true}},\"timestamp\":9223372036854775807,\"version\":\"V99-\\u00e9\",\"tag\":\"Packfile-\\u2603\",\"data\":{\"raw\":\"opaque\\n\\\"token\",\"cek\":\"{\\\"wpk\\\":\\\"A\\\",\\\"kid\\\":\\\"B\\\"}\"}}]";
+
+fn mutated(old: &[u8], new: &[u8]) -> Vec<u8> {
+    let mut out=Vec::new();
+    for at in 0..=SINGLE.len()-old.len() {
+        if &SINGLE[at..at+old.len()] == old {
+            out.extend_from_slice(&SINGLE[..at]);
+            out.extend_from_slice(new);
+            out.extend_from_slice(&SINGLE[at+old.len()..]);
+            return out;
+        }
+    }
+    panic!("invalid test mutation")
+}
+
+fn reject(old: &[u8], new: &[u8], expected: Error) {
+    assert_eq!(decode(&mutated(old,new),&FixtureUuid).err(),Some(expected));
+}
+
+#[test]
+fn exact_counter_opaque_alias_and_host_semantics() {
+    let records=decode(SINGLE,&FixtureUuid).unwrap();
+    assert_eq!(records.len(),1);
+    let r=&records[0];
+    assert!(r.id()==&identity(1) && r.host()==&identity(2));
+    assert_eq!(r.idx(),9007199254740993);
+    assert_eq!(r.timestamp(),i64::MAX);
+    assert_eq!(r.version(),b"V99-\xc3\xa9");
+    assert_eq!(r.tag(),b"Packfile-\xe2\x98\x83");
+    assert_eq!(r.ciphertext(),b"opaque\n\"token");
+    assert_eq!(r.content_key(),b"{\"wpk\":\"A\",\"kid\":\"B\"}");
+    let encoded=encode(&records,&FixtureUuid).unwrap();
+    let tree=JsonTree::parse(&encoded).unwrap();
+    let rows=tree.root().items().unwrap();
+    let value=rows[0];
+    assert_eq!(value.field("idx").unwrap().integer().unwrap(),9007199254740993);
+    assert_eq!(value.field("host").unwrap().field("id").unwrap().string().unwrap().as_slice(),ID2.as_slice());
+    assert!(value.field("host").unwrap().field("name").unwrap().string().unwrap().is_empty());
+    let data=value.field("data").unwrap();
+    assert!(data.optional("raw").unwrap().is_none() && data.optional("cek").unwrap().is_none());
+    assert!(data.field("data").is_ok() && data.field("content_encryption_key").is_ok());
+    assert!(decode(&encoded,&FixtureUuid).unwrap()==records);
+    assert!(decode(&mutated(b"\"raw\"",b"\"data\""),&FixtureUuid).unwrap()==records);
+    assert!(decode(&mutated(b"\"cek\"",b"\"content_encryption_key\""),&FixtureUuid).unwrap()==records);
+    for spelling in [b"00000000000000000000000000000001".as_slice(),
+        b"{00000000-0000-0000-0000-000000000001}".as_slice(),
+        b"urn:uuid:00000000-0000-0000-0000-000000000001".as_slice()] {
+        assert!(decode(&mutated(ID1,spelling),&FixtureUuid).unwrap()==records);
+    }
+    // Unknown fields, including legacy ignored Host.name, do not change records.
+    assert!(decode(&mutated(b"\"idx\":",b"\"unrecognized\":null,\"idx\":"),&FixtureUuid).unwrap()==records);
+}
+
+#[test]
+fn duplicate_alias_missing_wrong_type_and_malformed_reject() {
+    reject(b"\"raw\":",b"\"data\":\"other\",\"raw\":",Error::Field(Field::Ciphertext,Kind::Duplicate));
+    reject(b"\"raw\":",b"\"raw\":\"other\",\"r\\u0061w\":",Error::Field(Field::Ciphertext,Kind::Duplicate));
+    reject(b"\"cek\":",b"\"content_encryption_key\":\"other\",\"cek\":",Error::Field(Field::ContentKey,Kind::Duplicate));
+    reject(b"\"cek\":",b"\"unknown\":",Error::Field(Field::ContentKey,Kind::Missing));
+    reject(b"\"version\":",b"\"unknown\":",Error::Field(Field::Version,Kind::Missing));
+    reject(b"\"raw\":\"opaque\\n\\\"token\"",b"\"raw\":null",Error::Field(Field::Ciphertext,Kind::WrongType));
+    reject(b"\"raw\":\"opaque\\n\\\"token\"",b"\"raw\":\"a\\u0000b\"",Error::Field(Field::Ciphertext,Kind::Invalid));
+    reject(ID1,b"bad",Error::Field(Field::Id,Kind::Invalid));
+    reject(ID1,b"00000000-0000-0000-0000-000000000003",Error::Field(Field::Id,Kind::Invalid));
+    assert_eq!(decode(b"{}",&FixtureUuid).err(),Some(Error::Document));
+    assert_eq!(decode(b"[{}]junk",&FixtureUuid).err(),Some(Error::Document));
+    assert!(decode(b"[]",&FixtureUuid).unwrap().is_empty());
+}
+
+#[test]
+fn unsafe_signed_bigint_and_non_integer_spellings_reject() {
+    reject(b"9007199254740993",b"9223372036854775808",Error::Field(Field::Index,Kind::Range));
+    reject(b"9007199254740993",b"18446744073709551615",Error::Field(Field::Index,Kind::Range));
+    for n in [b"-1".as_slice(),b"-0".as_slice(),b"1.0".as_slice(),b"1e3".as_slice(),b"\"1\"".as_slice()] {
+        reject(b"9007199254740993",n,Error::Field(Field::Index,Kind::WrongType));
+    }
+    reject(b"9223372036854775807",b"9223372036854775808",Error::Field(Field::Timestamp,Kind::Range));
+    let zero=decode(&mutated(b"9007199254740993",b"0"),&FixtureUuid).unwrap();
+    assert_eq!(zero[0].idx(),0);
+}
+
+fn batch(n: usize) -> Vec<u8> {
+    let mut buf=vec![b'['];
+    for i in 0..n {
+        if i>0 { buf.push(b','); }
+        buf.extend_from_slice(&SINGLE[1..SINGLE.len()-1]);
+    }
+    buf.push(b']');
+    buf
+}
+
+#[test]
+fn exact_document_and_batch_boundaries_no_partial_acceptance() {
+    assert!(policy::document_bytes(MAX_DOCUMENT_BYTES));
+    assert!(!policy::document_bytes(MAX_DOCUMENT_BYTES+1));
+    assert!(!policy::document_bytes(usize::MAX));
+    let mut padded=b"[]".to_vec();
+    padded.resize(MAX_DOCUMENT_BYTES,b' ');
+    assert!(decode(&padded,&FixtureUuid).unwrap().is_empty());
+    padded.push(b' ');
+    assert_eq!(decode(&padded,&FixtureUuid).err(),Some(Error::DocumentLimit));
+    assert!(policy::record_count(MAX_RECORDS));
+    assert!(!policy::record_count(MAX_RECORDS+1));
+    assert!(!policy::record_count(usize::MAX));
+    assert_eq!(decode(&batch(MAX_RECORDS),&FixtureUuid).unwrap().len(),MAX_RECORDS);
+    assert_eq!(decode(&batch(MAX_RECORDS+1),&FixtureUuid).err(),Some(Error::BatchLimit));
+    let mut records=decode(&batch(MAX_RECORDS),&FixtureUuid).unwrap();
+    let mut extra=decode(SINGLE,&FixtureUuid).unwrap();
+    records.push(extra.pop().unwrap());
+    assert_eq!(encode(&records,&FixtureUuid).err(),Some(Error::BatchLimit));
+    // Invalid second record rejects the whole batch, not a prefix.
+    let mut invalid=batch(1);
+    invalid.pop();
+    invalid.extend_from_slice(b",{}]");
+    assert_eq!(decode(&invalid,&FixtureUuid).err(),Some(Error::Field(Field::Id,Kind::Missing)));
+}
+
+fn parts(idx: i64, data: Vec<u8>, cek: Vec<u8>, version: Vec<u8>, tag: Vec<u8>) -> Result<Record, Error> {
+    Record::from_parts(identity(1),idx,identity(2),0,version,tag,data,cek)
+}
+
+#[test]
+fn field_budgets_and_output_escaping_are_bounded() {
+    assert!(parts(0,vec![b'a';MAX_DATA_BYTES],vec![b'b';MAX_CEK_BYTES],
+        vec![b'c';MAX_LABEL_BYTES],vec![b'd';MAX_LABEL_BYTES]).is_ok());
+    assert_eq!(parts(0,vec![b'a';MAX_DATA_BYTES+1],Vec::new(),Vec::new(),Vec::new()).err(),
+        Some(Error::Field(Field::Ciphertext,Kind::Limit)));
+    assert_eq!(parts(0,Vec::new(),vec![b'a';MAX_CEK_BYTES+1],Vec::new(),Vec::new()).err(),
+        Some(Error::Field(Field::ContentKey,Kind::Limit)));
+    assert_eq!(parts(0,Vec::new(),Vec::new(),vec![b'a';MAX_LABEL_BYTES+1],Vec::new()).err(),
+        Some(Error::Field(Field::Version,Kind::Limit)));
+    assert_eq!(parts(0,Vec::new(),Vec::new(),Vec::new(),vec![b'a';MAX_LABEL_BYTES+1]).err(),
+        Some(Error::Field(Field::Tag,Kind::Limit)));
+    assert_eq!(parts(-1,Vec::new(),Vec::new(),Vec::new(),Vec::new()).err(),Some(Error::Field(Field::Index,Kind::Range)));
+    assert_eq!(parts(0,vec![0xff],Vec::new(),Vec::new(),Vec::new()).err(),Some(Error::Field(Field::Ciphertext,Kind::Invalid)));
+    assert_eq!(parts(0,Vec::new(),vec![0],Vec::new(),Vec::new()).err(),Some(Error::Field(Field::ContentKey,Kind::Invalid)));
+    let too_large=parts(0,vec![b'\n';MAX_DATA_BYTES],Vec::new(),Vec::new(),Vec::new()).unwrap();
+    assert_eq!(encode(&[too_large],&FixtureUuid).err(),Some(Error::OutputLimit));
+    assert_eq!(encode(&[],&FixtureUuid).unwrap().as_slice(),b"[]");
+}

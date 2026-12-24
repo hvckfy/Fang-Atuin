@@ -1,0 +1,188 @@
+#![dialect(Rust)]
+
+//! Bounded application-specific Atuin record JSON. No HTTP routes, database
+//! operations, client encryption, or production UUID implementation.
+mod policy;
+
+use fang::{InputError, InputErrorKind, JsonArray, JsonTree, JsonValue, JsonWriter};
+
+pub const MAX_DOCUMENT_BYTES: usize = 65536;
+pub const MAX_RECORDS: usize = 128;
+pub const MAX_LABEL_BYTES: usize = 1024;
+pub const MAX_DATA_BYTES: usize = 32768;
+pub const MAX_CEK_BYTES: usize = 8192;
+
+/// A caller-supplied generic UUID implementation, not an Atuin-specific parser.
+/// The adapter must admit only the selected reference UUID spellings, decode
+/// exactly the 16 network-order bytes, and emit the same value as 36 lowercase
+/// hyphenated ASCII bytes. No production implementation is supplied here; the
+/// Fang optional UUID codec/legacy-spelling extension must satisfy this seam.
+pub trait UuidCodec {
+    fn decode(&self, spelling: &[u8]) -> Option<[u8; 16]>;
+    fn encode(&self, id: &[u8; 16]) -> Option<[u8; 36]>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Field { Id, Host, HostId, Index, Timestamp, Version, Tag, Data, Ciphertext, ContentKey }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind { Missing, Duplicate, WrongType, Range, Invalid, Limit }
+
+/// Static error categories: never retain user field names, UUIDs, ciphertext
+/// or CEK strings. Mapping to upstream HTTP errors is a later integration.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error { Document, DocumentLimit, BatchLimit, Field(Field, Kind), OutputLimit, UuidAdapter }
+
+/// Ownership of a bounded, typed record. Deliberately no Debug implementation:
+/// fields include opaque user ciphertext and an envelope string.
+#[derive(PartialEq, Eq)]
+pub struct Record {
+    id: [u8; 16],
+    idx: i64,
+    host: [u8; 16],
+    timestamp: i64,
+    version: Vec<u8>,
+    tag: Vec<u8>,
+    data: Vec<u8>,
+    cek: Vec<u8>,
+}
+
+impl Record {
+    /// Build a typed record from existing validated UUID bytes and PG-safe
+    /// integer values. Validate all UTF-8/no-NUL/byte-limit constraints.
+    pub fn from_parts(id: [u8; 16], idx: i64, host: [u8; 16], timestamp: i64,
+        version: Vec<u8>, tag: Vec<u8>, data: Vec<u8>, cek: Vec<u8>) -> Result<Self, Error> {
+        if idx < 0 { return Err(Error::Field(Field::Index, Kind::Range)); }
+        if timestamp < 0 { return Err(Error::Field(Field::Timestamp, Kind::Range)); }
+        check_text(&version, MAX_LABEL_BYTES, Field::Version)?;
+        check_text(&tag, MAX_LABEL_BYTES, Field::Tag)?;
+        check_text(&data, MAX_DATA_BYTES, Field::Ciphertext)?;
+        check_text(&cek, MAX_CEK_BYTES, Field::ContentKey)?;
+        Ok(Self { id, idx, host, timestamp, version, tag, data, cek })
+    }
+
+    pub fn id(&self) -> &[u8; 16] { &self.id }
+    pub fn idx(&self) -> i64 { self.idx }
+    pub fn host(&self) -> &[u8; 16] { &self.host }
+    pub fn timestamp(&self) -> i64 { self.timestamp }
+    pub fn version(&self) -> &[u8] { &self.version }
+    pub fn tag(&self) -> &[u8] { &self.tag }
+    pub fn ciphertext(&self) -> &[u8] { &self.data }
+    pub fn content_key(&self) -> &[u8] { &self.cek }
+}
+
+fn check_text(value: &[u8], limit: usize, field: Field) -> Result<(), Error> {
+    if !policy::field_bytes(value.len(), limit) { return Err(Error::Field(field, Kind::Limit)); }
+    if value.contains(&0) || std::str::from_utf8(value).is_err() {
+        return Err(Error::Field(field, Kind::Invalid));
+    }
+    Ok(())
+}
+
+fn input_error(field: Field, error: InputError) -> Error {
+    let kind = match error.kind() {
+        InputErrorKind::Missing => Kind::Missing,
+        InputErrorKind::Duplicate => Kind::Duplicate,
+        InputErrorKind::WrongType => Kind::WrongType,
+        InputErrorKind::OutOfRange => Kind::Range,
+        InputErrorKind::Document | InputErrorKind::Invalid => Kind::Invalid,
+    };
+    Error::Field(field, kind)
+}
+
+fn required<'a>(object: &JsonValue<'a>, name: &str, field: Field) -> Result<JsonValue<'a>, Error> {
+    object.field(name).map_err(|e| input_error(field,e))
+}
+
+fn string(value: JsonValue<'_>, field: Field) -> Result<Vec<u8>, Error> {
+    value.string().map_err(|e| input_error(field,e))
+}
+
+fn aliased(object: &JsonValue<'_>, canonical: &str, legacy: &str, field: Field)
+    -> Result<Vec<u8>, Error> {
+    let a=object.optional(canonical).map_err(|e| input_error(field,e))?;
+    let b=object.optional(legacy).map_err(|e| input_error(field,e))?;
+    match (a,b) {
+        (Some(_),Some(_)) => Err(Error::Field(field,Kind::Duplicate)),
+        (Some(value),None) | (None,Some(value)) => string(value,field),
+        (None,None) => Err(Error::Field(field,Kind::Missing)),
+    }
+}
+
+fn counter(value: JsonValue<'_>, field: Field) -> Result<i64, Error> {
+    // Atuin declares these as u64. PG stores signed BIGINT; accept the exact
+    // nonnegative integer subset (not floats, exponents, negative zero).
+    let text=value.text();
+    let raw=text.as_bytes();
+    if raw.is_empty() || !raw.iter().all(|b| b.is_ascii_digit()) {
+        return Err(Error::Field(field,Kind::WrongType));
+    }
+    value.integer().map_err(|e| input_error(field,e))
+}
+
+fn uuid<C: UuidCodec>(value: JsonValue<'_>, field: Field, codec: &C) -> Result<[u8; 16], Error> {
+    let bytes=string(value,field)?;
+    // Bound the trusted dependency's input without duplicating its parser.
+    if !matches!(bytes.len(),32|36|38|45) { return Err(Error::Field(field,Kind::Invalid)); }
+    codec.decode(&bytes).ok_or(Error::Field(field,Kind::Invalid))
+}
+
+fn record<C: UuidCodec>(value: JsonValue<'_>, codec: &C) -> Result<Record, Error> {
+    let id=uuid(required(&value,"id",Field::Id)?,Field::Id,codec)?;
+    let idx=counter(required(&value,"idx",Field::Index)?,Field::Index)?;
+    // The historical Host.name input is intentionally ignored.
+    let host_obj=required(&value,"host",Field::Host)?;
+    let host=uuid(required(&host_obj,"id",Field::HostId)?,Field::HostId,codec)?;
+    let timestamp=counter(required(&value,"timestamp",Field::Timestamp)?,Field::Timestamp)?;
+    let version=string(required(&value,"version",Field::Version)?,Field::Version)?;
+    let tag=string(required(&value,"tag",Field::Tag)?,Field::Tag)?;
+    let data_obj=required(&value,"data",Field::Data)?;
+    let data=aliased(&data_obj,"data","raw",Field::Ciphertext)?;
+    let cek=aliased(&data_obj,"content_encryption_key","cek",Field::ContentKey)?;
+    Record::from_parts(id,idx,host,timestamp,version,tag,data,cek)
+}
+
+/// Decode one bounded upload batch using the caller-selected UUID codec.
+/// No partial result is returned on any invalid record.
+pub fn decode<C: UuidCodec>(bytes: &[u8], codec: &C) -> Result<Vec<Record>, Error> {
+    if !policy::document_bytes(bytes.len()) { return Err(Error::DocumentLimit); }
+    let tree=JsonTree::parse(bytes).map_err(|_| Error::Document)?;
+    let values=tree.root().items().map_err(|_| Error::Document)?;
+    if !policy::record_count(values.len()) { return Err(Error::BatchLimit); }
+    let mut records=Vec::new();
+    for value in values { records.push(record(value,codec)?); }
+    Ok(records)
+}
+
+fn json_record<C: UuidCodec>(record: &Record, codec: &C) -> Result<JsonWriter, Error> {
+    let id=codec.encode(record.id()).ok_or(Error::UuidAdapter)?;
+    let host_id=codec.encode(record.host()).ok_or(Error::UuidAdapter)?;
+    let host=JsonWriter::new().string("id",&host_id).map_err(|_| Error::OutputLimit)?;
+    let host=host.string("name",b"").map_err(|_| Error::OutputLimit)?;
+    let data=JsonWriter::new().string("data",record.ciphertext()).map_err(|_| Error::OutputLimit)?;
+    let data=data.string("content_encryption_key",record.content_key()).map_err(|_| Error::OutputLimit)?;
+    let writer=JsonWriter::new().string("id",&id).map_err(|_| Error::OutputLimit)?;
+    let writer=writer.integer("idx",record.idx()).map_err(|_| Error::OutputLimit)?;
+    let writer=writer.object("host",host).map_err(|_| Error::OutputLimit)?;
+    let writer=writer.integer("timestamp",record.timestamp()).map_err(|_| Error::OutputLimit)?;
+    let writer=writer.string("version",record.version()).map_err(|_| Error::OutputLimit)?;
+    let writer=writer.string("tag",record.tag()).map_err(|_| Error::OutputLimit)?;
+    writer.object("data",data).map_err(|_| Error::OutputLimit)
+}
+
+/// Emit canonical field names, exact integer values, and unchanged opaque
+/// strings. The caller must supply a conforming UUID codec. A batch that
+/// exceeds the bounded escaped output limit returns no partial document.
+pub fn encode<C: UuidCodec>(records: &[Record], codec: &C) -> Result<Vec<u8>, Error> {
+    if !policy::record_count(records.len()) { return Err(Error::BatchLimit); }
+    let mut array=JsonArray::new();
+    for record in records {
+        array=array.object(json_record(record,codec)?).map_err(|_| Error::OutputLimit)?;
+    }
+    let bytes=array.finish();
+    if !policy::document_bytes(bytes.len()) { return Err(Error::OutputLimit); }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests;

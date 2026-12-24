@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test", "rattle_binary")
+
+rattle_library(
+    name = "atuin_record_codec",
+    deps = ["@fang//:fang", "@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)
+rattle_test(name = "record_test", crate = ":atuin_record_codec")
+
+rattle_binary(
+    name = "record_fixture",
+    root = "tests/oracle.rt",
+    srcs = ["tests/oracle.rt"],
+    deps = [":atuin_record_codec", "@rattle//library/std"],
+)

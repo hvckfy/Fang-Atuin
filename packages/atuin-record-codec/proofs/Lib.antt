@@ -1,0 +1,6 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-document_bytes-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-record_count-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-field_bytes-default_tactic
