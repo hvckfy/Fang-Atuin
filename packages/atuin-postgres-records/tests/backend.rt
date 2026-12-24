@@ -1,9 +1,9 @@
 #![dialect(Rust)]
 
 // Test executable only. Existing approved disposable loopback PG fixture.
-use atuin_postgres_records::{next_records,series_tails,Error,ReadScope,MAX_PAGE_RECORDS};
+use atuin_postgres_records::{next_records,next_records_json,series_tails,Error,ReadScope,JsonPageProfile,JsonPageError,MAX_PAGE_RECORDS};
 use fang_postgres::{Connection,TransactionStatus};
-use atuin_record_codec::{decode, encode, FangUuidCodec};
+use atuin_record_codec::{self as codec,decode,decode_with_limit,encode,FangUuidCodec,RecordDocumentLimit,MAX_PROFILE_DOCUMENT_BYTES};
 use std::time::Duration;
 
 fn identity(last:u8)->[u8;16] {let mut bytes=[0u8;16]; bytes[15]=last; bytes}
@@ -74,6 +74,8 @@ fn main() {
         "legacy"=>{
             let scope=ReadScope::from_trusted_user_id(44).unwrap();
             assert_eq!(next_records(&mut db,scope,&host,b"legacy",None,1).err(),Some(Error::RowShape));
+            assert_eq!(next_records_json(&mut db,scope,&host,b"legacy",None,1,JsonPageProfile::new(100,65536).unwrap()).err(),
+                Some(JsonPageError::Read(Error::RowShape)));
             let scope=ReadScope::from_trusted_user_id(55).unwrap();
             assert_eq!(series_tails(&mut db,scope).err(),Some(Error::RowShape));
         }
@@ -81,7 +83,72 @@ fn main() {
             db.query("SET ROLE records_reader",&[]).unwrap();
             assert_eq!(next_records(&mut db,user,&host,b"history",None,1).err(),Some(Error::Backend));
             assert_eq!(series_tails(&mut db,user).err(),Some(Error::Backend));
+            assert_eq!(next_records_json(&mut db,user,&host,b"history",None,100,JsonPageProfile::new(100,65536).unwrap()).err(),
+                Some(JsonPageError::Read(Error::Backend)));
             db.query("RESET ROLE",&[]).unwrap();
+        }
+        "profile"=>{
+            let scope=ReadScope::from_trusted_user_id(110).unwrap();
+            let other_scope=ReadScope::from_trusted_user_id(111).unwrap();
+            let large=JsonPageProfile::new(100,MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+            let explicit=RecordDocumentLimit::new(MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+            let old=next_records(&mut db,scope,&host,b"page",None,64).unwrap();
+            assert_eq!(old.len(),64);
+            assert_eq!(next_records(&mut db,scope,&host,b"page",None,65).err(),Some(Error::Page));
+            for count in [64usize,65,100] {
+                let wire=next_records_json(&mut db,scope,&host,b"page",None,count,large).unwrap();
+                assert!(wire.len()>65536 && wire.len()<=MAX_PROFILE_DOCUMENT_BYTES);
+                let actual=decode_with_limit(&wire,&FangUuidCodec,explicit).unwrap();
+                assert_eq!(actual.len(),count);
+                let mut expected_data=vec![b'x';1024];
+                expected_data.extend_from_slice(b"\n\"\x01\xc3\xa9");
+                for (idx,record) in actual.iter().enumerate() {
+                    let mut expected_id=[0u8;16]; expected_id[0]=0x40; expected_id[15]=(idx+1) as u8;
+                    assert_eq!(record.id(),&expected_id);
+                    assert_eq!(record.host(),&host);
+                    assert_eq!(record.idx(),idx as i64);
+                    assert_eq!(record.timestamp(),9007199254740993);
+                    assert_eq!(record.version(),b"Legacy");
+                    assert_eq!(record.tag(),b"page");
+                    assert_eq!(record.ciphertext(),expected_data.as_slice());
+                    assert_eq!(record.content_key(),b"{\"opaque\":\"x\"}");
+                }
+                if count==64 {assert!(actual==old);}
+                let exact=JsonPageProfile::new(100,wire.len()).unwrap();
+                assert_eq!(next_records_json(&mut db,scope,&host,b"page",None,count,exact).unwrap(),wire);
+                let short=JsonPageProfile::new(100,wire.len()-1).unwrap();
+                assert_eq!(next_records_json(&mut db,scope,&host,b"page",None,count,short).err(),
+                    Some(JsonPageError::Encode(codec::Error::OutputLimit)));
+                assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+            }
+            let wire=next_records_json(&mut db,scope,&host,b"page",Some(100),100,large).unwrap();
+            let tail=decode_with_limit(&wire,&FangUuidCodec,explicit).unwrap();
+            assert_eq!(tail.len(),5);
+            assert_eq!(tail[0].idx(),100);
+            assert_eq!(tail[4].idx(),104);
+            let wire=next_records_json(&mut db,other_scope,&host,b"page",None,100,large).unwrap();
+            let other_page=decode_with_limit(&wire,&FangUuidCodec,explicit).unwrap();
+            assert_eq!(other_page.len(),1);
+            assert_eq!(other_page[0].ciphertext(),b"other-page-tenant");
+            assert_eq!(next_records_json(&mut db,scope,&host,b"page",None,0,JsonPageProfile::new(100,2).unwrap()).unwrap().as_slice(),b"[]");
+            assert_eq!(next_records_json(&mut db,scope,&host,b"page",None,101,large).err(),Some(JsonPageError::Read(Error::Page)));
+            assert_eq!(next_records_json(&mut db,scope,&host,b"page",None,65,JsonPageProfile::new(64,1048576).unwrap()).err(),Some(JsonPageError::Read(Error::Page)));
+            assert_eq!(next_records_json(&mut db,scope,&host,b"page",Some(-1),1,large).err(),Some(JsonPageError::Read(Error::Page)));
+
+            // Raw sum is too large despite every individual record fitting.
+            assert_eq!(next_records_json(&mut db,scope,&host,b"raw-over",None,100,large).err(),Some(JsonPageError::Read(Error::Limit)));
+            assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+            // Raw sum fits; escaped data does not. No prefix or fallback.
+            assert_eq!(next_records_json(&mut db,scope,&host,b"escaped-over",None,100,large).err(),Some(JsonPageError::Encode(codec::Error::OutputLimit)));
+            assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+            // Explicit profile requires exact UTF8 wire/server byte meaning.
+            db.query("SET client_encoding TO 'LATIN1'",&[]).unwrap();
+            assert_eq!(next_records_json(&mut db,scope,&host,b"page",None,100,large).err(),Some(JsonPageError::Read(Error::RowShape)));
+            assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+            db.query("SET client_encoding TO 'UTF8'",&[]).unwrap();
+            let restored=next_records_json(&mut db,scope,&host,b"page",None,100,large).unwrap();
+            assert_eq!(decode_with_limit(&restored,&FangUuidCodec,explicit).unwrap().len(),100);
+            println!("Real explicit 64/65/100 pages, exact encoded fit/one-short, inclusive tail, tenant isolation, raw/escaped/encoding refusals and restored Idle passed");
         }
         _=>panic!("invalid disposable fixture case"),
     }

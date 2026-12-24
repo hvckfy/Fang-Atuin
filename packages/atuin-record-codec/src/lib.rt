@@ -4,10 +4,12 @@
 //! operations or client encryption. UUID conversion delegates to Fang.
 mod policy;
 
-use fang::{InputError, InputErrorKind, JsonArray, JsonTree, JsonValue, JsonWriter};
+use fang::{InputError, InputErrorKind, JsonArray, JsonLimits, JsonTree, JsonValue, JsonWriter};
 use fang_uuid::Uuid;
 
 pub const MAX_DOCUMENT_BYTES: usize = 65536;
+/// Explicit opt-in codec ceiling; ordinary encode/decode remain 64 KiB.
+pub const MAX_PROFILE_DOCUMENT_BYTES: usize = 1048576;
 pub const MAX_RECORDS: usize = 128;
 pub const MAX_LABEL_BYTES: usize = 1024;
 pub const MAX_DATA_BYTES: usize = 32768;
@@ -50,6 +52,24 @@ pub enum Kind { Missing, Duplicate, WrongType, Range, Invalid, Limit }
 /// or CEK strings. Mapping to upstream HTTP errors is a later integration.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error { Document, DocumentLimit, BatchLimit, Field(Field, Kind), OutputLimit, UuidAdapter }
+
+/// Explicit bounded complete JSON document size, including escaping, keys,
+/// delimiters and whitespace. No implicit clamping or HTTP admission change.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RecordDocumentLimit { max_bytes: usize }
+
+impl RecordDocumentLimit {
+    pub fn new(max_bytes: usize) -> Result<Self, Error> {
+        if !policy::profile_document_bytes(0,max_bytes) { return Err(Error::DocumentLimit); }
+        Ok(Self { max_bytes })
+    }
+
+    pub fn max_bytes(&self) -> usize { self.max_bytes }
+
+    fn fang_limits(&self) -> Result<JsonLimits, Error> {
+        JsonLimits::new(self.max_bytes).ok_or(Error::DocumentLimit)
+    }
+}
 
 /// Ownership of a bounded, typed record. Deliberately no Debug implementation:
 /// fields include opaque user ciphertext and an envelope string.
@@ -164,7 +184,19 @@ fn record<C: UuidCodec>(value: JsonValue<'_>, codec: &C) -> Result<Record, Error
 /// No partial result is returned on any invalid record.
 pub fn decode<C: UuidCodec>(bytes: &[u8], codec: &C) -> Result<Vec<Record>, Error> {
     if !policy::document_bytes(bytes.len()) { return Err(Error::DocumentLimit); }
-    let tree=JsonTree::parse(bytes).map_err(|_| Error::Document)?;
+    decode_bounded(bytes,codec,JsonLimits::standard())
+}
+
+/// Decode an explicitly bounded document using the same typed field, record,
+/// UUID, depth and indexed-value rules. No partial acceptance.
+pub fn decode_with_limit<C: UuidCodec>(bytes: &[u8], codec: &C,
+    limit: RecordDocumentLimit) -> Result<Vec<Record>, Error> {
+    if !policy::profile_document_bytes(bytes.len(),limit.max_bytes()) { return Err(Error::DocumentLimit); }
+    decode_bounded(bytes,codec,limit.fang_limits()?)
+}
+
+fn decode_bounded<C: UuidCodec>(bytes: &[u8], codec: &C,limits: JsonLimits) -> Result<Vec<Record>, Error> {
+    let tree=JsonTree::parse_with_limits(bytes,limits).map_err(|_| Error::Document)?;
     let values=tree.root().items().map_err(|_| Error::Document)?;
     if !policy::record_count(values.len()) { return Err(Error::BatchLimit); }
     let mut records=Vec::new();
@@ -172,14 +204,14 @@ pub fn decode<C: UuidCodec>(bytes: &[u8], codec: &C) -> Result<Vec<Record>, Erro
     Ok(records)
 }
 
-fn json_record<C: UuidCodec>(record: &Record, codec: &C) -> Result<JsonWriter, Error> {
+fn json_record<C: UuidCodec>(record: &Record, codec: &C,limits: JsonLimits) -> Result<JsonWriter, Error> {
     let id=codec.encode(record.id()).ok_or(Error::UuidAdapter)?;
     let host_id=codec.encode(record.host()).ok_or(Error::UuidAdapter)?;
-    let host=JsonWriter::new().string("id",&host_id).map_err(|_| Error::OutputLimit)?;
+    let host=JsonWriter::with_limits(limits).string("id",&host_id).map_err(|_| Error::OutputLimit)?;
     let host=host.string("name",b"").map_err(|_| Error::OutputLimit)?;
-    let data=JsonWriter::new().string("data",record.ciphertext()).map_err(|_| Error::OutputLimit)?;
+    let data=JsonWriter::with_limits(limits).string("data",record.ciphertext()).map_err(|_| Error::OutputLimit)?;
     let data=data.string("content_encryption_key",record.content_key()).map_err(|_| Error::OutputLimit)?;
-    let writer=JsonWriter::new().string("id",&id).map_err(|_| Error::OutputLimit)?;
+    let writer=JsonWriter::with_limits(limits).string("id",&id).map_err(|_| Error::OutputLimit)?;
     let writer=writer.integer("idx",record.idx()).map_err(|_| Error::OutputLimit)?;
     let writer=writer.object("host",host).map_err(|_| Error::OutputLimit)?;
     let writer=writer.integer("timestamp",record.timestamp()).map_err(|_| Error::OutputLimit)?;
@@ -192,14 +224,28 @@ fn json_record<C: UuidCodec>(record: &Record, codec: &C) -> Result<JsonWriter, E
 /// strings. The caller must supply a conforming UUID codec. A batch that
 /// exceeds the bounded escaped output limit returns no partial document.
 pub fn encode<C: UuidCodec>(records: &[Record], codec: &C) -> Result<Vec<u8>, Error> {
-    if !policy::record_count(records.len()) { return Err(Error::BatchLimit); }
-    let mut array=JsonArray::new();
-    for record in records {
-        array=array.object(json_record(record,codec)?).map_err(|_| Error::OutputLimit)?;
-    }
-    let bytes=array.finish();
+    let bytes=encode_bounded(records,codec,JsonLimits::standard())?;
     if !policy::document_bytes(bytes.len()) { return Err(Error::OutputLimit); }
     Ok(bytes)
+}
+
+/// Opt in to an explicit complete encoded byte limit (2 bytes through 1 MiB).
+/// Nested writers share that limit and the enclosing array checks its actual
+/// escaped bytes, including every delimiter. The old encode API is unchanged.
+pub fn encode_with_limit<C: UuidCodec>(records: &[Record], codec: &C,
+    limit: RecordDocumentLimit) -> Result<Vec<u8>, Error> {
+    let bytes=encode_bounded(records,codec,limit.fang_limits()?)?;
+    if !policy::profile_document_bytes(bytes.len(),limit.max_bytes()) { return Err(Error::OutputLimit); }
+    Ok(bytes)
+}
+
+fn encode_bounded<C: UuidCodec>(records: &[Record], codec: &C,limits: JsonLimits) -> Result<Vec<u8>, Error> {
+    if !policy::record_count(records.len()) { return Err(Error::BatchLimit); }
+    let mut array=JsonArray::with_limits(limits);
+    for record in records {
+        array=array.object(json_record(record,codec,limits)?).map_err(|_| Error::OutputLimit)?;
+    }
+    Ok(array.finish())
 }
 
 #[cfg(test)]

@@ -32,3 +32,25 @@ expected = [
 assert seen == expected
 assert all(type(item["idx"]) is int and type(item["timestamp"]) is int for item in seen)
 print("Independent exact synthetic record JSON and integer witness passed")
+
+
+# Independently compare a real explicitly admitted 100-record encoded page,
+# not a truncated prefix or an inferred raw-size estimate.
+page = subprocess.check_output(["./bazel-bin/record_fixture", "page100"], timeout=10)
+assert 65536 < len(page) <= 1048576
+seen = json.loads(page.decode("utf-8"))
+expected = [
+    {
+        "id": f"00000000-0000-0000-0000-{i+1:012x}",
+        "idx": i,
+        "host": {"id": "00000000-0000-0000-0000-0000000000c8", "name": ""},
+        "timestamp": 0,
+        "version": "Legacy",
+        "tag": "history",
+        "data": {"data": "x"*1024 + '\n"\x01é', "content_encryption_key": '{"opaque":"x"}'},
+    }
+    for i in range(100)
+]
+assert seen == expected
+assert all(type(item["idx"]) is int and type(item["timestamp"]) is int for item in seen)
+print("Independent exact 100-record expanded JSON, opaque escaped bytes and order witness passed")

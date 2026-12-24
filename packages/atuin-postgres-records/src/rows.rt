@@ -2,7 +2,7 @@
 
 use atuin_record_codec::Record;
 use fang_postgres::{Column, Field, QueryResult};
-use super::{checked_tag,policy,Error,SeriesTail};
+use super::{checked_tag,policy,page::Witness,Error,SeriesTail};
 
 const PAGE_COLUMNS: [(&[u8],u32);9] = [
     (b"user_id",20),(b"client_id",17),(b"host",17),(b"idx",20),(b"timestamp",20),
@@ -10,7 +10,7 @@ const PAGE_COLUMNS: [(&[u8],u32);9] = [
 ];
 const STATUS_COLUMNS: [(&[u8],u32);4] = [(b"user_id",20),(b"host",17),(b"tag",25),(b"idx",20)];
 
-fn columns(actual: &[Column],expected: &[(&[u8],u32)])->Result<(),Error> {
+pub(super) fn columns(actual: &[Column],expected: &[(&[u8],u32)])->Result<(),Error> {
     if actual.len()!=expected.len() { return Err(Error::RowShape); }
     for (column,&(name,oid)) in actual.iter().zip(expected.iter()) {
         if column.oid!=oid || column.name.as_slice()!=name { return Err(Error::RowShape); }
@@ -49,8 +49,33 @@ fn record(row:Vec<Field>,user_id:i64)->Result<Record,Error> {
 pub(super) fn page(result:QueryResult,user_id:i64,host:&[u8;16],tag:&[u8],start:i64,count:usize)->Result<Vec<Record>,Error> {
     columns(&result.columns,&PAGE_COLUMNS)?;
     if !policy::page_count(result.rows.len()) || result.rows.len()>count {return Err(Error::Limit);}
+    checked_records(result.rows,user_id,host,tag,start)
+}
+
+/// The exact observed row count, normal command tag and raw UTF8 field sum
+/// must agree with the preflight from the same snapshot. No prefix accepted.
+pub(super) fn profiled_page(result:QueryResult,user_id:i64,host:&[u8;16],tag:&[u8],start:i64,
+    count:usize,witness:Witness,limit:usize)->Result<Vec<Record>,Error> {
+    columns(&result.columns,&PAGE_COLUMNS)?;
+    if !policy::profile_rows(result.rows.len(),count,witness.count) {return Err(Error::Limit);}
+    let mut expected=b"SELECT ".to_vec();
+    expected.extend_from_slice(result.rows.len().to_string().as_bytes());
+    if result.command!=expected {return Err(Error::RowShape);}
+    let records=checked_records(result.rows,user_id,host,tag,start)?;
+    let mut used=0usize;
+    for record in &records {
+        for field in [record.version(),record.tag(),record.ciphertext(),record.content_key()] {
+            if !policy::raw_fits(used,field.len(),limit) {return Err(Error::Limit);}
+            used+=field.len();
+        }
+    }
+    if used!=witness.raw {return Err(Error::RowShape);}
+    Ok(records)
+}
+
+fn checked_records(rows:Vec<Vec<Field>>,user_id:i64,host:&[u8;16],tag:&[u8],start:i64)->Result<Vec<Record>,Error> {
     let mut records:Vec<Record>=Vec::new();
-    for row in result.rows {
+    for row in rows {
         let value=record(row,user_id)?;
         if value.host()!=host || value.tag()!=tag || value.idx()<start {return Err(Error::RowScope);}
         if let Some(previous)=records.last() {

@@ -1,10 +1,27 @@
 #![dialect(Rust)]
 
 // Exercise the reusable production adapter with synthetic record identities.
-use atuin_record_codec::{decode, encode, FangUuidCodec};
+use atuin_record_codec::{decode, encode, encode_with_limit, FangUuidCodec, Record, RecordDocumentLimit, MAX_PROFILE_DOCUMENT_BYTES};
 use std::io::{self,Write};
 
+fn large_page()->io::Result<()> {
+    let mut records:Vec<Record>=Vec::new();
+    for idx in 0..100 {
+        let mut id=[0u8;16]; id[15]=(idx+1) as u8;
+        let mut host=[0u8;16]; host[15]=200;
+        let mut data=vec![b'x';1024]; data.extend_from_slice(b"\n\"\x01\xc3\xa9");
+        records.push(Record::from_parts(id,idx as i64,host,0,b"Legacy".to_vec(),
+            b"history".to_vec(),data,b"{\"opaque\":\"x\"}".to_vec()).unwrap());
+    }
+    let document=encode_with_limit(&records,&FangUuidCodec,
+        RecordDocumentLimit::new(MAX_PROFILE_DOCUMENT_BYTES).unwrap()).unwrap();
+    io::stdout().write_all(&document)
+}
+
 fn main()->io::Result<()> {
+    let args:Vec<String>=std::env::args().collect();
+    if args.len()==2 && args[1].as_str()=="page100" {return large_page();}
+    assert_eq!(args.len(),1);
     let raw=b"[{\"id\":\"00000000000000000000000000000001\",\"idx\":9007199254740993,\"host\":{\"id\":\"urn:uuid:00000000-0000-0000-0000-000000000002\",\"name\":false},\"timestamp\":9223372036854775807,\"version\":\"V99-\\u00e9\",\"tag\":\"Packfile-\\u2603\",\"data\":{\"raw\":\"opaque\\n\\\"token\",\"cek\":\"{\\\"wpk\\\":\\\"A\\\",\\\"kid\\\":\\\"B\\\"}\"}}]";
     let mut batch=raw.to_vec();
     batch.pop();
