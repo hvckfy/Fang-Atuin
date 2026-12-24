@@ -11,3 +11,9 @@ pub(super) fn ledger_count(rows: usize) -> bool
 pub(super) fn store_fact_count(fields: usize) -> bool
     ensures { result ≡ leb 8 fields && leb fields 8 }
 { 8 <= fields && fields <= 8 }
+
+// Exactly ten fixed account/session catalog facts, never omit trailing ones.
+#[total]
+pub(super) fn account_fact_count(fields: usize) -> bool
+    ensures { result ≡ leb 10 fields && leb fields 10 }
+{ 10 <= fields && fields <= 10 }
