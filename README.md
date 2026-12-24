@@ -25,7 +25,7 @@ The five implementation stages are tracked in the plan. Benchmarks are deliberat
 
 ## Stage 2: optional PostgreSQL schema snapshot
 
-The independently versioned [schema package](packages/atuin-postgres-schema/README.md) implements a narrow, read-only snapshot of the 22 exact upstream SQLx migration checksums and selected catalog columns/indexes using the pinned Fang PostgreSQL driver. It does not open a database by default, alter existing databases, implement auth or record storage, or add a runtime dependency to the health executable. A matching snapshot is not a readiness or full compatibility verdict. Hosted verification is pending in this candidate; [#3](https://github.com/hvckfy/Fang-Atuin/issues/3) remains open.
+The independently versioned [schema package](packages/atuin-postgres-schema/README.md) implements a narrow, read-only snapshot of the 22 exact upstream SQLx migration checksums and selected catalog columns/indexes using the pinned Fang PostgreSQL driver. It does not open a database by default, alter existing databases, implement auth or record storage, or add a runtime dependency to the health executable. A matching snapshot is not a readiness or full compatibility verdict. The [hosted proof, mutation and real-backend run](https://github.com/hvckfy/Fang-Atuin/actions/runs/51480383193/job/159091231278) passed on the initial exact head `005695d0`; [package verification details](packages/atuin-postgres-schema/README.md#hosted-evidence) distinguish that result from later revisions. [#3](https://github.com/hvckfy/Fang-Atuin/issues/3) remains open.
 
 ## License
 

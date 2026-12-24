@@ -88,7 +88,7 @@ fn command(bytes: &mut Vec<u8>, name: &[u8], status: u8) {
 }
 
 fn sql_error(bytes: &mut Vec<u8>, status: u8) {
-    frame(bytes,b'E',b"C25000\0\0");
+    frame(bytes,b'E',b"SERROR\0VERROR\0C25000\0Mfixture transaction error\0\0");
     frame(bytes,b'Z',&[status]);
 }
 
