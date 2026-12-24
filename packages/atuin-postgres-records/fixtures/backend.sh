@@ -90,3 +90,28 @@ before="$(sql -Atc "$snapshot")"
 "$fixture" profile
 test "$(sql -Atc "$snapshot")" = "$before"
 echo "Independent complete expanded-page synthetic rows remained unchanged"
+
+# Separate real non-UTF8 server encoding, still in the exact disposable CI
+# container. The driver requires UTF8 client bytes; the page profile must
+# also reject a server whose underlying text lengths use a different encoding.
+sql -c "CREATE DATABASE fang_records_latin1 WITH TEMPLATE template0 ENCODING 'LATIN1' LOCALE_PROVIDER libc LC_COLLATE 'C' LC_CTYPE 'C'"
+latin1_sql() {
+  docker exec -i -e PGCLIENTENCODING=UTF8 fang-atuin-record-pg psql -X -v ON_ERROR_STOP=1 -U fang -d fang_records_latin1 "$@"
+}
+(cd ../atuin-postgres-schema && python3 -I fixtures/seed.py "$1") | latin1_sql
+latin1_sql <<'SQL'
+INSERT INTO public.users(id,username,email,password)
+VALUES (110,'encoding110','encoding110@example.invalid','synthetic-encoding110');
+INSERT INTO public.store(id,client_id,host,idx,timestamp,version,tag,data,cek,user_id)
+VALUES ('50000000-0000-0000-0000-000000000001','60000000-0000-0000-0000-000000000001',
+        '00000000-0000-0000-0000-000000000009',0,0,'Legacy','page',pg_catalog.chr(233),'',110);
+SQL
+test "$(latin1_sql -Atc "SHOW server_encoding")" = LATIN1
+test "$(latin1_sql -Atc "SHOW client_encoding")" = UTF8
+test "$(latin1_sql -Atc "SELECT pg_catalog.octet_length(data)::text || ':' || pg_catalog.octet_length(pg_catalog.convert_to(data,'UTF8'))::text FROM public.store")" = '1:2'
+latin1_before="$(latin1_sql -Atc "$snapshot")"
+[[ "$latin1_before" =~ ^[0-9a-f]{64}$ ]]
+"$fixture" encoding-server
+test "$(latin1_sql -Atc "$snapshot")" = "$latin1_before"
+sql -c "DROP DATABASE fang_records_latin1"
+echo "Independent LATIN1 server fixture and non-UTF8 client retirement passed with unchanged synthetic rows"
