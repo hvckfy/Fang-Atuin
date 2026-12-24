@@ -1,9 +1,13 @@
 #![dialect(Rust)]
 
 //! Optional actual authenticated startup boundary, not the sync service.
-//! There is no trust fallback, automatic migration, public listener, pool,
-//! credential command-line argument, or data route.
+//! There is no trust fallback, automatic migration, public listener,
+//! credential command-line argument, or data route. The explicit optional
+//! service-role pool never retains the schema-owner credential.
 mod policy;
+mod service_pool;
+
+pub use crate::service_pool::{PoolError, ProbeLease, MAX_SERVICE_POOL_CAPACITY};
 
 use fang::{ConcurrentConfig, ServerConfig};
 use fang_postgres_secure::{self as secure, Config};
@@ -28,7 +32,7 @@ const O_NONBLOCK: i32 = 0o4000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StartupError {
-    Configuration, Credential, Transport, FinalSchema, Cancelled, Listener,
+    Configuration, Credential, Transport, FinalSchema, Pool, Cancelled, Listener,
 }
 impl StartupError {
     // Redacted static messages: never forward provider, path, environment,
@@ -39,6 +43,7 @@ impl StartupError {
             Self::Credential => "secure startup credential refused",
             Self::Transport => "authenticated PostgreSQL connection refused",
             Self::FinalSchema => "final PostgreSQL readiness refused",
+            Self::Pool => "authenticated PostgreSQL service pool refused",
             Self::Cancelled => "secure startup cancelled",
             Self::Listener => "loopback listener failed",
         }
@@ -148,31 +153,87 @@ fn backlog()->Result<Option<u32>,StartupError> {
     }
 }
 
-/// Actual optional startup. No application construction or listener happens
-/// before verified TLS/SCRAM, exact read-only final readiness and the final
-/// cooperative admission check. The owner session and credentials are gone
-/// before traffic is accepted. The caller must enforce trusted maintenance
-/// exclusion; an acknowledged snapshot is not lasting database authorization.
-pub fn run_from_environment(cancelled:&AtomicBool)->Result<(),StartupError> {
+/// An admitted optional service, constructed only after the actual verified
+/// owner readiness boundary and, when explicitly requested, a separate
+/// authenticated service-pool probe. The caller must continue to enforce the
+/// same maintenance exclusion between admission and running the listener.
+pub struct AdmittedService {
+    listen_backlog: Option<u32>,
+    pool: Option<service_pool::ServicePool>,
+}
+
+impl AdmittedService {
+    /// Configured ceiling, not the current number of opened sockets.
+    pub fn pool_capacity(&self) -> Option<usize> {
+        self.pool.as_ref().map(|pool| pool.capacity())
+    }
+
+    /// Borrow an exclusive lease for the fixed, non-user-data identity probe.
+    /// No arbitrary SQL, raw Session, user credential or HTTP route is exposed.
+    /// A failed probe or unreleased lease retires its session.
+    pub fn checkout_probe(&self, timeout:Duration) -> Result<ProbeLease<'_>,PoolError> {
+        self.pool.as_ref().ok_or(PoolError::Disabled)?.checkout(timeout)
+    }
+
+    /// Run the existing loopback health-only listener. The owned pool is
+    /// retained through the actual scoped worker lifetime; drop it on every
+    /// ordinary return (including bind/drain error and cooperative stop).
+    /// The original upstream health endpoint remains a static liveness check,
+    /// not a DB status or readiness assertion. No data route borrows the pool.
+    pub fn run(self, cancelled:&AtomicBool)->Result<(),StartupError> {
+        let AdmittedService { listen_backlog, pool } = self;
+        if cancelled.load(Ordering::Acquire) {return Err(StartupError::Cancelled);}
+        let mut app=fang_atuin_core::application().map_err(|_| StartupError::Listener)?;
+        if let Some(value)=listen_backlog {
+            let mut config=ServerConfig::default();
+            config.listen_backlog=value;
+            app.configure(config);
+        }
+        if cancelled.load(Ordering::Acquire) {return Err(StartupError::Cancelled);}
+        let outcome=app.run_concurrent_on("127.0.0.1:8888",cancelled,
+            ConcurrentConfig { workers:2,queue_capacity:128,drain_timeout:Duration::ZERO })
+            .map_err(|_| StartupError::Listener);
+        // No detached owner or pool worker is created by this application.
+        // The borrowed lease type cannot outlive this pool. Its owned
+        // connection configuration and remaining idle sessions are dropped.
+        drop(pool);
+        outcome
+    }
+}
+
+/// Actual optional admission. No application construction or listener happens
+/// before verified TLS/SCRAM, exact read-only final schema readiness, optional
+/// service-role pool authentication and the final cooperative admission check.
+pub fn admit_from_environment(cancelled:&AtomicBool)->Result<AdmittedService,StartupError> {
     let settings=Settings::from_environment()?;
     let listen_backlog=backlog()?;
+    let pool_settings=service_pool::PoolSettings::from_environment(&settings)?;
     let ready=authenticated_final(&settings,cancelled)?;
     let cancelled_now=cancelled.load(Ordering::Acquire);
     if !policy::may_listen(ready,cancelled_now) {
         return Err(if cancelled_now {StartupError::Cancelled} else {StartupError::FinalSchema});
     }
-    let mut app=fang_atuin_core::application().map_err(|_| StartupError::Listener)?;
-    if let Some(value)=listen_backlog {
-        let mut config=ServerConfig::default();
-        config.listen_backlog=value;
-        app.configure(config);
-    }
+    let pool=match pool_settings {
+        None=>None,
+        Some(profile)=>{
+            if cancelled.load(Ordering::Acquire) {return Err(StartupError::Cancelled);}
+            let pool=service_pool::ServicePool::open(&settings,profile)?;
+            // This is the first actual checkout of the lazy pool. Validate
+            // the distinct role, database and TLS without reading user data;
+            // reset the known idle session for reuse or refuse startup.
+            pool.checkout(STARTUP_TIMEOUT).map_err(|_| StartupError::Pool)?
+                .release().map_err(|_| StartupError::Pool)?;
+            Some(pool)
+        }
+    };
     if cancelled.load(Ordering::Acquire) {return Err(StartupError::Cancelled);}
-    // Preserve the standalone loopback health-only listener behavior. No
-    // account/session/record data routes or service pool are exposed by this cut.
-    app.run_concurrent_on("127.0.0.1:8888",cancelled,
-        ConcurrentConfig { workers:2,queue_capacity:128,drain_timeout:Duration::ZERO })
-        .map_err(|_| StartupError::Listener)
+    Ok(AdmittedService { listen_backlog, pool })
+}
+
+/// Preserve the original standalone no-pool configuration; the explicit pool
+/// profile is separately admitted and lives only for the chosen service run.
+pub fn run_from_environment(cancelled:&AtomicBool)->Result<(),StartupError> {
+    admit_from_environment(cancelled)?.run(cancelled)
 }
 
 #[test]

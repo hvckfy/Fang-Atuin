@@ -1,0 +1,82 @@
+#![dialect(Rust)]
+
+//! Hosted disposable fixture only. Exercises production admission, fixed
+//! probe leases, exact saturation/release/retirement and cooperative return.
+
+use atuin_secure_startup::{admit_from_environment, PoolError};
+use std::io::{self, Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{thread, time::Duration};
+
+fn marker(expected:u8)->io::Result<()> {
+    let mut byte=[0u8;1];
+    io::stdin().read_exact(&mut byte)?;
+    if byte[0]!=expected {return Err(io::Error::new(io::ErrorKind::InvalidInput,"invalid fixture control"));}
+    Ok(())
+}
+
+fn acknowledge(message:&str)->io::Result<()> {
+    println!("{}",message);
+    io::stdout().flush()
+}
+
+fn main()->io::Result<()> {
+    let stop=Arc::new(AtomicBool::new(false));
+    let service=admit_from_environment(&stop)
+        .map_err(|error| io::Error::new(io::ErrorKind::Other,error.message()))?;
+    assert_eq!(service.pool_capacity(),Some(100));
+    let timeout=Duration::from_secs(5);
+    let mut leases=Vec::new();
+    let mut pids=Vec::new();
+    for _ in 0..100 {
+        let lease=service.checkout_probe(timeout).unwrap();
+        let pid=lease.backend_pid();
+        assert!(!pids.contains(&pid));
+        pids.push(pid);
+        leases.push(lease);
+    }
+    assert!(matches!(service.checkout_probe(Duration::from_millis(50)),Err(PoolError::Timeout)));
+    acknowledge("pool-held-100")?;
+    marker(b'R')?;
+
+    // A single released lease is the only reusable slot. The exact same
+    // backend is re-admitted; no extra capacity appears.
+    let released=leases.pop().unwrap();
+    let pid=pids.pop().unwrap();
+    assert_eq!(released.backend_pid(),pid);
+    released.release().unwrap();
+    let reused=service.checkout_probe(timeout).unwrap();
+    assert_eq!(reused.backend_pid(),pid);
+    assert!(matches!(service.checkout_probe(Duration::from_millis(50)),Err(PoolError::Timeout)));
+
+    // Unreleased Drop retires that backend instead of recycling it. The
+    // replacement must be different and keep the held count at the cap.
+    drop(reused);
+    let replacement=service.checkout_probe(timeout).unwrap();
+    assert_ne!(replacement.backend_pid(),pid);
+    assert!(!pids.contains(&replacement.backend_pid()));
+    assert!(matches!(service.checkout_probe(Duration::from_millis(50)),Err(PoolError::Timeout)));
+    leases.push(replacement);
+    acknowledge("pool-replaced-100")?;
+    marker(b'I')?;
+    while let Some(lease)=leases.pop() {lease.release().unwrap();}
+    drop(leases);
+    acknowledge("pool-idle-100")?;
+    marker(b'G')?;
+
+    // Keep the SAME admitted service, with its released idle pool, throughout
+    // the actual health-only listener lifetime. A separate bounded CI control
+    // sends S after observing live sessions, then checks ordinary return and
+    // all backend sessions gone. Never terminate the process to infer Drop.
+    let shutdown=stop.clone();
+    let control=thread::spawn(move || {
+        let result=marker(b'S').is_ok();
+        shutdown.store(true,Ordering::Release);
+        result
+    });
+    let outcome=service.run(&stop);
+    assert!(control.join().unwrap());
+    outcome.map_err(|error| io::Error::new(io::ErrorKind::Other,error.message()))?;
+    acknowledge("pool-graceful-stop")
+}

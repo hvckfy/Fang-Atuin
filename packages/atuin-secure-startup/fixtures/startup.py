@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -209,10 +210,10 @@ def request(method,path,body=None):
 def owner_sessions(cid):
     return int(sql(cid,READY,"SELECT count(*) FROM pg_stat_activity WHERE usename='fang_owner' AND datname=current_database() AND backend_type='client backend'"))
 
-def positive(binary,cid,base,secrets):
+def positive(binary,cid,base,secrets,changes=None,expected_pool=0):
     wait_closed()
     with tempfile.TemporaryFile() as output:
-        child=subprocess.Popen([str(binary)],env=process_env(base,{}),stdout=output,stderr=output)
+        child=subprocess.Popen([str(binary)],env=process_env(base,changes or {}),stdout=output,stderr=output)
         try:
             deadline=time.monotonic()+80
             while not port_open():
@@ -239,10 +240,115 @@ def positive(binary,cid,base,secrets):
                     raise RuntimeError("schema-owner connection not retired")
                 time.sleep(.02)
             assert child.poll() is None
+            wait_pool(cid,expected_pool,child)
             bounded_log(output,secrets)
         finally:
             stop(child)
-    print("Secure exact final startup admitted existing health/404 behavior; owner session retired",flush=True)
+    wait_pool(cid,0)
+    if expected_pool:
+        print("Secure explicit production pool retained one lazy idle TLS session; unchanged health/404; owner retired",flush=True)
+    else:
+        print("Secure exact final startup admitted existing health/404 behavior; owner session retired",flush=True)
+
+def pool_state(cid):
+    # Independent admin observer on this exact disposable container, never the
+    # service's owner/reader credentials or a production DB. Return only pids
+    # and readiness flags; do not log queries, rows, passwords or token data.
+    raw=sql(cid,READY,"""SELECT COALESCE(jsonb_agg(jsonb_build_array(a.pid,s.ssl,a.state) ORDER BY a.pid),'[]'::jsonb)::text
+        FROM pg_catalog.pg_stat_activity a LEFT JOIN pg_catalog.pg_stat_ssl s ON s.pid=a.pid
+        WHERE a.datname=current_database() AND a.usename='fang_reader' AND a.backend_type='client backend'""")
+    rows=json.loads(raw)
+    if not isinstance(rows,list) or any(not isinstance(row,list) or len(row)!=3 or type(row[0]) is not int or row[0]<=0 for row in rows):
+        raise RuntimeError("unexpected disposable pool observer shape")
+    return rows
+
+def wait_pool(cid,expected,child=None):
+    deadline=time.monotonic()+15
+    while True:
+        rows=pool_state(cid)
+        if len(rows)==expected and all(row[1] is True and row[2]=="idle" for row in rows):
+            pids={row[0] for row in rows}
+            if len(pids)!=expected:
+                raise RuntimeError("duplicate disposable backend identity")
+            return pids
+        if time.monotonic()>=deadline or (child is not None and child.poll() is not None):
+            raise RuntimeError("unexpected held/idle secure pool count or TLS state")
+        time.sleep(.025)
+
+def expect_marker(child,expected,buffer):
+    # Bounded exact fixture protocol over a local CI-only pipe. Do not wait
+    # unboundedly for a line or print child output. A normal service never
+    # reads stdin or exposes this test control channel.
+    deadline=time.monotonic()+90
+    while b"\n" not in buffer:
+        remaining=deadline-time.monotonic()
+        if remaining<=0 or not select.select([child.stdout],[],[],remaining)[0]:
+            raise RuntimeError("pool fixture control timeout")
+        block=os.read(child.stdout.fileno(),min(4096,8193-len(buffer)))
+        if not block:
+            raise RuntimeError("pool fixture closed before expected marker")
+        buffer+=block
+        if len(buffer)>8192:
+            raise RuntimeError("pool fixture control output exceeded bound")
+    line,buffer=buffer.split(b"\n",1)
+    if line!=expected:
+        raise RuntimeError("unexpected pool fixture marker")
+    return buffer
+
+def send_marker(child,byte):
+    if child.stdin is None:
+        raise RuntimeError("missing fixture control pipe")
+    child.stdin.write(byte)
+    child.stdin.flush()
+
+def retained_pool_fixture(binary,cid,base,changes,secrets):
+    wait_closed()
+    wait_pool(cid,0)
+    assert owner_sessions(cid)==0
+    with tempfile.TemporaryFile() as output:
+        child=subprocess.Popen([str(binary)],env=process_env(base,changes),
+                               stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=output)
+        buffer=b""
+        try:
+            buffer=expect_marker(child,b"pool-held-100",buffer)
+            held=wait_pool(cid,100,child)
+            assert not port_open() and owner_sessions(cid)==0
+            send_marker(child,b"R")
+            buffer=expect_marker(child,b"pool-replaced-100",buffer)
+            replaced=wait_pool(cid,100,child)
+            assert len(held & replaced)==99 and len(replaced-held)==1
+            assert not port_open() and owner_sessions(cid)==0
+            send_marker(child,b"I")
+            buffer=expect_marker(child,b"pool-idle-100",buffer)
+            assert wait_pool(cid,100,child)==replaced
+            send_marker(child,b"G")
+            deadline=time.monotonic()+30
+            while not port_open():
+                if child.poll() is not None or time.monotonic()>=deadline:
+                    raise RuntimeError("admitted pooled service did not start")
+                time.sleep(.025)
+            for _ in range(3):
+                status,headers,body=request("GET","/healthz")
+                assert status==200 and body==b'{"status":"healthy"}' and headers.get("atuin-version")=="18.29.0"
+                status,headers,body=request("HEAD","/healthz")
+                assert status==200 and body==b"" and headers.get("atuin-version")=="18.29.0"
+            assert request("GET","/api/v0/record")[0]==404
+            assert wait_pool(cid,100,child)==replaced and owner_sessions(cid)==0
+            send_marker(child,b"S")
+            buffer=expect_marker(child,b"pool-graceful-stop",buffer)
+            assert buffer==b"" and child.wait(timeout=15)==0
+            assert child.stdout.read(1)==b""
+            bounded_log(output,secrets)
+            wait_closed()
+            wait_pool(cid,0)
+            assert owner_sessions(cid)==0
+        finally:
+            if child.stdin is not None:
+                child.stdin.close()
+            stop(child)
+            if child.stdout is not None:
+                child.stdout.close()
+    print("Real 100 distinct held TLS/SCRAM service leases, exact three saturation refusals, reset reuse and one retired replacement; same pool retained during health listener, ordinary cooperative shutdown and all sessions gone",flush=True)
 
 def snapshot(cid):
     return sql(cid,READY,"""SELECT jsonb_build_object(
@@ -271,6 +377,9 @@ def probe():
     binary=Path(os.environ["FANG_ATUIN_STARTUP_BINARY"]).resolve()
     if binary.name!="fang_atuin_secure" or not binary.is_file():
         raise RuntimeError("wrong actual startup executable")
+    pool_binary=Path(os.environ["FANG_ATUIN_POOL_FIXTURE_BINARY"]).resolve()
+    if pool_binary.name!="pool_fixture" or not pool_binary.is_file():
+        raise RuntimeError("wrong actual hosted pool fixture executable")
     owner=directory/"owner-password"
     reader=directory/"reader-password"
     wrong=directory/"wrong-password"
@@ -306,6 +415,12 @@ def probe():
     credential="secure startup credential refused"
     transport="authenticated PostgreSQL connection refused"
     schema="final PostgreSQL readiness refused"
+    pool_refused="authenticated PostgreSQL service pool refused"
+    pool_changes={
+        "FANG_ATUIN_PG_POOL_CAPACITY":"100",
+        "FANG_ATUIN_PG_POOL_USER":"fang_reader",
+        "FANG_ATUIN_PG_POOL_PASSWORD_FILE":str(reader),
+    }
     for label,changes,error in [
         ("missing explicit configuration",{"FANG_ATUIN_PG_ADDRESS":None},configuration),
         ("invalid listener backlog",{"FANG_ATUIN_LISTEN_BACKLOG":"4097"},configuration),
@@ -325,8 +440,80 @@ def probe():
           "FANG_ATUIN_PG_PASSWORD_FILE":str(reader)},schema),
         ("original incomplete prefix three",{"FANG_ATUIN_PG_DATABASE":PARTIAL},schema),
         ("absent ledger",{"FANG_ATUIN_PG_DATABASE":EMPTY},schema),
+        ("pool role without explicit cap",{"FANG_ATUIN_PG_POOL_USER":"fang_reader"},configuration),
+        ("pool cap without role/password",{"FANG_ATUIN_PG_POOL_CAPACITY":"100"},configuration),
+        ("pool zero slots",{**pool_changes,"FANG_ATUIN_PG_POOL_CAPACITY":"0"},configuration),
+        ("pool excessive cap",{**pool_changes,"FANG_ATUIN_PG_POOL_CAPACITY":"101"},configuration),
+        ("pool noncanonical cap",{**pool_changes,"FANG_ATUIN_PG_POOL_CAPACITY":"01"},configuration),
+        ("pool owner instead of service role",{**pool_changes,"FANG_ATUIN_PG_POOL_USER":"fang_owner"},configuration),
+        ("pool owner password file reused",{**pool_changes,"FANG_ATUIN_PG_POOL_PASSWORD_FILE":str(owner)},configuration),
+        ("pool relative password file",{**pool_changes,"FANG_ATUIN_PG_POOL_PASSWORD_FILE":"relative-password"},configuration),
+        ("pool unsafe password file",{**pool_changes,"FANG_ATUIN_PG_POOL_PASSWORD_FILE":str(bad_mode)},credential),
+        ("pool wrong SCRAM password",{**pool_changes,"FANG_ATUIN_PG_POOL_PASSWORD_FILE":str(wrong)},pool_refused),
+        ("pool cannot bypass incomplete owner readiness",{**pool_changes,"FANG_ATUIN_PG_DATABASE":PARTIAL},schema),
     ]:
         negative(binary,base,changes,label,error,secrets)
+    wait_pool(cid,0)
+    # All alterations are limited to the exact disposable synthetic role.
+    sql(cid,READY,"GRANT fang_owner TO fang_reader")
+    try:
+        negative(binary,base,pool_changes,"service role member of schema owner",pool_refused,secrets)
+    finally:
+        sql(cid,READY,"REVOKE fang_owner FROM fang_reader")
+    wait_pool(cid,0)
+    # A hostile equality operator in a role's explicitly earlier search-path
+    # schema can mask only the service's OID membership while leaving the
+    # database-owner comparison intact. The original owner profile checks
+    # public and uses its own safe path; avoid touching public schema objects.
+    psql(cid,READY,"""CREATE SCHEMA fang_pool_shadow;
+GRANT USAGE ON SCHEMA fang_pool_shadow TO fang_reader;
+CREATE FUNCTION fang_pool_shadow.member_equal(pg_catalog.oid,pg_catalog.oid)
+RETURNS boolean LANGUAGE sql STABLE AS $fixture$
+  SELECT CASE WHEN $1 OPERATOR(pg_catalog.=) $2
+     AND $1 OPERATOR(pg_catalog.=) (SELECT oid FROM pg_catalog.pg_roles
+          WHERE rolname OPERATOR(pg_catalog.=) 'fang_reader'::pg_catalog.name)
+  THEN false ELSE $1 OPERATOR(pg_catalog.=) $2 END;
+$fixture$;
+CREATE OPERATOR fang_pool_shadow.= (
+  LEFTARG = pg_catalog.oid, RIGHTARG = pg_catalog.oid,
+  FUNCTION = fang_pool_shadow.member_equal);
+ALTER ROLE fang_reader IN DATABASE fang_atuin_ready SET search_path TO fang_pool_shadow,pg_catalog,public;
+""")
+    try:
+        # Positive control: this path cannot mask the exact admitted probe.
+        positive(binary,cid,base,secrets,pool_changes,1)
+        sql(cid,READY,"GRANT fang_owner TO fang_reader")
+        try:
+            # Independently demonstrate the unqualified comparison can see no
+            # membership while the real catalog-qualified comparison sees it.
+            witness=sql(cid,READY,"""SET ROLE fang_reader;
+SET search_path TO fang_pool_shadow,pg_catalog,public;
+SELECT NOT EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m
+  WHERE m.member=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) current_user))
+AND EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m
+  WHERE m.member OPERATOR(pg_catalog.=) (SELECT oid FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) current_user));
+""")
+            assert witness.splitlines()[-1]=="t"
+            negative(binary,base,pool_changes,"service role membership hidden by shadow OID equality",pool_refused,secrets)
+        finally:
+            sql(cid,READY,"REVOKE fang_owner FROM fang_reader")
+    finally:
+        psql(cid,READY,"""ALTER ROLE fang_reader IN DATABASE fang_atuin_ready RESET search_path;
+DROP OPERATOR fang_pool_shadow.= (pg_catalog.oid, pg_catalog.oid);
+DROP FUNCTION fang_pool_shadow.member_equal(pg_catalog.oid,pg_catalog.oid);
+DROP SCHEMA fang_pool_shadow;
+""")
+    assert sql(cid,READY,"SELECT NOT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='fang_pool_shadow')")=="t"
+    wait_pool(cid,0)
+    sql(cid,READY,"ALTER ROLE fang_reader BYPASSRLS")
+    try:
+        negative(binary,base,pool_changes,"service role BYPASSRLS",pool_refused,secrets)
+    finally:
+        sql(cid,READY,"ALTER ROLE fang_reader NOBYPASSRLS")
+    wait_pool(cid,0)
+    positive(binary,cid,base,secrets,pool_changes,1)
+    retained_pool_fixture(pool_binary,cid,base,pool_changes,secrets)
+    assert snapshot(cid)==before
     assert snapshot(cid)==before
     assert partial_snapshot(cid)==incomplete
     assert sql(cid,EMPTY,"SELECT to_regclass('public._sqlx_migrations') IS NULL")=="t"

@@ -13,6 +13,7 @@ import sys
 TARGETS = {
     "test": ("startup_test_harness", "atuin_secure_startup.tests.linked-theorem"),
     "binary": ("fang_atuin_secure", "atuin_secure_startup.typing"),
+    "pool": ("pool_fixture", "atuin_secure_startup.typing"),
 }
 APPROVED = [
     "fang_tls_open", "fang_tls_read", "fang_tls_write", "fang_tls_close",
@@ -50,6 +51,26 @@ def check(mode, path, ledger, evidence):
             fragment = int(item.get("parentId", 0))
         return "/".join(reversed(parts))
 
+    dep_sets = {int(item["id"]): item for item in graph["depSetOfFiles"]}
+    visited, stack, input_ids = set(), set(), set()
+    def visit(identifier):
+        identifier = int(identifier)
+        if identifier in stack:
+            raise AssertionError("cyclic verdict input dependency set")
+        if identifier in visited:
+            return
+        stack.add(identifier)
+        item = dep_sets[identifier]
+        input_ids.update(int(value) for value in item.get("directArtifactIds", []))
+        for value in item.get("transitiveDepSetIds", []):
+            visit(value)
+        stack.remove(identifier)
+        visited.add(identifier)
+    for value in action["inputDepSetIds"]:
+        visit(value)
+    actual_inputs = {artifact_path(value) for value in input_ids}
+    if not actual_inputs:
+        raise AssertionError("no declared verdict inputs")
     outputs = [artifact_path(identifier) for identifier in action["outputIds"]]
     verdicts = [output for output in outputs
                 if Path(output).name == owner_name + ".verdict"]
@@ -107,6 +128,12 @@ def check(mode, path, ledger, evidence):
     for expected in (library_theorem, owner_name + ".crate.typing"):
         if sum(Path(arg).name == expected for arg in arguments) != 1:
             raise AssertionError(f"missing or repeated exact verdict theorem {expected}")
+        exact = next(arg for arg in arguments if Path(arg).name == expected)
+        if exact not in actual_inputs:
+            raise AssertionError("detached theorem argument")
+    for flag in ("--checked-logic", "--logic-hashes", "--image"):
+        if flag_value(flag) not in actual_inputs:
+            raise AssertionError(f"detached proof-bearing argument {flag}")
     # Retain exact graph identities and proof-bearing argument associations,
     # never the generic action environment, complete argument list, or params.
     # All source paths are pinned public Bazel inputs; the fixture secrets do
@@ -124,6 +151,7 @@ def check(mode, path, ledger, evidence):
         "checked_flags": {key: flag_value(key) for key in ("--output", "--axiom", "--checked-logic", "--logic-hashes", "--image")},
         "explicit_no_fallback": True,
         "argument_count": len(arguments),
+        "actual_input_count": len(actual_inputs),
         "graph_paths": {key: graph[key] for key in ("artifacts", "pathFragments", "depSetOfFiles") if key in graph},
         "exact_foreign_ledger_entries": sorted(lines),
     }
@@ -134,5 +162,5 @@ def check(mode, path, ledger, evidence):
 
 if __name__ == "__main__":
     if len(sys.argv) != 5 or sys.argv[1] not in TARGETS:
-        raise SystemExit("usage: check_verdict.py test|binary ACTION.json VERDICT.axioms EVIDENCE.json")
+        raise SystemExit("usage: check_verdict.py test|binary|pool ACTION.json VERDICT.axioms EVIDENCE.json")
     check(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]))

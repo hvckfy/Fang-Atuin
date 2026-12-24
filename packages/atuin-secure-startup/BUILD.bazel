@@ -6,6 +6,7 @@ rattle_library(
     deps = [
         "@fang_atuin//:fang_atuin_core",
         "@fang//:fang",
+        "@fang_postgres//:fang_postgres",
         "@fang_postgres_secure//:fang_postgres_secure",
         "@fang_tls_openssl//:fang_tls_openssl",
         "@fang_sqlx_postgres//:fang_sqlx_postgres",
@@ -28,6 +29,19 @@ rattle_binary(
     name = "fang_atuin_secure",
     root = "cmd/main.rt",
     srcs = ["cmd/main.rt"],
+    deps = [":atuin_secure_startup", "@rattle//library/std"],
+    cc_deps = [],
+    axioms = ["fang_tls_openssl::ffi::*"],
+    foreign_stack = 524288,
+    fallback = False,
+)
+
+# Hosted-only executable uses the actual admitted service and safe probe
+# leases; never a production startup flag or build dependency.
+rattle_binary(
+    name = "pool_fixture",
+    root = "tests/pool.rt",
+    srcs = ["tests/pool.rt"],
     deps = [":atuin_secure_startup", "@rattle//library/std"],
     cc_deps = [],
     axioms = ["fang_tls_openssl::ffi::*"],
