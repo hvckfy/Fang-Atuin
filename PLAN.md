@@ -12,7 +12,7 @@ Compatibility baseline: [Atuin v18.29.0](https://github.com/atuinsh/atuin/releas
 
 ## Benchmark policy
 
-Run ordinary CI and applicable proof, unit, protocol and independent integration tests for every change. Do not start benchmarks on ordinary pull requests or pushes. Run stage 1, 3 and 5 calibration/comparison through explicit milestone workflow dispatch or a separately approved dedicated run only; preserve exact head, source/backend/toolchain pins, resource controls and raw artifacts. Stage 1 is not an application performance result. See [health calibration methodology](benchmarks/README.md).
+Run ordinary CI and applicable proof, unit, protocol and independent integration tests for every change. Do not start benchmarks on ordinary pull requests or pushes. Run stage 1, 3 and 5 calibration/comparison through explicit milestone workflow dispatch or a separately approved, dedicated label-triggered run only; preserve exact head, source/backend/toolchain pins, resource controls and raw artifacts. Stage 1 is not an application performance result. See [health calibration methodology](benchmarks/README.md).
 
 ## Fang dependency gates
 
