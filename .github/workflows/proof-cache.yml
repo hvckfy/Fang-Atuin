@@ -1,0 +1,64 @@
+name: Proof cache
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-cache
+  cancel-in-progress: false
+
+jobs:
+  # Only reviewed main can seed this repository's cache. Pull requests
+  # restore it, never save it. No Atuin or Fang application targets run here.
+  seed:
+    if: github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - name: Verify the exact cache inputs
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+          test "$(bazel --version)" = "bazel $(cat .bazelversion)"
+          for version in packages/atuin-postgres-schema/.bazelversion packages/atuin-postgres-records/.bazelversion packages/atuin-record-codec/.bazelversion; do
+            cmp .bazelversion "$version"
+          done
+      - name: Look for an existing cache
+        id: existing
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
+          lookup-only: true
+      - name: Prove the standard library and Linux logic
+        if: steps.existing.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/rattle-proofs"
+          test -z "$(find "$HOME/.cache/rattle-proofs" -mindepth 1 -maxdepth 1 -print -quit)"
+          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false \
+            --disk_cache="$HOME/.cache/rattle-proofs" @rattle//library/std @rattle//bazel:checked_linux_logic
+          du -sh "$HOME/.cache/rattle-proofs" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the checked proofs for pull requests
+        if: steps.existing.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
