@@ -6,7 +6,7 @@ The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh
 
 ## Initial candidate
 
-This first code slice serves only `GET /healthz` and `HEAD /healthz` over HTTP/1.1 at `127.0.0.1:8888`. It responds with the upstream health shape, media type and two protocol headers. GET has Content-Length 20; the pinned Fang transport omits Content-Length on HEAD, a known HTTP metadata difference pending reconciliation. It does not open a database, implement registration or sync, negotiate capabilities, or imply production readiness. It cannot replace a live upstream server. Hosted build and socket fixture evidence is pending for the initial candidate.
+This first code slice serves only `GET /healthz` and `HEAD /healthz` over HTTP/1.1 at `127.0.0.1:8888`. It responds with the upstream health shape, media type and two protocol headers. GET has Content-Length 20; the pinned Fang transport omits Content-Length on HEAD, a known HTTP metadata difference pending reconciliation. It does not open a database, implement registration or sync, negotiate capabilities, or imply production readiness. It cannot replace a live upstream server. The [hosted proof-enabled build, unit and socket fixture](https://github.com/hvckfy/Fang-Atuin/actions/runs/51468700194/job/159052315487) passed at exact head `ef9944bb`.
 
 Use Bazel 9.3.1 and the pinned Rattle toolchain in [MODULE.bazel](MODULE.bazel):
 
@@ -19,7 +19,9 @@ curl --fail http://127.0.0.1:8888/healthz
 
 The example requires an existing compiler/source checkout at the pinned revision; the [hosted workflow](.github/workflows/ci.yml) is the authoritative reproducible setup. No production data, credentials or encryption keys should be supplied. Client-side encryption remains the responsibility of the upstream client.
 
-[Plan](PLAN.md) | [Engineering rules](AGENTS.md) | [Contributing](CONTRIBUTING.md) | [Protocol inventory](docs/PROTOCOL.md)
+[Plan](PLAN.md) | [Engineering rules](AGENTS.md) | [Contributing](CONTRIBUTING.md) | [Protocol inventory](docs/PROTOCOL.md) | [Benchmark methodology](benchmarks/README.md)
+
+The five implementation stages are tracked in the plan. Benchmarks are deliberately milestone-only: stage 1 health calibration, stage 3 real PostgreSQL sync, and stage 5 final parity. Routine CI verifies changed behavior without benchmark runs.
 
 ## License
 

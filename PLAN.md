@@ -2,15 +2,17 @@
 
 Compatibility baseline: [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0), source commit `d57805f70157da858c3d7fb6644315cc7720f1dc`, unchanged client and existing database behavior. Pinned Fang checkout `c5d498fbbc7fc35e201fe0165bd4201da0b2f571` (module version 0.2.0); Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56`, Bazel 9.3.1.
 
-| Stage | Acceptance | Tracking |
-|---|---|---|
-| A: bootstrap | Health-only executable, proof-enabled build, independent HTTP socket witness; no sync or DB claims. | #1 |
-| B: protocol | Typed request/response JSON, exact method/status/headers, capability negotiation with stale-token branches, path prefix, fallback and error compatibility. | #2 |
-| C: PostgreSQL | Migrations and existing DB history, typed UUID/i64 and encrypted record payloads, authenticated session, scoped SQL and transaction semantics. Real isolated test database. | #3 |
-| D: authentication | PHC Argon2id compatibility, bounded work, secure opaque token generation/lookup, user and account routes; existing sessions remain compatible. Tenant separation, malformed/unauthorized inputs. | #4 |
-| E: operations | TOML/environment/CLI and secret-file precedence, metrics/log redaction, proxy policy, graceful stop, optional real registration webhook. | #5 |
-| F: full database parity | SQLite and MySQL migrations, upsert/transaction/pagination compatibility and driver bounds, real backends. | #6 |
-| G: release decision | Unchanged upstream client end-to-end including sync; compare equivalent workloads on matching CPU/DB/pool/transport settings. No claim until actual evidence. | #7 |
+| Stage | Acceptance | Tracking | Benchmark gate |
+|---|---|---|---|
+| 1. Foundation and HTTP contract | Health-only executable, proof-enabled build, socket witness; inventory and reproduce stable methods/status/headers, capability negotiation and errors incrementally. | #1, #2, #9 | Matched upstream GET health calibration only. No database or sync performance claim. |
+| 2. PostgreSQL data layer | Preserve existing DB history, schema migrations, typed UUID/i64, encrypted record payloads, ordered queries and transaction semantics; authenticated transport and real disposable PostgreSQL backend. | #3 | Ordinary proof, integration and failure tests only. |
+| 3. Authentication and actual sync | Compatible PHC Argon2id, token/session and account lifecycle; complete record sync with the unchanged original client against PostgreSQL. Verify multi-device, duplicate, malformed and authorization cases. | #4, #7 | First complete PostgreSQL sync benchmark with original upstream server, matched schema/data/API and CPU/pool limits. |
+| 4. Backend and operational parity | SQLite/MySQL migrations, conflict and transaction semantics; TOML/environment/CLI, secrets, proxy policy, logging/metrics, graceful stop, optional real webhook. | #5, #6 | Ordinary proof, real-backend and compatibility tests; benchmark only if an explicit request or meaningful performance regression requires it. |
+| 5. Final verification and comparison | Full unchanged-client parity across supported backends and deployment options; security and release review, document unsupported behavior. Public showcase remains a post-Fang-1.0 goal. | #7 | Final matched real-service comparison, with independent workload reproduction and raw evidence. |
+
+## Benchmark policy
+
+Run ordinary CI and applicable proof, unit, protocol and independent integration tests for every change. Do not start benchmarks on ordinary pull requests or pushes. Run stage 1, 3 and 5 calibration/comparison through explicit milestone workflow dispatch or a separately approved dedicated run only; preserve exact head, source/backend/toolchain pins, resource controls and raw artifacts. Stage 1 is not an application performance result. See [health calibration methodology](benchmarks/README.md).
 
 ## Fang dependency gates
 
