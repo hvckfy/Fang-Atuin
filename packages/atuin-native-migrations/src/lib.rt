@@ -4,6 +4,7 @@
 //! profile. No default startup write, public HTTP route, raw SQL input, source
 //! selection from callers, real database credentials or automatic replay.
 mod catalog;
+mod final_catalog;
 mod historical;
 mod policy;
 mod sources;
@@ -11,8 +12,8 @@ mod sources;
 use fang_postgres::{Session, Transport};
 use fang_sqlx_postgres::{self as adapter, ApplyFailure, ApplyProblem, ApplyReport, LedgerStart, Scope, TrustedPlan};
 use fang_sqlx_profile::Migration;
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Only known empty databases (with explicit absent or canonical empty
 /// ledger) and exact original historical schemas 3/9/13/19/21 are admitted.
@@ -46,6 +47,9 @@ impl StartingProfile {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
     UnsupportedTarget,
+    UnexpectedFinalReport,
+    FinalObservationCancelled,
+    FinalObservationExpired,
     Plan(ApplyProblem),
     Apply(ApplyFailure),
 }
@@ -66,6 +70,37 @@ pub fn apply_pinned<T: Transport>(
     let plan = TrustedPlan::from_reviewed_sources(&migrations, prefix, target, ledger, checks)
         .map_err(Error::Plan)?;
     adapter::apply(session, scope, &plan, timeout, cancelled).map_err(Error::Apply)
+}
+
+/// Mandatory read-only final-schema readiness boundary for a future database
+/// backed service. The caller supplies a NEW independently authenticated
+/// dedicated schema-owner session and keeps maintenance exclusion until
+/// service initialization. No caller target/source/previous report can
+/// authorize this observation. Success proves neither credentials nor future
+/// catalog state, row contents, least-privilege application role or deployment.
+///
+/// The reusable adapter's exact existing-ledger plan has equal start and
+/// target (22). It observes the held-lock read-only transaction and releases
+/// the lock/session without ledger creation, DDL, DML or a COMMIT. Any
+/// incomplete or unsupported history is refused, never migrated here.
+pub fn verify_final_pinned<T: Transport>(
+    session: Session<T>, scope: &Scope<'_>, timeout: Duration, cancelled: &AtomicBool,
+) -> Result<(), Error> {
+    let started = Instant::now();
+    let source = sources::Sources::pinned();
+    let migrations = source.reviewed();
+    let plan = TrustedPlan::from_reviewed_sources(&migrations, 22, 22,
+        LedgerStart::Existing, final_catalog::CHECKS).map_err(Error::Plan)?;
+    let report = adapter::apply(session, scope, &plan, timeout, cancelled).map_err(Error::Apply)?;
+    // Cleanup must finish even after cooperative cancellation. Never use
+    // an acknowledged cleanup as authorization if initialization was
+    // cancelled or the overall readiness observation has expired.
+    if cancelled.load(Ordering::Acquire) { return Err(Error::FinalObservationCancelled); }
+    if started.elapsed() >= timeout { return Err(Error::FinalObservationExpired); }
+    if !policy::ready_report(report.confirmed_prefix, report.created_ledger) {
+        return Err(Error::UnexpectedFinalReport);
+    }
+    Ok(())
 }
 
 /// Metadata-only exact pinned inspection for explicit reconciliation.
@@ -150,4 +185,21 @@ fn entire_immutable_manifest_admission_even_for_initial_three() {
             assert_eq!(TrustedPlan::from_reviewed_sources(&reviewed,prefix,target,ledger,checks).is_ok(),policy::admissible(prefix,target));
         }
     }
+}
+
+#[test]
+fn exact_final_readiness_report_and_fixed_noop_plan() {
+    for prefix in 0..=23 {
+        assert_eq!(policy::ready_report(prefix,false),prefix==22);
+        assert!(!policy::ready_report(prefix,true));
+    }
+    assert!(!policy::ready_report(usize::MAX,false));
+    assert!(!policy::ready_report(usize::MAX,true));
+    // Final readiness is not an allowed migration/initialization start.
+    assert!(!policy::admissible(22,22));
+    assert_eq!(final_catalog::CHECKS.len(),7);
+    let source=sources::Sources::pinned();
+    let migrations=source.reviewed();
+    assert!(TrustedPlan::from_reviewed_sources(&migrations,22,22,
+        LedgerStart::Existing,final_catalog::CHECKS).is_ok());
 }

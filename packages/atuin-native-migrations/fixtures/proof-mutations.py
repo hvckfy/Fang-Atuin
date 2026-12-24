@@ -26,8 +26,14 @@ CASES = (
     ("admissible", "prefix == 13 || prefix == 19", "prefix == 13 || prefix == 18", "replace original nineteen with unreviewed eighteen"),
     ("admissible", "prefix == 21) && target == 22", "prefix == 21) && target == 3", "allow reverse historical targets"),
     ("admissible", "prefix == 21) && target", "prefix == 21) || target", "omit late joint authorization"),
+    ("ready_report", "else { prefix == 22 }", "else { prefix == 21 }", "authorize incomplete observed report"),
+    ("ready_report", "else { prefix == 22 }", "else { prefix == 23 }", "authorize future observed report"),
+    ("ready_report", "if created { false }", "if created { true }", "authorize a created ledger"),
 )
-EQUIVALENT = ("prefix == 0 || prefix == 3", "prefix == 3 || prefix == 0")
+EQUIVALENTS = (
+    ("prefix == 0 || prefix == 3", "prefix == 3 || prefix == 0"),
+    ("else { prefix == 22 }", "else { 22 == prefix }"),
+)
 
 
 
@@ -99,7 +105,10 @@ def main():
         bounds = work / BOUNDS
         original = bounds.read_bytes().decode("utf-8")
         try:
-            bounds.write_bytes(replace_one(original, *EQUIVALENT).encode("utf-8"))
+            equivalent = original
+            for old, new in EQUIVALENTS:
+                equivalent = replace_one(equivalent, old, new)
+            bounds.write_bytes(equivalent.encode("utf-8"))
             if build(work).returncode != 0:
                 raise AssertionError("equivalent guard did not prove")
             print("equivalent migration admission guard accepted", flush=True)
