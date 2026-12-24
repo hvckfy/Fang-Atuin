@@ -1,0 +1,231 @@
+name: Authenticated PostgreSQL startup witness
+on:
+  pull_request:
+    paths:
+      - 'packages/atuin-secure-startup/**'
+      - 'packages/atuin-native-migrations/**'
+      - 'packages/atuin-postgres-schema/fixtures/seed.py'
+      - 'packages/atuin-postgres-schema/fixtures/upstream-ledger.json'
+      - 'fixtures/sqlx-oracle/**'
+      - 'src/**'
+      - 'BUILD.bazel'
+      - 'MODULE.bazel'
+      - '.bazelversion'
+      - '.github/workflows/secure-startup.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/atuin-secure-startup/**'
+      - 'packages/atuin-native-migrations/**'
+      - 'packages/atuin-postgres-schema/fixtures/seed.py'
+      - 'packages/atuin-postgres-schema/fixtures/upstream-ledger.json'
+      - 'fixtures/sqlx-oracle/**'
+      - 'src/**'
+      - 'BUILD.bazel'
+      - 'MODULE.bazel'
+      - '.bazelversion'
+      - '.github/workflows/secure-startup.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: secure-startup-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  startup:
+    # Hosted disposable fixture only, no secrets or untrusted privileged job.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [isolated, system]
+    name: Verified TLS/SCRAM startup (${{ matrix.provider }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    env:
+      MODE: ${{ matrix.provider }}
+      FANG_ATUIN_DISPOSABLE_SECURE_STARTUP: 'yes'
+      FANG_ATUIN_STARTUP_FIXTURE_DIR: ${{ runner.temp }}/fang-atuin-secure-startup
+      FANG_ATUIN_STARTUP_BINARY: ${{ github.workspace }}/packages/atuin-secure-startup/bazel-bin/fang_atuin_secure
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: hvckfy/Rattle-Fang
+          ref: 40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7
+          path: fang-secure-reference
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: atuinsh/atuin
+          ref: d57805f70157da858c3d7fb6644315cc7720f1dc
+          path: atuin-reference
+          persist-credentials: false
+      - name: Verify the exact app, approved provider and upstream source pins
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C fang-secure-reference rev-parse HEAD)" = 40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7
+          test "$(git -C fang-secure-reference rev-parse HEAD^{tree})" = a8b186d3c99d0a3793769f4119cf51c17eb6a4d8
+          test "$(grep -Fc '    commit = "40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7",' packages/atuin-secure-startup/MODULE.bazel)" = 6
+          test "$(grep -Fc '    commit = "c5d498fbbc7fc35e201fe0165bd4201da0b2f571",' packages/atuin-secure-startup/MODULE.bazel)" = 1
+          test "$(git -C atuin-reference rev-parse HEAD)" = d57805f70157da858c3d7fb6644315cc7720f1dc
+          test "$(git -C atuin-reference hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
+          python3 -I fixtures/sqlx-oracle/verify-source-alignment.py atuin-reference . "$EXPECTED_HEAD"
+          python3 -I packages/atuin-native-migrations/fixtures/verify_embedded.py . atuin-reference
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
+      - name: Reuse checked toolchain proofs
+        run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
+      - name: Install existing approved pinned OpenSSL adapter dependency
+        run: bash fang-secure-reference/packages/fang-tls-openssl/ci/install-openssl.sh
+      - name: Build and verify actual startup and test theorem producers
+        working-directory: packages/atuin-secure-startup
+        run: |
+          set -euo pipefail
+          cmp ../../.bazelversion .bazelversion
+          test "$(cat .bazelversion)" = 9.3.1
+          test "$(bazel --version)" = "bazel 9.3.1"
+          test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+          flags=(--override_module="rattle=$RATTLE_WORKSPACE" "--@fang_openssl_backend//:mode=$MODE" --sandbox_default_allow_network=false)
+          evidence="$RUNNER_TEMP/fang-atuin-startup-evidence"
+          install -d -m 700 "$evidence"
+          printf "app_head=%s\nprovider=%s\nfang=%s\nupstream=%s\nrattle=%s\nbazel=%s\n" "$(git rev-parse HEAD)" "$MODE" "$(git -C "$GITHUB_WORKSPACE/fang-secure-reference" rev-parse HEAD)" "$(git -C "$GITHUB_WORKSPACE/atuin-reference" rev-parse HEAD)" "$RATTLE_COMMIT" "$(bazel --version)" > "$evidence/source-provenance.txt"
+          bazel build "${flags[@]}" //:atuin_secure_startup //:fang_atuin_secure
+          bazel test "${flags[@]}" --test_output=all //:startup_test
+          bazel aquery "${flags[@]}" --output=text 'mnemonic("RattleTheorem",outputs(".*/atuin_secure_startup[.]theorem",deps(//:atuin_secure_startup)))' > "$RUNNER_TEMP/secure-startup-theorem.txt"
+          test "$(grep -Ec '^[[:space:]]*Target: ' "$RUNNER_TEMP/secure-startup-theorem.txt")" = 1
+          grep -E '^[[:space:]]*Target: //:atuin_secure_startup$' "$RUNNER_TEMP/secure-startup-theorem.txt"
+          # Preserve the actual theorem owner/action declaration, not generic action environment or argv.
+          grep -E '^[[:space:]]*(Mnemonic|Target|ActionKey|Outputs):' "$RUNNER_TEMP/secure-startup-theorem.txt" > "$evidence/library-theorem.txt"
+          sha256sum "$RUNNER_TEMP/secure-startup-theorem.txt" >> "$evidence/library-theorem.txt"
+          query_flags=(--output=jsonproto --include_commandline=true --include_artifacts=true --include_param_files=true)
+          bazel aquery "${flags[@]}" "${query_flags[@]}" 'mnemonic("RattleVerdict",outputs(".*/startup_test_harness[.]verdict",inputs(".*/atuin_secure_startup[.]tests[.]linked-theorem",deps(//:startup_test))))' > "$RUNNER_TEMP/secure-startup-test-verdict.json"
+          python3 -I fixtures/check_verdict.py test "$RUNNER_TEMP/secure-startup-test-verdict.json" bazel-bin/startup_test_harness.verdict.axioms "$evidence/test-verdict.json"
+          cp bazel-bin/startup_test_harness.verdict.axioms "$evidence/test-verdict.axioms"
+          bazel aquery "${flags[@]}" "${query_flags[@]}" 'mnemonic("RattleVerdict",outputs(".*/fang_atuin_secure[.]verdict",inputs(".*/atuin_secure_startup[.]typing",deps(//:fang_atuin_secure))))' > "$RUNNER_TEMP/secure-startup-binary-verdict.json"
+          python3 -I fixtures/check_verdict.py binary "$RUNNER_TEMP/secure-startup-binary-verdict.json" bazel-bin/fang_atuin_secure.verdict.axioms "$evidence/binary-verdict.json"
+          cp bazel-bin/fang_atuin_secure.verdict.axioms "$evidence/binary-verdict.axioms"
+          cat bazel-bin/startup_test_harness.verdict.axioms bazel-bin/fang_atuin_secure.verdict.axioms
+          for target in fang_atuin_secure startup_test_harness; do
+            bazel cquery "${flags[@]}" --output=starlark --starlark:expr='str(target.label)' "deps(//:$target)" > "$evidence/$target-provider-labels.txt"
+            python3 -I "$GITHUB_WORKSPACE/fang-secure-reference/packages/fang-openssl-backend/ci/check_graph.py" "$MODE" "$evidence/$target-provider-labels.txt"
+            readelf -d "bazel-bin/$target" > "$evidence/$target-dynamic.txt"
+            if test "$MODE" = isolated; then
+              if grep -E '\(NEEDED\).*\[(libssl|libcrypto)[^]]*]' "$evidence/$target-dynamic.txt"; then exit 1; fi
+            else
+              test "$(grep -Ec '\(NEEDED\).*\[(libssl|libcrypto)[^]]*]' "$evidence/$target-dynamic.txt")" = 2
+              test "$(grep -Ec '\(NEEDED\).*\[libssl[.]so[.]3]' "$evidence/$target-dynamic.txt")" = 1
+              test "$(grep -Ec '\(NEEDED\).*\[libcrypto[.]so[.]3]' "$evidence/$target-dynamic.txt")" = 1
+            fi
+            sha256sum "bazel-bin/$target" | tee "$evidence/$target-sha256.txt"
+          done
+          for file in source-provenance.txt library-theorem.txt test-verdict.json test-verdict.axioms binary-verdict.json binary-verdict.axioms fang_atuin_secure-provider-labels.txt fang_atuin_secure-dynamic.txt fang_atuin_secure-sha256.txt startup_test_harness-provider-labels.txt startup_test_harness-dynamic.txt startup_test_harness-sha256.txt; do
+            test -s "$evidence/$file"
+          done
+          test "$(find "$evidence" -maxdepth 1 -type f | wc -l)" = 12
+      - name: Retain exact checked provider and verdict provenance (before fixture credentials exist)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: secure-startup-${{ matrix.provider }}-proof-evidence
+          path: ${{ runner.temp }}/fang-atuin-startup-evidence/
+          if-no-files-found: error
+      - name: Require both actual theorem owners to reject planted admission defects
+        run: python3 -I packages/atuin-secure-startup/fixtures/proof-mutations.py
+      - name: Start exact isolated PostgreSQL 17.6 TLS/SCRAM and refusal backends
+        env:
+          POSTGRES_IMAGE: postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$FANG_ATUIN_STARTUP_FIXTURE_DIR"
+          test ! -e "$dir"
+          install -d -m 700 "$dir"
+          install -d -m 755 "$dir/certs"
+          for role in bootstrap owner reader wrong; do
+            printf '%s' "$(openssl rand -hex 32)" > "$dir/$role-password"
+          done
+          install -m 600 "$dir/bootstrap-password" "$dir/bootstrap-server"
+          install -m 600 "$dir/owner-password" "$dir/owner-server"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Fang startup CI CA' \
+            -keyout "$dir/ca.key" -out "$dir/ca.pem" >/dev/null 2>&1
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Wrong CI CA' \
+            -keyout "$dir/wrong.key" -out "$dir/wrong.pem" >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' \
+            -keyout "$dir/certs/server.key" -out "$dir/server.csr" >/dev/null 2>&1
+          printf '%s\n' 'subjectAltName=DNS:localhost' 'extendedKeyUsage=serverAuth' > "$dir/extensions"
+          openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" \
+            -CAcreateserial -days 1 -extfile "$dir/extensions" -out "$dir/certs/server.crt" >/dev/null 2>&1
+          docker pull "$POSTGRES_IMAGE"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$POSTGRES_IMAGE"
+          pg_uid="$(docker run --rm "$POSTGRES_IMAGE" id -u postgres)"
+          pg_gid="$(docker run --rm "$POSTGRES_IMAGE" id -g postgres)"
+          chmod 644 "$dir/certs/server.crt"
+          sudo chown "$pg_uid:$pg_gid" "$dir/certs/server.key" "$dir/bootstrap-server" "$dir/owner-server"
+          docker run --detach --cidfile "$dir/tls.cid" --name fang-atuin-startup-pg --publish 127.0.0.1:15434:5432 \
+            --mount "type=bind,source=$dir/certs,target=/certs,readonly" \
+            --mount "type=bind,source=$dir/bootstrap-server,target=/pg-password,readonly" \
+            -e POSTGRES_USER=fang_admin -e POSTGRES_DB=postgres -e POSTGRES_HOST_AUTH_METHOD=scram-sha-256 \
+            -e 'POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust' \
+            -e POSTGRES_PASSWORD_FILE=/pg-password "$POSTGRES_IMAGE" \
+            -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key
+          docker run --detach --cidfile "$dir/no-tls.cid" --name fang-atuin-startup-no-tls --publish 127.0.0.1:15435:5432 \
+            --mount "type=bind,source=$dir/owner-server,target=/pg-password,readonly" \
+            -e POSTGRES_USER=fang_owner -e POSTGRES_DB=fang_atuin_ready -e POSTGRES_HOST_AUTH_METHOD=scram-sha-256 \
+            -e 'POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust' \
+            -e POSTGRES_PASSWORD_FILE=/pg-password "$POSTGRES_IMAGE" -c ssl=off
+          docker run --detach --cidfile "$dir/trust.cid" --name fang-atuin-startup-trust --publish 127.0.0.1:15436:5432 \
+            --mount "type=bind,source=$dir/certs,target=/certs,readonly" \
+            -e POSTGRES_USER=fang_owner -e POSTGRES_DB=fang_atuin_ready -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -e 'POSTGRES_INITDB_ARGS=--auth-host=trust --auth-local=trust' "$POSTGRES_IMAGE" \
+            -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key
+          for name in fang-atuin-startup-pg fang-atuin-startup-no-tls fang-atuin-startup-trust; do
+            timeout 90 bash -c 'until docker exec "$1" pg_isready -h 127.0.0.1; do sleep 1; done' bash "$name"
+          done
+          test "$(docker exec fang-atuin-startup-pg psql -X -U fang_admin -d postgres -Atc 'SHOW server_version_num')" = 170006
+          test "$(docker exec fang-atuin-startup-no-tls psql -X -U fang_owner -d fang_atuin_ready -Atc 'SHOW server_version_num')" = 170006
+          test "$(docker exec fang-atuin-startup-trust psql -X -U fang_owner -d fang_atuin_ready -Atc 'SHOW server_version_num')" = 170006
+          test "$(docker exec fang-atuin-startup-pg psql -X -U fang_admin -d postgres -Atc 'SHOW ssl')" = on
+          test "$(docker exec fang-atuin-startup-no-tls psql -X -U fang_owner -d fang_atuin_ready -Atc 'SHOW ssl')" = off
+          test "$(docker exec fang-atuin-startup-trust psql -X -U fang_owner -d fang_atuin_ready -Atc 'SHOW ssl')" = on
+          test "$(docker exec fang-atuin-startup-pg psql -X -U fang_admin -d postgres -Atc "SELECT EXISTS(SELECT 1 FROM pg_hba_file_rules WHERE type LIKE 'host%' AND auth_method='scram-sha-256')")" = t
+          test "$(docker exec fang-atuin-startup-pg psql -X -U fang_admin -d postgres -Atc "SELECT NOT EXISTS(SELECT 1 FROM pg_hba_file_rules WHERE type LIKE 'host%' AND auth_method NOT IN ('scram-sha-256','reject'))")" = t
+          test "$(docker exec fang-atuin-startup-trust psql -X -U fang_owner -d fang_atuin_ready -Atc "SELECT EXISTS(SELECT 1 FROM pg_hba_file_rules WHERE type LIKE 'host%' AND auth_method='trust')")" = t
+      - name: Probe actual authenticated gated listener and read-only state preservation
+        run: |
+          set -euo pipefail
+          python3 -I packages/atuin-secure-startup/fixtures/startup.py prepare
+          timeout 300 python3 -I packages/atuin-secure-startup/fixtures/startup.py probe
+      - name: Remove only this run's exact disposable backends and secrets
+        if: always()
+        run: |
+          set -euo pipefail
+          dir="$FANG_ATUIN_STARTUP_FIXTURE_DIR"
+          test "$dir" = "$RUNNER_TEMP/fang-atuin-secure-startup"
+          for pair in tls:fang-atuin-startup-pg no-tls:fang-atuin-startup-no-tls trust:fang-atuin-startup-trust; do
+            cidfile="$dir/${pair%%:*}.cid"
+            if test -f "$cidfile"; then
+              id="$(cat "$cidfile")"
+              [[ "$id" =~ ^[0-9a-f]{64}$ ]]
+              test "$(docker inspect --format '{{.Name}}' "$id")" = "/${pair#*:}"
+              docker rm -f "$id"
+              rm "$cidfile"
+            fi
+          done
+          sudo rm -rf "$dir"

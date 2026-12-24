@@ -4,7 +4,7 @@ Reference: Atuin [v18.29.0 router](https://github.com/atuinsh/atuin/blob/d57805f
 
 | Method and path | Upstream contract to reproduce | Candidate |
 |---|---|---|
-| GET /healthz (HEAD via GET semantics) | 200 JSON `{"status":"healthy"}` (no trailing newline), application/json, outer headers `Atuin-Version: 18.29.0` and `X-Clacks-Overhead`. Not a database readiness probe. | Implemented; [hosted proof/unit/socket checks](https://github.com/hvckfy/Fang-Atuin/actions/runs/51468700194/job/159052315487) passed on `ef9944bb`. Fang HEAD has no payload and omits Content-Length; metadata parity remains open. |
+| GET /healthz (HEAD via GET semantics) | 200 JSON `{"status":"healthy"}` (no trailing newline), application/json, outer headers `Atuin-Version: 18.29.0` and `X-Clacks-Overhead`. Not a database readiness probe. | Implemented; [hosted proof/unit/socket checks](https://github.com/hvckfy/Fang-Atuin/actions/runs/51468700194/job/159052315487) passed on `ef9944bb`. Fang HEAD has no payload and omits Content-Length; metadata parity remains open. The separate [optional authenticated startup candidate](../packages/atuin-secure-startup/README.md) invokes final DB readiness before constructing the same listener; its hosted startup evidence is pending and no route is added. |
 | GET / | JSON index version and homage; optional configured fake_version | Planned |
 | GET /user/{username} | User lookup; missing user 404, server error 500 | Planned |
 | POST /register | Typed registration, registration policy, username validation, new password hash, transactional user/session, token response, optional webhook | Planned |
