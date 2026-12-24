@@ -1,0 +1,30 @@
+#![dialect(Rust)]
+
+// Produce only synthetic decoded lengths, never the input strings or their
+// decoded bytes. The independent Python oracle creates the same public
+// fixture forms and compares UTF-8 byte counts.
+use atuin_auth_codec::login;
+use std::io::{self, Write};
+
+fn main() -> io::Result<()> {
+    let fixtures: [&[u8]; 8] = [
+        b"\"\"",
+        b"\"plain\"",
+        b"\"\\n\\t\\b\\f\\r\\/\\\\\\\"\"",
+        b"\"\\u0000\\u007f\\u0080\\u07ff\\u0800\\ud7ff\\ue000\\uffff\"",
+        b"\"\\ud83d\\ude00\"",
+        b"\"\xc3\xa9\xe2\x98\x83\xf0\x9f\x98\x80\"",
+        b"\"\\uD800\\uDC00\\uDBFF\\uDFFF\"",
+        b"\"x\\u0000\\u00e9\xf0\x9f\x98\x80\"",
+    ];
+    let mut out = io::stdout();
+    for quoted in fixtures {
+        let mut raw = b"{\"username\":\"synthetic\",\"password\":".to_vec();
+        raw.extend_from_slice(quoted);
+        raw.push(b'}');
+        let count = login(&raw).unwrap().password().decoded_bytes();
+        out.write_all(count.to_string().as_bytes())?;
+        out.write_all(b"\n")?;
+    }
+    Ok(())
+}

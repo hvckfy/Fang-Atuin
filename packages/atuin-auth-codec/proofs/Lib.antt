@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-document_bytes-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-new_username_size-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-username_byte-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-password_bytes-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-add_width-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-bmp_width-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-surrogate_pair-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-header_byte-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-token_scheme-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-header_bytes-default_tactic
