@@ -1,0 +1,203 @@
+#![dialect(Rust)]
+
+//! Optional actual authenticated startup boundary, not the sync service.
+//! There is no trust fallback, automatic migration, public listener, pool,
+//! credential command-line argument, or data route.
+mod policy;
+
+use fang::{ConcurrentConfig, ServerConfig};
+use fang_postgres_secure::{self as secure, Config};
+use fang_sqlx_postgres::Scope;
+use fang_tls_openssl::cleanse;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
+use std::net::SocketAddr;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+const OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
+const READINESS_TIMEOUT: Duration = Duration::from_secs(60);
+
+// Pinned Rattle target is Linux x86-64. Reject final-component symlinks;
+// a replacement FIFO cannot block the open. Still require a trusted local
+// operator-managed directory with no concurrent file/path changes.
+const O_NOFOLLOW: i32 = 0o400000;
+const O_NONBLOCK: i32 = 0o4000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StartupError {
+    Configuration, Credential, Transport, FinalSchema, Cancelled, Listener,
+}
+impl StartupError {
+    // Redacted static messages: never forward provider, path, environment,
+    // database, credential or backend diagnostic content to the listener log.
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::Configuration => "invalid secure startup configuration",
+            Self::Credential => "secure startup credential refused",
+            Self::Transport => "authenticated PostgreSQL connection refused",
+            Self::FinalSchema => "final PostgreSQL readiness refused",
+            Self::Cancelled => "secure startup cancelled",
+            Self::Listener => "loopback listener failed",
+        }
+    }
+}
+
+struct Settings {
+    address: SocketAddr,
+    identity: &'static str,
+    ca_file: &'static str,
+    database: &'static str,
+    owner: &'static str,
+    password_file: &'static str,
+}
+fn required(name: &[u8], maximum: usize) -> Result<&'static str, StartupError> {
+    let value = std::env::var_bytes(name).ok_or(StartupError::Configuration)?;
+    if !policy::bounded_field(value.len(), maximum) || value.contains(&0) {
+        return Err(StartupError::Configuration);
+    }
+    std::str::from_utf8(value).map_err(|_| StartupError::Configuration)
+}
+impl Settings {
+    fn from_environment() -> Result<Self, StartupError> {
+        let address: SocketAddr = required(b"FANG_ATUIN_PG_ADDRESS", 128)?
+            .parse().map_err(|_| StartupError::Configuration)?;
+        let identity = required(b"FANG_ATUIN_PG_CERT_IDENTITY", 253)?;
+        let ca_file = required(b"FANG_ATUIN_PG_CA_FILE", 4095)?;
+        let database = required(b"FANG_ATUIN_PG_DATABASE", 63)?;
+        let owner = required(b"FANG_ATUIN_PG_SCHEMA_OWNER", 63)?;
+        let password_file = required(b"FANG_ATUIN_PG_PASSWORD_FILE", 4095)?;
+        if address.port() == 0 || !ca_file.starts_with("/") || !password_file.starts_with("/") {
+            return Err(StartupError::Configuration);
+        }
+        Ok(Self { address, identity, ca_file, database, owner, password_file })
+    }
+}
+
+// One bounded caller-owned password buffer and one existing secure Config
+// copy. Cleanse the entire buffer, including the overflow sentinel, on
+// ordinary exits. No guarantee about all compiler, stack or provider copies.
+struct Secret { bytes: Vec<u8>, used: usize }
+impl Drop for Secret {
+    fn drop(&mut self) { cleanse(self.bytes.as_mut_slice()); }
+}
+fn private_file(meta: &fs::Metadata) -> bool {
+    meta.is_file() && (meta.permissions().mode() & 0o077)==0
+        && meta.len()>0 && meta.len()<=1024
+}
+fn password(path: &str) -> Result<Secret, StartupError> {
+    let before=fs::symlink_metadata(path).map_err(|_| StartupError::Credential)?;
+    if !private_file(&before) { return Err(StartupError::Credential); }
+    let mut file=OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path).map_err(|_| StartupError::Credential)?;
+    let opened=file.metadata().map_err(|_| StartupError::Credential)?;
+    if !private_file(&opened) || opened.len()!=before.len() {
+        return Err(StartupError::Credential);
+    }
+    let mut secret=Secret { bytes:vec![0u8;1025], used:0 };
+    // Read at most 1025 bytes including one sentinel even if the file grows.
+    // These are trusted local regular files, not streams or arbitrary devices.
+    while secret.used<secret.bytes.len() {
+        match file.read(&mut secret.bytes[secret.used..]) {
+            Ok(0)=>break,
+            Ok(n)=>{
+                if !policy::read_fits(secret.used,n) {return Err(StartupError::Credential);}
+                secret.used+=n;
+            }
+            Err(error) if error.kind()==io::ErrorKind::Interrupted=>(),
+            Err(_)=>return Err(StartupError::Credential),
+        }
+    }
+    let after=file.metadata().map_err(|_| StartupError::Credential)?;
+    if !policy::password_bytes(secret.used) || !private_file(&after)
+        || secret.used as u64!=opened.len() || after.len()!=opened.len() {
+        return Err(StartupError::Credential);
+    }
+    Ok(secret)
+}
+
+fn authenticated_final(settings:&Settings,cancelled:&AtomicBool)->Result<bool,StartupError> {
+    if cancelled.load(Ordering::Acquire) {return Err(StartupError::Cancelled);}
+    let scope=Scope::from_trusted_identity(settings.database,settings.owner)
+        .map_err(|_| StartupError::Configuration)?;
+    let secret=password(settings.password_file)?;
+    let config=Config::new(settings.address,settings.identity,settings.ca_file,
+        settings.owner,settings.database,&secret.bytes[..secret.used])
+        .map_err(|_| StartupError::Credential)?;
+    drop(secret);
+    let session=secure::connect(&config,STARTUP_TIMEOUT,OPERATION_TIMEOUT)
+        .map_err(|_| StartupError::Transport)?;
+    // Config owns only a temporary authentication copy. The dedicated
+    // Session is consumed by the final readiness boundary on every outcome.
+    drop(config);
+    Ok(atuin_native_migrations::verify_final_pinned(session,&scope,READINESS_TIMEOUT,cancelled).is_ok())
+}
+
+fn backlog()->Result<Option<u32>,StartupError> {
+    match std::env::var_bytes(b"FANG_ATUIN_LISTEN_BACKLOG") {
+        None=>Ok(None),
+        Some(raw)=>{
+            if !policy::bounded_field(raw.len(),4) {return Err(StartupError::Configuration);}
+            let text=std::str::from_utf8(raw).map_err(|_| StartupError::Configuration)?;
+            let n=text.parse::<u32>().map_err(|_| StartupError::Configuration)?;
+            if n==0 || n>4096 {return Err(StartupError::Configuration);}
+            Ok(Some(n))
+        }
+    }
+}
+
+/// Actual optional startup. No application construction or listener happens
+/// before verified TLS/SCRAM, exact read-only final readiness and the final
+/// cooperative admission check. The owner session and credentials are gone
+/// before traffic is accepted. The caller must enforce trusted maintenance
+/// exclusion; an acknowledged snapshot is not lasting database authorization.
+pub fn run_from_environment(cancelled:&AtomicBool)->Result<(),StartupError> {
+    let settings=Settings::from_environment()?;
+    let listen_backlog=backlog()?;
+    let ready=authenticated_final(&settings,cancelled)?;
+    let cancelled_now=cancelled.load(Ordering::Acquire);
+    if !policy::may_listen(ready,cancelled_now) {
+        return Err(if cancelled_now {StartupError::Cancelled} else {StartupError::FinalSchema});
+    }
+    let mut app=fang_atuin_core::application().map_err(|_| StartupError::Listener)?;
+    if let Some(value)=listen_backlog {
+        let mut config=ServerConfig::default();
+        config.listen_backlog=value;
+        app.configure(config);
+    }
+    if cancelled.load(Ordering::Acquire) {return Err(StartupError::Cancelled);}
+    // Preserve the standalone loopback health-only listener behavior. No
+    // account/session/record data routes or service pool are exposed by this cut.
+    app.run_concurrent_on("127.0.0.1:8888",cancelled,
+        ConcurrentConfig { workers:2,queue_capacity:128,drain_timeout:Duration::ZERO })
+        .map_err(|_| StartupError::Listener)
+}
+
+#[test]
+fn exact_bounded_configuration_and_password_admission() {
+    for max in [0,1,63,128,253,4095] {
+        assert!(!policy::bounded_field(0,max));
+        assert_eq!(policy::bounded_field(1,max),max>0);
+        assert_eq!(policy::bounded_field(max,max),max>0);
+        assert!(!policy::bounded_field(max+1,max));
+    }
+    for n in 0..=1026 {assert_eq!(policy::password_bytes(n),n>0 && n<=1024);}
+    assert!(!policy::password_bytes(usize::MAX));
+    for used in [0,1,1024,1025,1026,usize::MAX] {
+        for n in [0,1,2,1024,1025,1026,usize::MAX] {
+            let expected=used<=1025 && n<=1025usize.saturating_sub(used);
+            assert_eq!(policy::read_fits(used,n),expected);
+        }
+    }
+}
+
+#[test]
+fn exact_readiness_and_cancelled_listener_gate() {
+    for ready in [false,true] {
+        for cancelled in [false,true] {
+            assert_eq!(policy::may_listen(ready,cancelled),ready && !cancelled);
+        }
+    }
+}

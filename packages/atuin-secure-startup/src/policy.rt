@@ -1,0 +1,25 @@
+#![dialect(Rattle)]
+
+#[total]
+pub(super) fn bounded_field(n: usize, maximum: usize) -> bool
+    ensures { result ≡ cond (eqb n 0) false (leb n maximum) }
+{ if n == 0 { false } else { n <= maximum } }
+
+// The extra byte is an overflow sentinel, never an accepted password.
+#[total]
+pub(super) fn password_bytes(n: usize) -> bool
+    ensures { result ≡ cond (eqb n 0) false (leb n 1024) }
+{ if n == 0 { false } else { n <= 1024 } }
+
+#[total]
+pub(super) fn read_fits(used: usize, reported: usize) -> bool
+    ensures { result ≡ (leb used 1025 && leb reported (1025 - used)) }
+{
+    if used > 1025 { return false; }
+    reported <= 1025 - used
+}
+
+#[total]
+pub(super) fn may_listen(ready: bool, cancelled: bool) -> bool
+    ensures { result ≡ cond cancelled false ready }
+{ if cancelled { false } else { ready } }
