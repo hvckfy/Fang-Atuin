@@ -5,6 +5,9 @@
 mod policy;
 mod snapshot;
 mod rows;
+mod write;
+
+pub use crate::write::{add_records, InternalUuidV7Source, WriteError, WriteReport, WriteScope, MAX_WRITE_RECORDS};
 
 use atuin_record_codec::{Record, MAX_LABEL_BYTES};
 use fang_postgres::{Parameter, Session, Transport};
@@ -77,3 +80,6 @@ pub fn series_tails<T:Transport>(db:&mut Session<T>,scope:ReadScope)->Result<Vec
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod write_tests;

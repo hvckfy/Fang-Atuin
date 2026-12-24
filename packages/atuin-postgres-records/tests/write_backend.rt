@@ -1,0 +1,163 @@
+#![dialect(Rust)]
+
+// Test executable only. Existing approved disposable loopback PG fixture.
+use atuin_postgres_records::{add_records,next_records,series_tails,InternalUuidV7Source,ReadScope,WriteScope,WriteError};
+use atuin_record_codec::Record;
+use fang_postgres::{Connection,TransactionStatus};
+use std::time::Duration;
+use std::sync::atomic::AtomicBool;
+
+fn identity(last:u8)->[u8;16] {let mut out=[0u8;16]; out[15]=last; out}
+
+// Fixture-only fixed UUIDv7 bytes, not a generator or production fallback.
+fn v7(last:u8)->[u8;16] {
+    let mut id=identity(last);
+    id[6]=0x70;
+    id[8]=0x80;
+    id
+}
+struct FixtureIds {ids:Vec<[u8;16]>,calls:usize}
+impl InternalUuidV7Source for FixtureIds {
+    fn next_id(&mut self)->Option<[u8;16]> {
+        self.calls+=1;
+        self.ids.get(self.calls-1).copied()
+    }
+}
+fn source(ids:Vec<[u8;16]>)->FixtureIds {FixtureIds{ids,calls:0}}
+
+fn record(client:u8,idx:i64,data:&[u8])->Record {
+    Record::from_parts(identity(client),idx,identity(9),i64::MAX,b"Legacy-v99".to_vec(),
+        b"history".to_vec(),data.to_vec(),b"{\"kid\":\"synthetic\"}".to_vec()).unwrap()
+}
+
+fn no_page(db:&mut Connection,scope:ReadScope,start:i64) {
+    assert!(next_records(db,scope,&identity(9),b"history",Some(start),64).unwrap().is_empty());
+}
+
+fn first_payload(db:&mut Connection,scope:ReadScope) {
+    let rows=next_records(db,scope,&identity(9),b"history",None,64).unwrap();
+    assert_eq!(rows.len(),2);
+    assert_eq!(rows[0].idx(),2);
+    assert_eq!(rows[1].idx(),5);
+    assert_eq!(rows[0].timestamp(),i64::MAX);
+    assert!(rows[0].id()==&identity(1));
+    assert_eq!(rows[0].ciphertext(),b"opaque\n\"first");
+    assert_eq!(rows[0].content_key(),b"{\"kid\":\"synthetic\"}");
+    assert_eq!(rows[0].version(),b"Legacy-v99");
+    let status=series_tails(db,scope).unwrap();
+    assert_eq!(status.len(),1);
+    assert_eq!(status[0].idx(),5);
+}
+
+fn main() {
+    let cancelled=AtomicBool::new(false);
+    let args:Vec<String>=std::env::args().collect();
+    assert_eq!(args.len(),2);
+    let mut db=Connection::connect_loopback_trust(15433,"fang","fang",Duration::from_secs(5)).unwrap();
+    let user=WriteScope::from_trusted_user_id(66).unwrap();
+    let other=WriteScope::from_trusted_user_id(77).unwrap();
+    let read=ReadScope::from_trusted_user_id(66).unwrap();
+    let other_read=ReadScope::from_trusted_user_id(77).unwrap();
+    db.query("SET search_path TO public, pg_catalog",&[]).unwrap();
+    db.query("SET default_transaction_isolation TO 'serializable'",&[]).unwrap();
+    db.query("SET default_transaction_read_only TO on",&[]).unwrap();
+    let before=db.query("SHOW search_path",&[]).unwrap();
+    let isolation=db.query("SHOW transaction_isolation",&[]).unwrap();
+    let read_only=db.query("SHOW transaction_read_only",&[]).unwrap();
+    let rls=db.query("SHOW row_security",&[]).unwrap();
+    match args[1].as_str() {
+        "exact"=>{
+            let mut ids=source(vec![v7(1),v7(2)]);
+            let result=add_records(&mut db,user,&[record(1,2,b"opaque\n\"first"),record(2,5,b"second")],&mut ids,&cancelled).unwrap();
+            assert_eq!(result.inserted(),2);
+            assert_eq!(result.duplicates(),0);
+            assert_eq!(ids.calls,2);
+            first_payload(&mut db,read);
+
+            let mut ids=source(vec![v7(3)]);
+            let result=add_records(&mut db,user,&[record(3,2,b"changed retry")],&mut ids,&cancelled).unwrap();
+            assert_eq!(result.inserted(),0);
+            assert_eq!(result.duplicates(),1);
+            first_payload(&mut db,read);
+
+            let mut ids=source(vec![v7(4)]);
+            let result=add_records(&mut db,other,&[record(4,2,b"other tenant")],&mut ids,&cancelled).unwrap();
+            assert_eq!(result.inserted(),1);
+            let records=next_records(&mut db,other_read,&identity(9),b"history",None,64).unwrap();
+            assert_eq!(records.len(),1);
+            assert!(records[0].id()==&identity(4));
+            assert_eq!(records[0].ciphertext(),b"other tenant");
+            first_payload(&mut db,read);
+
+            // Source failure and duplicate generated IDs occur before BEGIN.
+            let mut ids=source(vec![v7(5)]);
+            assert_eq!(add_records(&mut db,user,&[record(5,10,b"never"),record(6,11,b"never")],&mut ids,&cancelled).err(),
+                Some(WriteError::IdSource));
+            let mut ids=source(vec![v7(5),v7(5)]);
+            assert_eq!(add_records(&mut db,user,&[record(5,10,b"never"),record(6,11,b"never")],&mut ids,&cancelled).err(),
+                Some(WriteError::DuplicateId));
+            let mut ids=source(vec![v7(5)]);
+            let stop=AtomicBool::new(true);
+            assert_eq!(add_records(&mut db,user,&[record(5,10,b"never")],&mut ids,&stop).err(),Some(WriteError::Cancelled));
+            assert_eq!(ids.calls,0);
+            no_page(&mut db,read,10);
+
+            // Second generated internal ID already belongs to the first
+            // stored record. The earlier insert must also roll back.
+            let mut ids=source(vec![v7(6),v7(1)]);
+            assert_eq!(add_records(&mut db,user,&[record(7,12,b"rollback"),record(8,13,b"collision")],&mut ids,&cancelled).err(),
+                Some(WriteError::IdCollision));
+            no_page(&mut db,read,12);
+            // Even otherwise-idempotent tuple must not silently accept a
+            // visible accidental internal ID collision.
+            let mut ids=source(vec![v7(1)]);
+            assert_eq!(add_records(&mut db,user,&[record(9,2,b"collision retry")],&mut ids,&cancelled).err(),
+                Some(WriteError::IdCollision));
+            first_payload(&mut db,read);
+
+            let mut ids=source(Vec::new());
+            let empty=add_records(&mut db,user,&[],&mut ids,&cancelled).unwrap();
+            assert_eq!(empty.inserted(),0);
+            assert_eq!(empty.duplicates(),0);
+            assert_eq!(ids.calls,0);
+        }
+        "constraint"=>{
+            // A real synthetic DB CHECK rejects the second new row. The
+            // first INSERT already executed and must not remain committed.
+            let mut ids=source(vec![v7(7),v7(8)]);
+            assert_eq!(add_records(&mut db,user,&[record(10,76,b"rollback"),record(11,77,b"constraint")],&mut ids,&cancelled).err(),
+                Some(WriteError::Backend));
+            no_page(&mut db,read,76);
+            first_payload(&mut db,read);
+        }
+        "rls"=>{
+            db.query("SET ROLE records_writer",&[]).unwrap();
+            let mut ids=source(vec![v7(9)]);
+            assert_eq!(add_records(&mut db,user,&[record(12,90,b"never")],&mut ids,&cancelled).err(),
+                Some(WriteError::Backend));
+            db.query("RESET ROLE",&[]).unwrap();
+            no_page(&mut db,read,90);
+            first_payload(&mut db,read);
+        }
+        "after"=>{
+            first_payload(&mut db,read);
+            no_page(&mut db,read,6);
+            let records=next_records(&mut db,other_read,&identity(9),b"history",None,64).unwrap();
+            assert_eq!(records.len(),1);
+            assert_eq!(records[0].ciphertext(),b"other tenant");
+        }
+        _=>panic!("invalid disposable writer fixture case"),
+    }
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    assert_eq!(db.query("SHOW search_path",&[]).unwrap(),before);
+    assert_eq!(db.query("SHOW transaction_isolation",&[]).unwrap(),isolation);
+    assert_eq!(db.query("SHOW transaction_read_only",&[]).unwrap(),read_only);
+    assert_eq!(db.query("SHOW row_security",&[]).unwrap(),rls);
+    db.begin().unwrap();
+    let mut ids=source(vec![v7(10)]);
+    assert_eq!(add_records(&mut db,user,&[record(13,91,b"never")],&mut ids,&cancelled).err(),Some(WriteError::SessionState));
+    assert_eq!(ids.calls,0);
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::InTransaction));
+    db.rollback().unwrap();
+    db.close().unwrap();
+}

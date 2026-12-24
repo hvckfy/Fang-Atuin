@@ -34,7 +34,7 @@ jobs:
           path: ~/.cache/rattle-proofs
           key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('packages/atuin-postgres-records/.bazelversion') }}
       - run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
-      - name: Verify typed PostgreSQL reader and bounds
+      - name: Verify typed PostgreSQL adapter and bounds
         working-directory: packages/atuin-postgres-records
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -42,7 +42,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
-          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:atuin_postgres_records //:read_fixture
+          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:atuin_postgres_records //:read_fixture //:write_fixture
           bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:read_test
       - name: Reject planted bound defects
         working-directory: packages/atuin-postgres-records
@@ -68,6 +68,11 @@ jobs:
         env:
           FANG_ATUIN_DISPOSABLE_RECORD_FIXTURE: 'yes'
         run: timeout 120 bash fixtures/backend.sh "$GITHUB_WORKSPACE/atuin-reference"
+      - name: Verify typed atomic inserts and rollback on isolated backend
+        working-directory: packages/atuin-postgres-records
+        env:
+          FANG_ATUIN_DISPOSABLE_RECORD_FIXTURE: 'yes'
+        run: timeout 120 bash fixtures/write-backend.sh
       - name: Delete disposable backend
         if: always()
         run: docker rm -f fang-atuin-record-pg || true
