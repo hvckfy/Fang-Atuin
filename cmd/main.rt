@@ -1,13 +1,26 @@
 #![dialect(Rust)]
 
-use fang::ConcurrentConfig;
+use fang::{ConcurrentConfig, ServerConfig};
 use std::io;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 fn main() -> io::Result<()> {
     // Loopback only. No database or credential configuration is accepted.
-    fang_atuin_core::application()?.run_concurrent_on(
+    let mut app = fang_atuin_core::application()?;
+    // The optional setting is used to match the measured reference listener.
+    // It does not expose a non-loopback listener or change the default.
+    if let Ok(value) = std::env::var("FANG_ATUIN_LISTEN_BACKLOG") {
+        let backlog = value.parse::<u32>()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid listen backlog"))?;
+        if backlog == 0 || backlog > 4096 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "listen backlog out of range"));
+        }
+        let mut config = ServerConfig::default();
+        config.listen_backlog = backlog;
+        app.configure(config);
+    }
+    app.run_concurrent_on(
         "127.0.0.1:8888", &AtomicBool::new(false),
         ConcurrentConfig { workers: 2, queue_capacity: 128, drain_timeout: Duration::ZERO },
     )

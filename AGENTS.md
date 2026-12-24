@@ -15,4 +15,6 @@
 
 ## Performance
 
+- Run benchmarks only at the documented stage 1, 3 and 5 milestone gates (or explicitly approved regression investigation/repeat), through manual dispatch or a dedicated approved run. Never trigger a benchmark on ordinary PR/push CI; retain proof and tests for each change.
+
 - Compare the pinned original upstream server and exact Fang-Atuin candidate under the same API behavior, dataset, database, CPU placement, load generator, connection profile and response validation. Record raw throughput, P99, CPU, RSS, errors and run metadata. Calibrate health separately and never extrapolate from it to full sync. Flag client/DB bottlenecks, mismatched limits, and incomplete scenarios. No headline speed claim from an unverified run.

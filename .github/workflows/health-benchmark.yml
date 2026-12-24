@@ -1,0 +1,85 @@
+name: Health calibration
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: health-benchmark-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.event_name == 'workflow_dispatch' || (github.event.label.name == 'benchmark-stage-1' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/9-health-calibration')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
+      - run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
+      - name: Verify the exact candidate before measurement
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+          test "$(bazel --version)" = "bazel $(cat .bazelversion)"
+          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:fang_atuin
+          bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:health_test
+          bash tests/health.sh
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: hvckfy/Rattle-Fang
+          ref: c5d498fbbc7fc35e201fe0165bd4201da0b2f571
+          path: fang-reference
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version-file: fang-reference/benchmarks/gin/go.mod
+          cache: false
+      - name: Adapt pinned comparison client
+        run: |
+          test "$(git -C fang-reference rev-parse HEAD)" = c5d498fbbc7fc35e201fe0165bd4201da0b2f571
+          cp fang-reference/LICENSE "$RUNNER_TEMP/health-client-LICENSE"
+          python3 -I benchmarks/prepare_client.py fang-reference/benchmarks/client/main.go "$RUNNER_TEMP/health-client.go"
+          GOTOOLCHAIN=local GOPROXY=off go build -trimpath -o "$RUNNER_TEMP/health-client" "$RUNNER_TEMP/health-client.go"
+      - name: Obtain exact upstream comparison target (CI only)
+        run: |
+          test "$(uname -m)" = x86_64
+          mkdir -p "$RUNNER_TEMP/upstream" results
+          curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
+            https://github.com/atuinsh/atuin/releases/download/v18.29.0/atuin-server-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/upstream.tar.gz"
+          echo "ed0031df2c4b641b9b172c92fdcb46fa03a2abb330024d910b3f9805f4fe0b45  $RUNNER_TEMP/upstream.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/upstream.tar.gz" -C "$RUNNER_TEMP/upstream"
+          mapfile -t binaries < <(find "$RUNNER_TEMP/upstream" -type f -name atuin-server)
+          test "${#binaries[@]}" = 1
+          cp "${binaries[0]}" "$RUNNER_TEMP/atuin-server"
+          chmod u+x "$RUNNER_TEMP/atuin-server"
+          "$RUNNER_TEMP/atuin-server" --version | tee results/upstream-version.txt
+          grep -q '18\.29\.0' results/upstream-version.txt
+      - name: Compare exact HTTP health workloads on matched CPU cores
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 -I benchmarks/health.py --fang bazel-bin/fang_atuin --upstream "$RUNNER_TEMP/atuin-server" --client "$RUNNER_TEMP/health-client" --output results
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: health-calibration
+          path: results/
+          if-no-files-found: warn
