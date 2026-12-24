@@ -31,6 +31,10 @@ The independently versioned [schema package](packages/atuin-postgres-schema/READ
 
 The [typed-record package](packages/atuin-record-codec/README.md) implements a bounded JSON record batch, exact PostgreSQL-compatible integers, opaque ciphertext/envelope strings, legacy aliases and canonical field output. It reuses pinned Fang JSON; it supplies an explicit UUID dependency interface, not a production UUID parser. Actual UUID behavior depends on [Fang #464](https://github.com/hvckfy/Rattle-Fang/issues/464) and its legacy-spelling extension. There are no routes, database operations, client encryption, or new root executable dependencies. The provisional limits are not upstream workload parity. Hosted verification is pending in this candidate.
 
+## Stage 2: optional PostgreSQL record reads
+
+The [read-only PostgreSQL record package](packages/atuin-postgres-records/README.md) connects caller-trusted scope to typed record pages and per-series tail indices using fixed parameterized queries. It consumes the existing record codec and pinned PostgreSQL driver; no runtime UUID parser, authentication, writes, HTTP routes or startup validation are added. The provisional default-collation profile and disposable fixture are not general deployment or full database/client compatibility. The existing Fang pin predates the hardened malformed/fatal PostgreSQL recovery work in [Fang #469](https://github.com/hvckfy/Rattle-Fang/pull/469); later deployment integration must re-evaluate that driver boundary. Hosted verification is pending in this candidate.
+
 ## License
 
 MIT. This independent project is informed by the protocol and source of upstream Atuin v18.29.0; upstream copyright and permission notice are retained in [LICENSE](LICENSE). Fang is an independently licensed Apache-2.0 dependency. No upstream Rust source is copied into this initial implementation.

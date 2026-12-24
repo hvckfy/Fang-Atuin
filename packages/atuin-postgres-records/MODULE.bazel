@@ -1,0 +1,23 @@
+module(name = "atuin_postgres_records", version = "0.1.0")
+bazel_dep(name = "rattle")
+bazel_dep(name = "fang", version = "0.2.0")
+bazel_dep(name = "fang_postgres", version = "0.1.0")
+bazel_dep(name = "atuin_record_codec", version = "0.1.0")
+local_path_override(module_name = "atuin_record_codec", path = "../atuin-record-codec")
+git_override(
+    module_name = "rattle",
+    remote = "https://github.com/anthropics/rattle.git",
+    commit = "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    strip_prefix = "rattle",
+)
+git_override(
+    module_name = "fang",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "c5d498fbbc7fc35e201fe0165bd4201da0b2f571",
+)
+git_override(
+    module_name = "fang_postgres",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "c5d498fbbc7fc35e201fe0165bd4201da0b2f571",
+    strip_prefix = "packages/fang-postgres",
+)

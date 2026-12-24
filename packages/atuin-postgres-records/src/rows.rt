@@ -1,0 +1,88 @@
+#![dialect(Rust)]
+
+use atuin_record_codec::Record;
+use fang_postgres::{Column, Field, QueryResult};
+use super::{checked_tag,policy,Error,SeriesTail};
+
+const PAGE_COLUMNS: [(&[u8],u32);9] = [
+    (b"user_id",20),(b"client_id",17),(b"host",17),(b"idx",20),(b"timestamp",20),
+    (b"version",25),(b"tag",25),(b"data",25),(b"cek",25),
+];
+const STATUS_COLUMNS: [(&[u8],u32);4] = [(b"user_id",20),(b"host",17),(b"tag",25),(b"idx",20)];
+
+fn columns(actual: &[Column],expected: &[(&[u8],u32)])->Result<(),Error> {
+    if actual.len()!=expected.len() { return Err(Error::RowShape); }
+    for (column,&(name,oid)) in actual.iter().zip(expected.iter()) {
+        if column.oid!=oid || column.name.as_slice()!=name { return Err(Error::RowShape); }
+    }
+    Ok(())
+}
+
+fn uuid_bytes(bytes:&[u8])->Result<[u8;16],Error> {
+    if bytes.len()!=16 { return Err(Error::RowShape); }
+    let mut value=[0u8;16];
+    value.copy_from_slice(bytes);
+    Ok(value)
+}
+
+fn check_user(value:Option<Field>,user_id:i64)->Result<(),Error> {
+    match value {
+        Some(Field::I64(id)) if id==user_id => Ok(()),
+        Some(Field::I64(_)) => Err(Error::RowScope),
+        _=>Err(Error::RowShape),
+    }
+}
+
+fn record(row:Vec<Field>,user_id:i64)->Result<Record,Error> {
+    if row.len()!=9 {return Err(Error::RowShape);}
+    let mut fields=row.into_iter();
+    check_user(fields.next(),user_id)?;
+    match (fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next()) {
+        (Some(Field::Bytes(id)),Some(Field::Bytes(host)),Some(Field::I64(idx)),Some(Field::I64(timestamp)),
+            Some(Field::Text(version)),Some(Field::Text(tag)),Some(Field::Text(data)),Some(Field::Text(cek)))=>
+            Record::from_parts(uuid_bytes(&id)?,idx,uuid_bytes(&host)?,timestamp,version,tag,data,cek)
+                .map_err(|_| Error::RowShape),
+        _=>Err(Error::RowShape),
+    }
+}
+
+pub(super) fn page(result:QueryResult,user_id:i64,host:&[u8;16],tag:&[u8],start:i64,count:usize)->Result<Vec<Record>,Error> {
+    columns(&result.columns,&PAGE_COLUMNS)?;
+    if !policy::page_count(result.rows.len()) || result.rows.len()>count {return Err(Error::Limit);}
+    let mut records:Vec<Record>=Vec::new();
+    for row in result.rows {
+        let value=record(row,user_id)?;
+        if value.host()!=host || value.tag()!=tag || value.idx()<start {return Err(Error::RowScope);}
+        if let Some(previous)=records.last() {
+            if previous.idx()>=value.idx() {return Err(Error::RowScope);}
+        }
+        records.push(value);
+    }
+    Ok(records)
+}
+
+fn tail(row:Vec<Field>,user_id:i64)->Result<SeriesTail,Error> {
+    if row.len()!=4 {return Err(Error::RowShape);}
+    let mut fields=row.into_iter();
+    check_user(fields.next(),user_id)?;
+    match (fields.next(),fields.next(),fields.next()) {
+        (Some(Field::Bytes(host)),Some(Field::Text(tag)),Some(Field::I64(idx)))=>{
+            if idx<0 || checked_tag(&tag).is_err() {return Err(Error::RowShape);}
+            Ok(SeriesTail{host:uuid_bytes(&host)?,tag,idx})
+        }
+        _=>Err(Error::RowShape),
+    }
+}
+
+pub(super) fn tails(result:QueryResult,user_id:i64)->Result<Vec<SeriesTail>,Error> {
+    columns(&result.columns,&STATUS_COLUMNS)?;
+    if !policy::series_count(result.rows.len()) {return Err(Error::Limit);}
+    let mut points:Vec<SeriesTail>=Vec::new();
+    for row in result.rows {
+        let point=tail(row,user_id)?;
+        if points.iter().any(|old| old.host==point.host && old.tag==point.tag) {return Err(Error::RowScope);}
+        points.push(point);
+    }
+    Ok(points)
+}
+

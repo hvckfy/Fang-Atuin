@@ -1,0 +1,56 @@
+#![dialect(Rust)]
+
+use fang_postgres::{Field, Parameter, QueryResult, Session, TransactionStatus, Transport};
+use super::Error;
+
+fn query<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>])->Result<QueryResult,Error> {
+    let result=db.query(sql,params).map_err(|_| Error::Backend)?;
+    if db.transaction_status()!=Some(TransactionStatus::InTransaction) { return Err(Error::Finish); }
+    Ok(result)
+}
+
+fn finish<T:Transport>(db:&mut Session<T>)->Result<(),Error> {
+    match db.transaction_status() {
+        Some(TransactionStatus::InTransaction) | Some(TransactionStatus::Failed) => (),
+        _=>return Err(Error::Finish),
+    }
+    db.rollback().map_err(|_| Error::Finish)?;
+    if db.transaction_status()!=Some(TransactionStatus::Idle) { return Err(Error::Finish); }
+    Ok(())
+}
+
+fn in_snapshot<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>])->Result<QueryResult,Error> {
+    query(db,"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",&[])?;
+    query(db,"SET LOCAL search_path TO pg_catalog",&[])?;
+    query(db,"SET LOCAL row_security TO off",&[])?;
+    let settings=query(db,"SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')",&[])?;
+    match settings.rows.as_slice() {
+        [row]=>match row.as_slice() {
+            [Field::Text(iso),Field::Text(readonly),Field::Text(path),Field::Text(rls)]
+                if iso.as_slice()==b"repeatable read" && readonly.as_slice()==b"on"
+                    && path.as_slice()==b"pg_catalog" && rls.as_slice()==b"off"=>(),
+            _=>return Err(Error::Finish),
+        },
+        _=>return Err(Error::Finish),
+    }
+    query(db,sql,params)
+}
+
+/// Private fixed-query helper; no externally submitted SQL text. Backend
+/// means synchronized/idle restored; Finish means discard the connection.
+pub(super) fn read<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>])->Result<QueryResult,Error> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) { return Err(Error::SessionState); }
+    if db.begin().is_err() {
+        match db.transaction_status() {
+            Some(TransactionStatus::Idle)=>return Err(Error::Backend),
+            Some(TransactionStatus::InTransaction) | Some(TransactionStatus::Failed)=>{
+                finish(db)?;
+                return Err(Error::Backend);
+            }
+            None=>return Err(Error::Finish),
+        }
+    }
+    let result=in_snapshot(db,sql,params);
+    finish(db)?;
+    result
+}

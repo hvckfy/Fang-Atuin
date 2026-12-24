@@ -1,0 +1,222 @@
+use super::*;
+use fang_postgres::{Column, Field, QueryResult};
+
+fn identity(last:u8)->[u8;16] {let mut out=[0u8;16]; out[15]=last; out}
+
+fn columns(fields:&[(&[u8],u32)])->Vec<Column> {
+    fields.iter().map(|&(name,oid)| Column{name:name.to_vec(),oid}).collect()
+}
+
+fn page_result(rows:Vec<Vec<Field>>)->QueryResult {
+    QueryResult {
+        columns:columns(&[(b"user_id",20),(b"client_id",17),(b"host",17),(b"idx",20),
+            (b"timestamp",20),(b"version",25),(b"tag",25),(b"data",25),(b"cek",25)]),
+        rows,command:b"SELECT".to_vec(),
+    }
+}
+
+fn tail_result(rows:Vec<Vec<Field>>)->QueryResult {
+    QueryResult{columns:columns(&[(b"user_id",20),(b"host",17),(b"tag",25),(b"idx",20)]),
+        rows,command:b"SELECT".to_vec()}
+}
+
+fn row(user:i64,last:u8,host:u8,idx:i64,tag:&[u8])->Vec<Field> {
+    vec![Field::I64(user),Field::Bytes(identity(last).to_vec()),Field::Bytes(identity(host).to_vec()),
+        Field::I64(idx),Field::I64(i64::MAX),Field::Text(b"Legacy-v99".to_vec()),
+        Field::Text(tag.to_vec()),Field::Text(b"opaque\n\"token".to_vec()),Field::Text(b"{\"kid\":\"x\"}".to_vec())]
+}
+
+fn point(user:i64,host:u8,tag:&[u8],idx:i64)->Vec<Field> {
+    vec![Field::I64(user),Field::Bytes(identity(host).to_vec()),Field::Text(tag.to_vec()),Field::I64(idx)]
+}
+
+#[test]
+fn exact_page_shape_and_opaque_fields() {
+    let host=identity(9);
+    let records=rows::page(page_result(vec![row(11,1,9,7,b"history"),row(11,2,9,i64::MAX,b"history")]),
+        11,&host,b"history",7,2).unwrap();
+    assert_eq!(records.len(),2);
+    assert!(records[0].id()==&identity(1) && records[0].host()==&host);
+    assert_eq!(records[0].idx(),7);
+    assert_eq!(records[1].idx(),i64::MAX);
+    assert_eq!(records[0].timestamp(),i64::MAX);
+    assert_eq!(records[0].version(),b"Legacy-v99");
+    assert_eq!(records[0].ciphertext(),b"opaque\n\"token");
+    assert_eq!(records[0].content_key(),b"{\"kid\":\"x\"}");
+    assert!(rows::page(page_result(Vec::new()),11,&host,b"history",0,0).unwrap().is_empty());
+}
+
+#[test]
+fn reject_tenant_host_tag_order_and_excess_rows() {
+    let host=identity(9);
+    assert_eq!(rows::page(page_result(vec![row(22,1,9,7,b"history")]),11,&host,b"history",0,1).err(),Some(Error::RowScope));
+    assert_eq!(rows::page(page_result(vec![row(11,1,8,7,b"history")]),11,&host,b"history",0,1).err(),Some(Error::RowScope));
+    assert_eq!(rows::page(page_result(vec![row(11,1,9,7,b"History")]),11,&host,b"history",0,1).err(),Some(Error::RowScope));
+    assert_eq!(rows::page(page_result(vec![row(11,1,9,7,b"history")]),11,&host,b"history",8,1).err(),Some(Error::RowScope));
+    assert_eq!(rows::page(page_result(vec![row(11,1,9,7,b"history"),row(11,2,9,7,b"history")]),
+        11,&host,b"history",0,2).err(),Some(Error::RowScope));
+    assert_eq!(rows::page(page_result(vec![row(11,1,9,7,b"history"),row(11,2,9,6,b"history")]),
+        11,&host,b"history",0,2).err(),Some(Error::RowScope));
+    assert_eq!(rows::page(page_result(vec![row(11,1,9,7,b"history")]),11,&host,b"history",0,0).err(),Some(Error::Limit));
+}
+
+#[test]
+fn reject_shape_uuid_length_and_legacy_field_limits() {
+    let host=identity(9);
+    let mut invalid=page_result(vec![row(11,1,9,7,b"history")]);
+    invalid.columns[1].oid=2950;
+    assert_eq!(rows::page(invalid,11,&host,b"history",0,1).err(),Some(Error::RowShape));
+    let mut invalid=page_result(vec![row(11,1,9,7,b"history")]);
+    invalid.rows[0][1]=Field::Bytes(vec![0u8;15]);
+    assert_eq!(rows::page(invalid,11,&host,b"history",0,1).err(),Some(Error::RowShape));
+    let mut invalid=page_result(vec![row(11,1,9,7,b"history")]);
+    invalid.rows[0][7]=Field::Text(vec![b'x';atuin_record_codec::MAX_DATA_BYTES+1]);
+    assert_eq!(rows::page(invalid,11,&host,b"history",0,1).err(),Some(Error::RowShape));
+    let mut invalid=page_result(vec![row(11,1,9,7,b"history")]);
+    invalid.rows[0][4]=Field::I64(-1);
+    assert_eq!(rows::page(invalid,11,&host,b"history",0,1).err(),Some(Error::RowShape));
+}
+
+#[test]
+fn series_scope_duplicates_bounds_and_negative_tail() {
+    let values=rows::tails(tail_result(vec![point(11,8,b"history",7),point(11,9,b"history",i64::MAX)]),11).unwrap();
+    assert_eq!(values.len(),2);
+    assert!(values[0].host()==&identity(8));
+    assert_eq!(values[1].idx(),i64::MAX);
+    assert_eq!(values[1].tag(),b"history");
+    assert_eq!(rows::tails(tail_result(vec![point(11,9,b"history",-1)]),11).err(),Some(Error::RowShape));
+    assert_eq!(rows::tails(tail_result(vec![point(22,9,b"history",9)]),11).err(),Some(Error::RowScope));
+    assert_eq!(rows::tails(tail_result(vec![point(11,9,b"history",9),point(11,9,b"history",10)]),11).err(),Some(Error::RowScope));
+    let mut excess=Vec::new();
+    for _ in 0..MAX_SERIES+1 {excess.push(point(11,9,b"history",7));}
+    assert_eq!(rows::tails(tail_result(excess),11).err(),Some(Error::Limit));
+}
+
+#[test]
+fn finite_admission_predicates_and_static_scope() {
+    assert!(policy::page_count(0) && policy::page_count(MAX_PAGE_RECORDS));
+    assert!(!policy::page_count(MAX_PAGE_RECORDS+1) && !policy::page_count(usize::MAX));
+    assert!(policy::series_count(0) && policy::series_count(MAX_SERIES));
+    assert!(!policy::series_count(MAX_SERIES+1) && !policy::series_count(usize::MAX));
+    assert!(ReadScope::from_trusted_user_id(11).is_ok());
+    assert_eq!(ReadScope::from_trusted_user_id(0).err(),Some(Error::Scope));
+    assert_eq!(ReadScope::from_trusted_user_id(-1).err(),Some(Error::Scope));
+    assert_eq!(checked_tag(b"\0").err(),Some(Error::Tag));
+    assert_eq!(checked_tag(b"\xff").err(),Some(Error::Tag));
+    assert_eq!(checked_tag(&vec![b'x';MAX_LABEL_BYTES+1]).err(),Some(Error::Tag));
+}
+
+
+// Direct scripted wire-state controls for this adapter's own transaction
+// boundary. The authenticator is test-only and cannot enter production.
+use fang_postgres::{AuthResponse,Authenticator,Session,TransactionStatus};
+use std::io;
+use std::time::Duration;
+
+struct FixtureAuth;
+impl Authenticator for FixtureAuth {
+    fn respond(&mut self,bytes:&[u8])->Result<AuthResponse,fang_postgres::Error> {
+        if bytes==b"\0\0\0\0" {Ok(AuthResponse::Complete)}
+        else {Err(fang_postgres::Error::AuthenticationFailed)}
+    }
+}
+
+struct Peer {
+    input:Vec<u8>,
+    pos:usize,
+    writes:usize,
+    commands:Vec<&'static [u8]>,
+}
+
+impl Transport for Peer {
+    fn read_with_timeout(&mut self,buffer:&mut [u8],_:Duration)->io::Result<usize> {
+        let n=buffer.len().min(self.input.len()-self.pos);
+        buffer[..n].copy_from_slice(&self.input[self.pos..self.pos+n]);
+        self.pos+=n;
+        Ok(n)
+    }
+    fn write_with_timeout(&mut self,bytes:&[u8],_:Duration)->io::Result<usize> {
+        if self.writes>0 {
+            let expected=self.commands[self.writes-1];
+            assert!(bytes.len()>6+expected.len());
+            assert_eq!(bytes[0],b'P');
+            assert_eq!(&bytes[6..6+expected.len()],expected);
+            assert_eq!(bytes[6+expected.len()],0);
+        }
+        self.writes+=1;
+        Ok(bytes.len())
+    }
+}
+
+fn frame(bytes:&mut Vec<u8>,tag:u8,payload:&[u8]) {
+    bytes.push(tag);
+    bytes.extend_from_slice(&((payload.len()+4) as u32).to_be_bytes());
+    bytes.extend_from_slice(payload);
+}
+
+fn command(bytes:&mut Vec<u8>,name:&[u8],status:u8) {
+    frame(bytes,b'1',b"");
+    frame(bytes,b'2',b"");
+    frame(bytes,b'n',b"");
+    frame(bytes,b'C',name);
+    frame(bytes,b'Z',&[status]);
+}
+
+fn sql_error(bytes:&mut Vec<u8>,status:u8) {
+    frame(bytes,b'E',b"SERROR\0VERROR\0C25000\0Mfixture transaction error\0\0");
+    frame(bytes,b'Z',&[status]);
+}
+
+fn peer(bytes:Vec<u8>,commands:Vec<&'static [u8]>)->Session<Peer> {
+    let mut input=b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I".to_vec();
+    input.extend_from_slice(&bytes);
+    Session::authenticate(Peer{input,pos:0,writes:0,commands},"fixture","fixture",
+        &mut FixtureAuth,Duration::from_secs(5),Duration::from_secs(5)).unwrap()
+}
+
+const SET_SNAPSHOT:&[u8]=b"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY";
+
+#[test]
+fn begin_errors_restore_idle_or_require_discard() {
+    let scope=ReadScope::from_trusted_user_id(11).unwrap();
+    let mut bytes=Vec::new();
+    sql_error(&mut bytes,b'I');
+    let mut db=peer(bytes,vec![b"BEGIN"]);
+    assert_eq!(series_tails(&mut db,scope).err(),Some(Error::Backend));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    for status in [b'T',b'E'] {
+        let mut bytes=Vec::new();
+        sql_error(&mut bytes,status);
+        command(&mut bytes,b"ROLLBACK\0",b'I');
+        let mut db=peer(bytes,vec![b"BEGIN",b"ROLLBACK"]);
+        assert_eq!(series_tails(&mut db,scope).err(),Some(Error::Backend));
+        assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    }
+    let mut bytes=Vec::new();
+    sql_error(&mut bytes,b'E');
+    sql_error(&mut bytes,b'E');
+    let mut db=peer(bytes,vec![b"BEGIN",b"ROLLBACK"]);
+    assert_eq!(series_tails(&mut db,scope).err(),Some(Error::Finish));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Failed));
+    let mut db=peer(Vec::new(),vec![b"BEGIN"]);
+    assert_eq!(series_tails(&mut db,scope).err(),Some(Error::Finish));
+    assert_eq!(db.transaction_status(),None);
+}
+
+#[test]
+fn wrong_snapshot_state_or_setup_error_never_reads_records() {
+    let scope=ReadScope::from_trusted_user_id(11).unwrap();
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    command(&mut bytes,b"SET\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",SET_SNAPSHOT]);
+    assert_eq!(next_records(&mut db,scope,&identity(9),b"history",None,1).err(),Some(Error::Finish));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    sql_error(&mut bytes,b'E');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,b"ROLLBACK"]);
+    assert_eq!(next_records(&mut db,scope,&identity(9),b"history",None,1).err(),Some(Error::Backend));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}

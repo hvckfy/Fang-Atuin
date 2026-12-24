@@ -1,0 +1,11 @@
+#![dialect(Rattle)]
+
+#[total]
+pub(super) fn page_count(count: usize) -> bool
+    ensures { result ≡ leb count 64 }
+{ count <= 64 }
+
+#[total]
+pub(super) fn series_count(count: usize) -> bool
+    ensures { result ≡ leb count 128 }
+{ count <= 128 }
