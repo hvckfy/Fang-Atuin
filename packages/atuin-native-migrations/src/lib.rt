@@ -1,0 +1,124 @@
+#![dialect(Rust)]
+
+//! Optional explicit migration integration for the pinned Atuin PostgreSQL
+//! profile. No default startup write, public HTTP route, raw SQL input, source
+//! selection from callers, real database credentials or automatic replay.
+mod catalog;
+mod policy;
+mod sources;
+
+use fang_postgres::{Session, Transport};
+use fang_sqlx_postgres::{self as adapter, ApplyFailure, ApplyProblem, ApplyReport, LedgerStart, Scope, TrustedPlan};
+use fang_sqlx_profile::Migration;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+/// This first slice admits only known empty databases (with explicit absent
+/// or canonical empty ledger) and the exact original three-file schema.
+/// Each variant requires independent caller authorization and maintenance
+/// exclusion, not inference from a count, an earlier report, or service startup.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StartingProfile {
+    AuthorizedNewEmpty,
+    AuthorizedEmptyLedger,
+    AuthorizedOriginalThree,
+}
+
+impl StartingProfile {
+    fn plan_parts(self) -> (usize, LedgerStart, &'static [&'static str]) {
+        match self {
+            Self::AuthorizedNewEmpty => (0, LedgerStart::InitializeEmpty, catalog::EMPTY_CHECKS),
+            Self::AuthorizedEmptyLedger => (0, LedgerStart::Existing, catalog::LEDGER_CHECKS),
+            Self::AuthorizedOriginalThree => (3, LedgerStart::Existing, catalog::P03_CHECKS),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error {
+    UnsupportedTarget,
+    Plan(ApplyProblem),
+    Apply(ApplyFailure),
+}
+
+/// Explicit dedicated-session migration. Only targets 3 and 22, and the
+/// three supported starting profiles, are admitted. A confirmed prefix
+/// is historical evidence, not durable authorization. On any failure
+/// reconcile independently; unsupported intermediate prefixes require new
+/// reviewed historical witnesses and no automatic replay.
+pub fn apply_pinned<T: Transport>(
+    session: Session<T>, scope: &Scope<'_>, start: StartingProfile, target: usize,
+    timeout: Duration, cancelled: &AtomicBool,
+) -> Result<ApplyReport, Error> {
+    let (prefix, ledger, checks) = start.plan_parts();
+    if !policy::admissible(prefix, target) { return Err(Error::UnsupportedTarget); }
+    let source = sources::Sources::pinned();
+    let migrations = source.reviewed();
+    let plan = TrustedPlan::from_reviewed_sources(&migrations, prefix, target, ledger, checks)
+        .map_err(Error::Plan)?;
+    adapter::apply(session, scope, &plan, timeout, cancelled).map_err(Error::Apply)
+}
+
+/// Metadata-only exact pinned inspection for explicit reconciliation.
+/// Uses the reusable held-lock SHA-384/CRC/ledger checker. This is neither
+/// a historical schema witness nor permission to apply; no previous Report
+/// may be supplied to apply_pinned, which reauthorizes inside its own lock.
+pub fn inspect_pinned<T: Transport>(
+    session: Session<T>, scope: &Scope<'_>, timeout: Duration, cancelled: &AtomicBool,
+) -> Result<adapter::Report, adapter::Error> {
+    let source = sources::Sources::pinned();
+    let reviewed = source.reviewed();
+    let mut metadata = Vec::new();
+    for entry in &reviewed {
+        metadata.push(Migration { version: entry.version, description: entry.description,
+            source: entry.source, digest: entry.digest, spans: entry.spans });
+    }
+    adapter::inspect(session, scope, &metadata, timeout, cancelled)
+}
+
+#[test]
+fn exact_supported_start_and_target_profile() {
+    for from in 0..=23 {
+        for target in 0..=23 {
+            let expected = (from == 0 || from == 3) && (target == 3 || target == 22);
+            assert_eq!(policy::admissible(from, target), expected);
+        }
+    }
+    assert!(!policy::admissible(usize::MAX, 22));
+    assert!(!policy::admissible(3, usize::MAX));
+    let (fresh, mode, fresh_checks) = StartingProfile::AuthorizedNewEmpty.plan_parts();
+    assert_eq!(fresh, 0);
+    assert_eq!(mode, LedgerStart::InitializeEmpty);
+    assert_eq!(fresh_checks.len(), 2);
+    let (empty, mode, empty_checks) = StartingProfile::AuthorizedEmptyLedger.plan_parts();
+    assert_eq!(empty, 0);
+    assert_eq!(mode, LedgerStart::Existing);
+    assert_eq!(empty_checks.len(), 2);
+    assert_ne!(fresh_checks[1], empty_checks[1]);
+    let (old, mode, old_checks) = StartingProfile::AuthorizedOriginalThree.plan_parts();
+    assert_eq!(old, 3);
+    assert_eq!(mode, LedgerStart::Existing);
+    assert_eq!(old_checks.len(), 5);
+}
+
+#[test]
+fn entire_immutable_manifest_admission_even_for_initial_three() {
+    let source = sources::Sources::pinned();
+    let reviewed = source.reviewed();
+    assert_eq!(reviewed.len(), 22);
+    let mut bytes = 0usize;
+    let mut spans = 0usize;
+    for entry in &reviewed {
+        bytes += entry.source.len();
+        spans += entry.spans.len();
+        assert_eq!(entry.spans.len(), entry.commands.len());
+    }
+    assert_eq!(bytes, 9000);
+    assert_eq!(spans, 35);
+    for mode in [StartingProfile::AuthorizedNewEmpty, StartingProfile::AuthorizedEmptyLedger, StartingProfile::AuthorizedOriginalThree] {
+        let (prefix, ledger, checks) = mode.plan_parts();
+        for target in [3,22] {
+            assert!(TrustedPlan::from_reviewed_sources(&reviewed,prefix,target,ledger,checks).is_ok());
+        }
+    }
+}

@@ -1,0 +1,6 @@
+#![dialect(Rattle)]
+
+#[total]
+pub(super) fn admissible(prefix: usize, target: usize) -> bool
+    ensures { result ≡ ((eqb prefix 0 || eqb prefix 3) && (eqb target 3 || eqb target 22)) }
+{ (prefix == 0 || prefix == 3) && (target == 3 || target == 22) }

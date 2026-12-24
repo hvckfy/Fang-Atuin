@@ -1,0 +1,168 @@
+name: Native PostgreSQL migration first differential
+on:
+  pull_request:
+    paths:
+      - 'packages/atuin-native-migrations/**'
+      - 'fixtures/sqlx-oracle/**'
+      - 'packages/atuin-postgres-schema/fixtures/upstream-ledger.json'
+      - 'packages/atuin-postgres-schema/src/ledger.rt'
+      - '.github/workflows/native-postgres-migrations.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/atuin-native-migrations/**'
+      - 'fixtures/sqlx-oracle/**'
+      - 'packages/atuin-postgres-schema/fixtures/upstream-ledger.json'
+      - 'packages/atuin-postgres-schema/src/ledger.rt'
+      - '.github/workflows/native-postgres-migrations.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-sqlx-differential-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  reference:
+    # CI-only reference execution; never a Fang build dependency or benchmark.
+    # No pull_request_target, secrets, or writable token.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: atuinsh/atuin
+          ref: d57805f70157da858c3d7fb6644315cc7720f1dc
+          path: atuin-reference
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: hvckfy/Rattle-Fang
+          ref: 40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7
+          path: fang-native-reference
+          persist-credentials: false
+      - name: Verify exact merged Fang dependency provenance
+        run: |
+          set -euo pipefail
+          test "$(git -C fang-native-reference rev-parse HEAD)" = 40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7
+          test "$(git -C fang-native-reference rev-parse HEAD^{tree})" = a8b186d3c99d0a3793769f4119cf51c17eb6a4d8
+          test "$(git -C fang-native-reference ls-tree -r --name-only HEAD -- packages/fang-postgres packages/fang-sqlx-profile packages/fang-sqlx-postgres | wc -l)" = 52
+          test "$(grep -Fc '    commit = "40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7",' packages/atuin-native-migrations/MODULE.bazel)" = 3
+          test "$(grep -Fc '    remote = "https://github.com/hvckfy/Rattle-Fang.git",' packages/atuin-native-migrations/MODULE.bazel)" = 3
+      - name: Verify exact application, reference lockfile and 22 source files
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C atuin-reference rev-parse HEAD)" = d57805f70157da858c3d7fb6644315cc7720f1dc
+          test "$(git -C atuin-reference hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
+          python3 fixtures/sqlx-oracle/verify-source-alignment.py atuin-reference . "$EXPECTED_HEAD"
+          ref_tests=atuin-reference/crates/atuin-server/tests
+          for name in fang_sqlx_oracle.rs fang_sqlx_oracle_ledger.json fang_sqlx_oracle_spans.json; do
+            test ! -e "$ref_tests/$name"
+          done
+          cp fixtures/sqlx-oracle/fang_sqlx_oracle.rs "$ref_tests/"
+          cp packages/atuin-postgres-schema/fixtures/upstream-ledger.json "$ref_tests/fang_sqlx_oracle_ledger.json"
+          cp fixtures/sqlx-oracle/atuin-v1829-span-witness.json "$ref_tests/fang_sqlx_oracle_spans.json"
+      - name: Verify the embedded native source witness and append the isolated differential test
+        run: |
+          set -euo pipefail
+          python3 -I packages/atuin-native-migrations/fixtures/verify_embedded.py . atuin-reference
+          cat packages/atuin-native-migrations/fixtures/native_reference.rs >> atuin-reference/crates/atuin-server/tests/fang_sqlx_oracle.rs
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
+      - name: Reuse checked toolchain proofs
+        run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
+      - name: Compile and verify actual native theorem producers and fixture
+        working-directory: packages/atuin-native-migrations
+        run: |
+          set -euo pipefail
+          test "$(cat .bazelversion)" = 9.3.1
+          test "$(bazel --version)" = "bazel 9.3.1"
+          test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+          flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
+          bazel build "${flags[@]}" //:atuin_native_migrations //:migration_fixture
+          bazel test "${flags[@]}" --test_output=all //:migration_test
+          bazel aquery "${flags[@]}" --output=text 'mnemonic("RattleTheorem", outputs(".*/atuin_native_migrations[.]theorem", deps(//:atuin_native_migrations)))' > "$RUNNER_TEMP/native-migration-theorem.txt"
+          test "$(grep -Ec '^[[:space:]]*Target: ' "$RUNNER_TEMP/native-migration-theorem.txt")" = 1
+          grep -E '^[[:space:]]*Target: //:atuin_native_migrations$' "$RUNNER_TEMP/native-migration-theorem.txt"
+          query_flags=(--output=jsonproto --include_commandline=true --include_artifacts=true --include_param_files=true)
+          bazel aquery "${flags[@]}" "${query_flags[@]}" 'mnemonic("RattleVerdict",outputs(".*/migration_test_harness[.]verdict",inputs(".*/atuin_native_migrations[.]tests[.]linked-theorem",deps(//:migration_test))))' > "$RUNNER_TEMP/native-migration-test-verdict.json"
+          python3 -I fixtures/check_verdict.py test "$RUNNER_TEMP/native-migration-test-verdict.json"
+          bazel aquery "${flags[@]}" "${query_flags[@]}" 'mnemonic("RattleVerdict",outputs(".*/migration_fixture[.]verdict",inputs(".*/atuin_native_migrations[.]typing",deps(//:migration_fixture))))' > "$RUNNER_TEMP/native-migration-fixture-verdict.json"
+          python3 -I fixtures/check_verdict.py fixture "$RUNNER_TEMP/native-migration-fixture-verdict.json"
+          for verdict in bazel-bin/migration_test_harness.verdict.axioms bazel-bin/migration_fixture.verdict.axioms; do
+            if test -e "$verdict"; then test -f "$verdict" && test ! -s "$verdict"; fi
+          done
+      - name: Reject planted native application admission defects
+        run: python3 -I packages/atuin-native-migrations/fixtures/proof-mutations.py
+      - name: Build temporary exact upstream reference test (locked dependencies only)
+        working-directory: atuin-reference
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.98.0 --profile minimal
+          case "$(rustc +1.98.0 --version)" in 'rustc 1.98.0 '*) ;; *) exit 1 ;; esac
+          case "$(cargo +1.98.0 --version)" in 'cargo 1.98.0 '*) ;; *) exit 1 ;; esac
+          timeout 45m cargo +1.98.0 test --locked --jobs 2 -p atuin-server --test fang_sqlx_oracle --no-run
+          test "$(git hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
+          git diff --exit-code HEAD --
+      - name: Start separately named disposable PostgreSQL 17.6 databases
+        env:
+          POSTGRES_IMAGE: postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3
+        run: |
+          set -euo pipefail
+          cidfile="$RUNNER_TEMP/fang-atuin-native-migrations.cid"
+          test ! -e "$cidfile"
+          docker pull "$POSTGRES_IMAGE"
+          docker run --detach --cidfile "$cidfile" --name fang-atuin-native-migrations-pg \
+            --publish 127.0.0.1:15434:5432 \
+            -e POSTGRES_USER=fang_oracle -e POSTGRES_DB=postgres \
+            -e POSTGRES_HOST_AUTH_METHOD=trust "$POSTGRES_IMAGE"
+          timeout 90 bash -c 'until docker exec fang-atuin-native-migrations-pg pg_isready -h 127.0.0.1 -U fang_oracle -d postgres; do sleep 1; done'
+          test "$(docker exec fang-atuin-native-migrations-pg psql -X -U fang_oracle -d postgres -Atc 'SHOW server_version_num')" = 170006
+          for name in fang_oracle_empty fang_oracle_p03 fang_oracle_p09 fang_oracle_p13 fang_oracle_p19 fang_oracle_p21 fang_oracle_lock fang_oracle_control fang_oracle_rollback; do
+            docker exec fang-atuin-native-migrations-pg createdb -U fang_oracle "$name"
+          done
+      - name: Run actual upstream prefix creation and independent native outcome witnesses
+        working-directory: atuin-reference
+        env:
+          FANG_ATUIN_DISPOSABLE_SQLX_ORACLE: 'yes'
+          FANG_ATUIN_NATIVE_FIXTURE: ${{ github.workspace }}/packages/atuin-native-migrations/bazel-bin/migration_fixture
+        run: |
+          set -euo pipefail
+          timeout 480 cargo +1.98.0 test --locked --offline --jobs 2 -p atuin-server --test fang_sqlx_oracle native_first_differential -- --nocapture --test-threads=1
+          test "$(git hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
+          git diff --exit-code HEAD --
+      - name: Delete only this run's disposable backend
+        if: always()
+        run: |
+          set -euo pipefail
+          cidfile="$RUNNER_TEMP/fang-atuin-native-migrations.cid"
+          if test -f "$cidfile"; then
+            id="$(cat "$cidfile")"
+            [[ "$id" =~ ^[0-9a-f]{64}$ ]]
+            test "$(docker inspect --format '{{.Name}}' "$id")" = /fang-atuin-native-migrations-pg
+            docker rm -f "$id"
+            rm "$cidfile"
+          fi
