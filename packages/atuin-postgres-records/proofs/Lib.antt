@@ -4,3 +4,6 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-page_count-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-series_count-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-write_count-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-delete_count_len-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-delete_count_prefix-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-delete_count_digit-default_tactic

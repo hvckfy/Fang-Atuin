@@ -1,12 +1,14 @@
 #![dialect(Rust)]
 
-//! PostgreSQL record reads on an explicitly caller-authorized scope, not an
+//! PostgreSQL record operations on explicitly caller-authorized scopes, not an
 //! authentication mechanism, migration or startup readiness API.
 mod policy;
 mod snapshot;
 mod rows;
 mod write;
+mod reset;
 
+pub use crate::reset::{reset_store, StoreResetReport, StoreResetScope};
 pub use crate::write::{add_records, InternalUuidV7Source, WriteError, WriteReport, WriteScope, MAX_WRITE_RECORDS};
 
 use atuin_record_codec::{Record, MAX_LABEL_BYTES};

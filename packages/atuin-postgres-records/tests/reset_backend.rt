@@ -1,0 +1,89 @@
+#![dialect(Rust)]
+
+// Test executable only on the already approved disposable PG17.6 fixture.
+use atuin_postgres_records::{reset_store,next_records,series_tails,ReadScope,StoreResetScope,WriteError};
+use fang_postgres::{Connection,TransactionStatus};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+fn identity(last:u8)->[u8;16] {let mut out=[0u8;16]; out[15]=last; out}
+
+fn intact(db:&mut Connection,scope:ReadScope) {
+    let points=series_tails(db,scope).unwrap();
+    assert_eq!(points.len(),2);
+    assert!(points.iter().any(|point| point.host()==&identity(9) && point.tag()==b"history" && point.idx()==7));
+    assert!(points.iter().any(|point| point.host()==&identity(8) && point.tag()==b"kv" && point.idx()==2));
+    let history=next_records(db,scope,&identity(9),b"history",None,64).unwrap();
+    assert_eq!(history.len(),2);
+    assert_eq!(history[0].idx(),0);
+    assert_eq!(history[1].idx(),7);
+    assert_eq!(history[0].ciphertext(),b"reset fixture first");
+    let kv=next_records(db,scope,&identity(8),b"kv",None,64).unwrap();
+    assert_eq!(kv.len(),1);
+    assert_eq!(kv[0].idx(),2);
+}
+
+fn other_intact(db:&mut Connection,scope:ReadScope) {
+    let rows=next_records(db,scope,&identity(9),b"history",None,64).unwrap();
+    assert_eq!(rows.len(),1);
+    assert_eq!(rows[0].idx(),0);
+    assert_eq!(rows[0].ciphertext(),b"other tenant untouched");
+}
+
+fn main() {
+    let args:Vec<String>=std::env::args().collect();
+    assert_eq!(args.len(),2);
+    let mut db=Connection::connect_loopback_trust(15433,"fang","fang",Duration::from_secs(5)).unwrap();
+    let reset=StoreResetScope::from_trusted_user_id(88).unwrap();
+    let read=ReadScope::from_trusted_user_id(88).unwrap();
+    let other=ReadScope::from_trusted_user_id(99).unwrap();
+    db.query("SET search_path TO public, pg_catalog",&[]).unwrap();
+    db.query("SET default_transaction_isolation TO 'serializable'",&[]).unwrap();
+    db.query("SET default_transaction_read_only TO on",&[]).unwrap();
+    let before=db.query("SHOW search_path",&[]).unwrap();
+    let isolation=db.query("SHOW transaction_isolation",&[]).unwrap();
+    let read_only=db.query("SHOW transaction_read_only",&[]).unwrap();
+    let rls=db.query("SHOW row_security",&[]).unwrap();
+
+    intact(&mut db,read);
+    other_intact(&mut db,other);
+    match args[1].as_str() {
+        "cancel"=>{
+            assert_eq!(reset_store(&mut db,reset,&AtomicBool::new(true)),Err(WriteError::Cancelled));
+            intact(&mut db,read);
+        }
+        "fault"=>{
+            // A temporary synthetic trigger raises on one targeted row; the
+            // actual DB statement/transaction must leave all three intact.
+            assert_eq!(reset_store(&mut db,reset,&AtomicBool::new(false)),Err(WriteError::Backend));
+            intact(&mut db,read);
+        }
+        "rls"=>{
+            db.query("SET ROLE reset_operator",&[]).unwrap();
+            assert_eq!(reset_store(&mut db,reset,&AtomicBool::new(false)),Err(WriteError::Backend));
+            db.query("RESET ROLE",&[]).unwrap();
+            intact(&mut db,read);
+        }
+        "exact"=>{
+            let report=reset_store(&mut db,reset,&AtomicBool::new(false)).unwrap();
+            assert_eq!(report.deleted(),3);
+            assert!(series_tails(&mut db,read).unwrap().is_empty());
+            assert!(next_records(&mut db,read,&identity(9),b"history",None,64).unwrap().is_empty());
+            assert!(next_records(&mut db,read,&identity(8),b"kv",None,64).unwrap().is_empty());
+            let repeated=reset_store(&mut db,reset,&AtomicBool::new(false)).unwrap();
+            assert_eq!(repeated.deleted(),0);
+        }
+        _=>panic!("invalid disposable reset fixture case"),
+    }
+    other_intact(&mut db,other);
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    assert_eq!(db.query("SHOW search_path",&[]).unwrap(),before);
+    assert_eq!(db.query("SHOW transaction_isolation",&[]).unwrap(),isolation);
+    assert_eq!(db.query("SHOW transaction_read_only",&[]).unwrap(),read_only);
+    assert_eq!(db.query("SHOW row_security",&[]).unwrap(),rls);
+    db.begin().unwrap();
+    assert_eq!(reset_store(&mut db,reset,&AtomicBool::new(false)),Err(WriteError::SessionState));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::InTransaction));
+    db.rollback().unwrap();
+    db.close().unwrap();
+}

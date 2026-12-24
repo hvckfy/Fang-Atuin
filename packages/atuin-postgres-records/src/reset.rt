@@ -1,0 +1,82 @@
+#![dialect(Rust)]
+
+//! Explicit single-user store reset only. No account deletion, history or
+//! session mutations, authorization, HTTP route, or deployment startup hook.
+use fang_postgres::{Parameter, QueryResult, Session, TransactionStatus, Transport};
+use std::sync::atomic::AtomicBool;
+use super::{policy,write,WriteError};
+
+/// A separately authorized destructive scope. Caller must independently
+/// authenticate the user and obtain reset permission, not merely permission
+/// to upload records. Never construct from submitted identity.
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub struct StoreResetScope { user_id:i64 }
+
+impl StoreResetScope {
+    pub fn from_trusted_user_id(user_id:i64)->Result<Self,WriteError> {
+        if user_id<=0 {return Err(WriteError::Scope);}
+        Ok(Self{user_id})
+    }
+}
+
+/// Internal database acknowledgment only; the upstream HTTP route returns
+/// empty success and is not implemented here.
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+pub struct StoreResetReport { deleted:u64 }
+
+impl StoreResetReport {
+    pub fn deleted(&self)->u64 {self.deleted}
+}
+
+// Matches the stable PostgreSQL ordinal dialect's user-scoped DELETE,
+// with explicit schema qualification and the ID as a typed bound value.
+const DELETE_SQL:&str="DELETE FROM public.store WHERE user_id = $1";
+
+pub(super) fn delete_count(result:&QueryResult)->Result<u64,WriteError> {
+    if !result.rows.is_empty() || !result.columns.is_empty() || !result.command.starts_with(b"DELETE ") {
+        return Err(WriteError::UnexpectedResult);
+    }
+    let bytes=&result.command[7..];
+    if !policy::delete_count_len(bytes.len()) {return Err(WriteError::UnexpectedResult);}
+    if !policy::delete_count_prefix(bytes.len(),bytes[0]==b'0')
+        || !bytes.iter().all(|b| policy::delete_count_digit(*b)) {
+        return Err(WriteError::UnexpectedResult);
+    }
+    // Existing standard-library exact decimal parsing; no floating point,
+    // manual overflow/truncation, unbounded digit scan, or returned raw tag.
+    let text=std::str::from_utf8(bytes).map_err(|_| WriteError::UnexpectedResult)?;
+    text.parse::<u64>().map_err(|_| WriteError::UnexpectedResult)
+}
+
+fn inside<T:Transport>(db:&mut Session<T>,scope:StoreResetScope,cancelled:&AtomicBool)
+    ->Result<StoreResetReport,WriteError> {
+    write::configure(db,cancelled)?;
+    let result=write::query(db,DELETE_SQL,&[Parameter::I64(scope.user_id)],cancelled)?;
+    let deleted=delete_count(&result)?;
+    write::check_cancelled(cancelled)?;
+    Ok(StoreResetReport{deleted})
+}
+
+/// Explicitly reset only the authorized caller's record store in one
+/// transaction. Does not remove users, history or sessions. The caller must
+/// establish the compatible trusted schema and transport first.
+/// No partial batching, no guarantee against concurrent later uploads;
+/// no automatic retry after CommitUnknown. Cooperative cancellation may
+/// only roll back at observed checks before COMMIT is sent.
+pub fn reset_store<T:Transport>(db:&mut Session<T>,scope:StoreResetScope,cancelled:&AtomicBool)
+    ->Result<StoreResetReport,WriteError> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
+    write::check_cancelled(cancelled)?;
+    write::begin(db)?;
+    match inside(db,scope,cancelled) {
+        Ok(report)=>{
+            if write::check_cancelled(cancelled).is_err() {
+                write::rollback(db)?;
+                return Err(WriteError::Cancelled);
+            }
+            write::commit_transaction(db)?;
+            Ok(report)
+        }
+        Err(error)=>{write::rollback(db)?; Err(error)}
+    }
+}

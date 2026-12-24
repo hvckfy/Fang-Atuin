@@ -14,3 +14,20 @@ pub(super) fn series_count(count: usize) -> bool
 pub(super) fn write_count(batch: usize) -> bool
     ensures { result ≡ leb batch 128 }
 { batch <= 128 }
+
+// PostgreSQL's command row count is an unsigned 64-bit decimal. This
+// predicate bounds the spelling inspected by the store reset adapter.
+#[total]
+pub(super) fn delete_count_len(size: usize) -> bool
+    ensures { result ≡ (leb 1 size && leb size 20) }
+{ 1 <= size && size <= 20 }
+
+#[total]
+pub(super) fn delete_count_prefix(size: usize, leading_zero: bool) -> bool
+    ensures { result ≡ cond leading_zero (leb size 1) true }
+{ if leading_zero { size <= 1 } else { true } }
+
+#[total]
+pub(super) fn delete_count_digit(byte: u8) -> bool
+    ensures { result ≡ (leb 48 byte && leb byte 57) }
+{ b'0' <= byte && byte <= b'9' }
