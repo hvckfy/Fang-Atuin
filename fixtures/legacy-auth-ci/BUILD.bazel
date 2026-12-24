@@ -6,6 +6,7 @@ rattle_binary(
     name = "legacy_auth_fixture",
     root = "src/main.rt",
     srcs = ["src/main.rt", "src/policy.rt"],
+    const_eval = True,
     deps = [
         "@fang_postgres//:fang_postgres",
         "@fang_postgres_secure//:fang_postgres_secure",
