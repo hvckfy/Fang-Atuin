@@ -100,6 +100,50 @@ drift 'DROP INDEX public.record_uniq; CREATE UNIQUE INDEX record_uniq ON public.
 drift 'DROP INDEX public.record_uniq; CREATE UNIQUE INDEX record_uniq ON public.store(user_id,host,tag COLLATE pg_catalog."C",idx)' 'DROP INDEX public.record_uniq; CREATE UNIQUE INDEX record_uniq ON public.store(user_id,host,tag,idx)'
 drift 'ALTER TABLE public.store ALTER COLUMN tag TYPE text COLLATE pg_catalog."C"' 'ALTER TABLE public.store ALTER COLUMN tag TYPE text COLLATE pg_catalog."default"'
 
+
+# Account/session catalog drift. The pinned users migration deliberately
+# leaves verified_at as the sixth dropped slot; sessions has no tombstone.
+test "$(sql -Atc "SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute WHERE attrelid='public.users'::pg_catalog.regclass AND attnum=6 AND attisdropped AND atttypid=0")" = 1
+test "$(sql -Atc "SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute WHERE attrelid='public.sessions'::pg_catalog.regclass AND attnum>0 AND attisdropped")" = 0
+"$fixture" exact
+drift 'ALTER TABLE public.users DROP CONSTRAINT users_pkey' 'ALTER TABLE public.users ADD CONSTRAINT users_pkey PRIMARY KEY(id)'
+drift 'ALTER TABLE public.users DROP CONSTRAINT users_username_key' 'ALTER TABLE public.users ADD CONSTRAINT users_username_key UNIQUE(username)'
+drift 'ALTER TABLE public.users DROP CONSTRAINT users_email_key' 'ALTER TABLE public.users ADD CONSTRAINT users_email_key UNIQUE(email)'
+drift 'ALTER TABLE public.users DROP CONSTRAINT users_password_key' 'ALTER TABLE public.users ADD CONSTRAINT users_password_key UNIQUE(password)'
+drift 'ALTER TABLE public.sessions DROP CONSTRAINT sessions_pkey' 'ALTER TABLE public.sessions ADD CONSTRAINT sessions_pkey PRIMARY KEY(id)'
+drift 'ALTER TABLE public.sessions DROP CONSTRAINT sessions_token_key' 'ALTER TABLE public.sessions ADD CONSTRAINT sessions_token_key UNIQUE(token)'
+drift 'ALTER TABLE public.users DROP CONSTRAINT users_username_key; ALTER TABLE public.users ADD CONSTRAINT users_username_key UNIQUE(username) DEFERRABLE INITIALLY DEFERRED' 'ALTER TABLE public.users DROP CONSTRAINT users_username_key; ALTER TABLE public.users ADD CONSTRAINT users_username_key UNIQUE(username)'
+drift 'DROP INDEX public.username_unique_idx' 'CREATE UNIQUE INDEX username_unique_idx ON public.users(LOWER(username))'
+drift 'DROP INDEX public.email_unique_idx; CREATE UNIQUE INDEX email_unique_idx ON public.users(UPPER(email))' 'DROP INDEX public.email_unique_idx; CREATE UNIQUE INDEX email_unique_idx ON public.users(LOWER(email))'
+drift 'DROP INDEX public.username_unique_idx; CREATE UNIQUE INDEX username_unique_idx ON public.users(LOWER(email))' 'DROP INDEX public.username_unique_idx; CREATE UNIQUE INDEX username_unique_idx ON public.users(LOWER(username))'
+drift 'DROP INDEX public.username_unique_idx; CREATE UNIQUE INDEX username_unique_idx ON public.users(LOWER(username) COLLATE pg_catalog."C")' 'DROP INDEX public.username_unique_idx; CREATE UNIQUE INDEX username_unique_idx ON public.users(LOWER(username))'
+drift 'CREATE INDEX extra_users_idx ON public.users(created_at)' 'DROP INDEX public.extra_users_idx'
+drift 'ALTER TABLE public.sessions ADD CONSTRAINT fixture_account_fk FOREIGN KEY(user_id) REFERENCES public.users(id)' 'ALTER TABLE public.sessions DROP CONSTRAINT fixture_account_fk'
+drift 'CREATE TABLE public.session_reference(target bigint REFERENCES public.sessions(id) ON DELETE CASCADE)' 'DROP TABLE public.session_reference'
+drift 'ALTER TABLE public.users ENABLE ROW LEVEL SECURITY' 'ALTER TABLE public.users DISABLE ROW LEVEL SECURITY'
+drift 'CREATE POLICY fixture_session_policy ON public.sessions USING (false)' 'DROP POLICY fixture_session_policy ON public.sessions'
+drift 'CREATE RULE fixture_account_rule AS ON DELETE TO public.users DO INSTEAD NOTHING' 'DROP RULE fixture_account_rule ON public.users'
+sql <<'SQL'
+CREATE FUNCTION public.fixture_session_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN OLD; END; $$;
+CREATE TRIGGER fixture_session_delete BEFORE DELETE ON public.sessions FOR EACH ROW EXECUTE FUNCTION public.fixture_session_trigger();
+ALTER TABLE public.sessions DISABLE TRIGGER fixture_session_delete;
+SQL
+"$fixture" catalog
+sql <<'SQL'
+DROP TRIGGER fixture_session_delete ON public.sessions;
+DROP FUNCTION public.fixture_session_trigger();
+SQL
+"$fixture" exact
+drift 'ALTER TABLE public.users ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP' 'ALTER TABLE public.users ALTER COLUMN created_at SET DEFAULT now()'
+drift 'ALTER TABLE public.users ALTER COLUMN id DROP DEFAULT' "ALTER TABLE public.users ALTER COLUMN id SET DEFAULT nextval('public.users_id_seq'::regclass)"
+drift "ALTER TABLE public.sessions ALTER COLUMN user_id SET DEFAULT nextval('public.sessions_user_id_seq'::regclass)" 'ALTER TABLE public.sessions ALTER COLUMN user_id DROP DEFAULT'
+drift 'ALTER SEQUENCE public.users_id_seq INCREMENT BY 2' 'ALTER SEQUENCE public.users_id_seq INCREMENT BY 1'
+drift 'ALTER SEQUENCE public.sessions_id_seq CACHE 2' 'ALTER SEQUENCE public.sessions_id_seq CACHE 1'
+drift 'ALTER SEQUENCE public.sessions_user_id_seq OWNED BY NONE' 'ALTER SEQUENCE public.sessions_user_id_seq OWNED BY public.sessions.user_id'
+drift 'CREATE SEQUENCE public.extra_users_seq OWNED BY public.users.id' 'DROP SEQUENCE public.extra_users_seq'
+drift 'CREATE TABLE public.users_child() INHERITS (public.users)' 'DROP TABLE public.users_child'
+drift 'ALTER TABLE public.sessions ALTER COLUMN token TYPE varchar(128) COLLATE pg_catalog."C"' 'ALTER TABLE public.sessions ALTER COLUMN token TYPE varchar(128) COLLATE pg_catalog."default"'
+
 # Run the additional-domain negative last: dropping the column leaves a
 # physical pg_attribute tombstone. The intentionally strict exact-migration
 # profile must reject both the extra live column and its dropped slot.
