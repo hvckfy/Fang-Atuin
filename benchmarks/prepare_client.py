@@ -16,4 +16,5 @@ replace_once('if _, err := io.ReadFull(response.Body, data); err != nil {', '''i
     }
     if _, err := io.ReadFull(response.Body, data); err != nil {''')
 replace_once('if plan != nil {\n\t\tout.CPUNS = processCPU() - cpu\n\t}', 'out.CPUNS = processCPU() - cpu')
-Path(sys.argv[2]).write_text(source)
+Path(sys.argv[2]).write_text("// Temporary adaptation of Rattle-Fang benchmark client c5d498f.\n"
+    "// SPDX-License-Identifier: Apache-2.0\n" + source)

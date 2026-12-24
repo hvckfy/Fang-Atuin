@@ -1,10 +1,10 @@
 name: Fang-Atuin CI
 on:
   pull_request:
-    paths: ['src/**', 'cmd/**', 'tests/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
+    paths: ['src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
   push:
     branches: [main]
-    paths: ['src/**', 'cmd/**', 'tests/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
+    paths: ['src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
   workflow_dispatch:
 
 permissions:
@@ -46,3 +46,25 @@ jobs:
           bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:health_test
       - name: Exercise the actual command over loopback HTTP
         run: bash tests/health.sh
+  benchmark_harness:
+    # Accounting/syntax and immutable source-anchor checks only, no benchmark.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          python3 -I -m py_compile benchmarks/health.py benchmarks/prepare_client.py benchmarks/test_health.py
+          python3 -I -m unittest discover -s benchmarks -p test_health.py
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: hvckfy/Rattle-Fang
+          ref: c5d498fbbc7fc35e201fe0165bd4201da0b2f571
+          path: fang-reference
+          persist-credentials: false
+      - run: |
+          test "$(git -C fang-reference rev-parse HEAD)" = c5d498fbbc7fc35e201fe0165bd4201da0b2f571
+          python3 -I benchmarks/prepare_client.py fang-reference/benchmarks/client/main.go "$RUNNER_TEMP/health-client.go"
+          grep -q 'case "atuin-health"' "$RUNNER_TEMP/health-client.go"

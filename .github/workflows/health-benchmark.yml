@@ -55,6 +55,7 @@ jobs:
       - name: Adapt pinned comparison client
         run: |
           test "$(git -C fang-reference rev-parse HEAD)" = c5d498fbbc7fc35e201fe0165bd4201da0b2f571
+          cp fang-reference/LICENSE "$RUNNER_TEMP/health-client-LICENSE"
           python3 -I benchmarks/prepare_client.py fang-reference/benchmarks/client/main.go "$RUNNER_TEMP/health-client.go"
           GOTOOLCHAIN=local GOPROXY=off go build -trimpath -o "$RUNNER_TEMP/health-client" "$RUNNER_TEMP/health-client.go"
       - name: Obtain exact upstream comparison target (CI only)
