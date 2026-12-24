@@ -1,0 +1,47 @@
+#![dialect(Rust)]
+
+//! Initial standalone HTTP witness. Not an Atuin sync implementation.
+use fang::{App, ApplicationError, Response, Status};
+use std::io;
+
+pub const REFERENCE_VERSION: &[u8] = b"18.29.0";
+pub const HEALTH_BODY: &[u8] = b"{\"status\":\"healthy\"}";
+
+fn health() -> Result<Response, ApplicationError> {
+    let mut response = Response::json(Status::Ok, HEALTH_BODY.to_vec())
+        .map_err(|_| ApplicationError::Internal)?;
+    response.add_header(b"Atuin-Version", REFERENCE_VERSION)
+        .map_err(|_| ApplicationError::Internal)?;
+    response.add_header(b"X-Clacks-Overhead", b"GNU Terry Pratchett, Kris Nova")
+        .map_err(|_| ApplicationError::Internal)?;
+    Ok(response)
+}
+
+pub fn application() -> io::Result<App> {
+    let mut app = App::new();
+    app.get(b"/healthz", |_, _| health())?;
+    app.head(b"/healthz", |_, _| health())?;
+    Ok(app)
+}
+
+#[test]
+fn health_contract_and_unimplemented_sync() {
+    use fang::testing::exchange;
+    let router = application().unwrap().into_router().unwrap();
+    let data = exchange(&router, b"GET /healthz HTTP/1.1\r\nHost:x\r\n\r\n").unwrap();
+    let text = std::str::from_utf8(&data).unwrap();
+    assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(text.contains("Content-Type: application/json\r\n"));
+    assert!(text.contains("Atuin-Version: 18.29.0\r\n"));
+    assert!(text.contains("X-Clacks-Overhead: GNU Terry Pratchett, Kris Nova\r\n"));
+    assert!(text.ends_with("\r\n\r\n{\"status\":\"healthy\"}"));
+    let head = exchange(&router, b"HEAD /healthz HTTP/1.1\r\nHost:x\r\n\r\n").unwrap();
+    let text = std::str::from_utf8(&head).unwrap();
+    assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(text.ends_with("\r\n\r\n"));
+    for path in ["/api/v0/capabilities", "/api/v0/record", "/login"] {
+        let request = format!("GET {} HTTP/1.1\r\nHost:x\r\n\r\n", path);
+        let reply = exchange(&router, request.as_bytes()).unwrap();
+        assert!(reply.starts_with(b"HTTP/1.1 404"));
+    }
+}
