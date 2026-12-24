@@ -1,0 +1,156 @@
+use super::*;
+
+fn rows() -> Vec<Vec<Field>> {
+    ledger::EXPECTED.iter().map(|(version,digest)| vec![
+        Field::I64(*version), Field::Bool(true), Field::Bytes(digest.to_vec()),
+    ]).collect()
+}
+
+#[test]
+fn exact_and_historical_ledger_prefix() {
+    let full=rows();
+    assert_eq!(validate_ledger(&full),Ok(22));
+    for n in 0..22 { assert_eq!(validate_ledger(&full[..n]),Ok(n)); }
+    assert!(policy::ledger_count(22));
+    assert!(!policy::ledger_count(23));
+    assert!(!policy::ledger_count(usize::MAX));
+}
+
+#[test]
+fn rejects_dirty_missing_sequence_digest_and_future_migration() {
+    let mut dirty=rows(); dirty[0][1]=Field::Bool(false);
+    assert_eq!(validate_ledger(&dirty),Err(Error::DirtyLedger));
+    let mut drift=rows(); drift[9][2]=Field::Bytes(vec![0u8;48]);
+    assert_eq!(validate_ledger(&drift),Err(Error::LedgerMismatch));
+    let mut missing=rows(); missing.remove(0);
+    assert_eq!(validate_ledger(&missing),Err(Error::LedgerMismatch));
+    let mut extra=rows(); let mut duplicate=rows(); extra.push(duplicate.pop().unwrap());
+    assert_eq!(validate_ledger(&extra),Err(Error::LedgerMismatch));
+    let mut malformed=rows(); malformed[0][2]=Field::Bytes(vec![0u8;47]);
+    assert_eq!(validate_ledger(&malformed),Err(Error::LedgerMismatch));
+}
+
+
+// Scripted PostgreSQL wire-state negatives exercise the actual Session API,
+// not a duplicate transaction model. Only test code has this authenticator.
+use fang_postgres::{AuthResponse, Authenticator};
+use std::io;
+use std::time::Duration;
+
+struct FixtureAuth;
+impl Authenticator for FixtureAuth {
+    fn respond(&mut self, body: &[u8]) -> Result<AuthResponse, fang_postgres::Error> {
+        if body == b"\0\0\0\0" { Ok(AuthResponse::Complete) }
+        else { Err(fang_postgres::Error::AuthenticationFailed) }
+    }
+}
+
+struct ScriptedPeer {
+    bytes: Vec<u8>,
+    pos: usize,
+    writes: usize,
+    commands: Vec<&'static [u8]>,
+}
+
+impl Transport for ScriptedPeer {
+    fn read_with_timeout(&mut self, buffer: &mut [u8], _: Duration) -> io::Result<usize> {
+        let n=buffer.len().min(self.bytes.len()-self.pos);
+        buffer[..n].copy_from_slice(&self.bytes[self.pos..self.pos+n]);
+        self.pos+=n;
+        Ok(n)
+    }
+    fn write_with_timeout(&mut self, bytes: &[u8], _: Duration) -> io::Result<usize> {
+        // One startup write, then the unnamed Parse frame containing exact SQL.
+        if self.writes>0 {
+            let expected=self.commands[self.writes-1];
+            assert!(bytes.len()>6+expected.len());
+            assert_eq!(bytes[0],b'P');
+            assert_eq!(&bytes[6..6+expected.len()],expected);
+            assert_eq!(bytes[6+expected.len()],0);
+        }
+        self.writes+=1;
+        Ok(bytes.len())
+    }
+}
+
+fn frame(bytes: &mut Vec<u8>, tag: u8, payload: &[u8]) {
+    bytes.push(tag);
+    bytes.extend_from_slice(&((payload.len()+4) as u32).to_be_bytes());
+    bytes.extend_from_slice(payload);
+}
+
+fn command(bytes: &mut Vec<u8>, name: &[u8], status: u8) {
+    frame(bytes,b'1',b"");
+    frame(bytes,b'2',b"");
+    frame(bytes,b'n',b"");
+    frame(bytes,b'C',name);
+    frame(bytes,b'Z',&[status]);
+}
+
+fn sql_error(bytes: &mut Vec<u8>, status: u8) {
+    frame(bytes,b'E',b"SERROR\0VERROR\0C25000\0Mfixture transaction error\0\0");
+    frame(bytes,b'Z',&[status]);
+}
+
+fn peer(bytes: Vec<u8>, commands: Vec<&'static [u8]>) -> Session<ScriptedPeer> {
+    let mut input=b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I".to_vec();
+    input.extend_from_slice(&bytes);
+    Session::authenticate(ScriptedPeer{bytes:input,pos:0,writes:0,commands},
+        "fixture","fixture",&mut FixtureAuth,Duration::from_secs(5),Duration::from_secs(5)).unwrap()
+}
+
+const SET_SNAPSHOT: &[u8] = b"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY";
+
+#[test]
+fn begin_errors_restore_idle_or_require_discard() {
+    // A recoverable BEGIN failure leaving Idle must not send ROLLBACK.
+    let mut bytes=Vec::new();
+    sql_error(&mut bytes,b'I');
+    let mut db=peer(bytes,vec![b"BEGIN"]);
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::Backend));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    // Both open and failed transaction states must consume a rollback.
+    for state in [b'T',b'E'] {
+        let mut bytes=Vec::new();
+        sql_error(&mut bytes,state);
+        command(&mut bytes,b"ROLLBACK\0",b'I');
+        let mut db=peer(bytes,vec![b"BEGIN",b"ROLLBACK"]);
+        assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::Backend));
+        assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    }
+    let mut bytes=Vec::new();
+    sql_error(&mut bytes,b'E');
+    sql_error(&mut bytes,b'E');
+    let mut db=peer(bytes,vec![b"BEGIN",b"ROLLBACK"]);
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::Finish));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Failed));
+    let mut db=peer(Vec::new(),vec![b"BEGIN"]);
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::Finish));
+    assert_eq!(db.transaction_status(),None);
+}
+
+#[test]
+fn set_transaction_requires_open_snapshot() {
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    command(&mut bytes,b"SET\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",SET_SNAPSHOT]);
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::Finish));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    sql_error(&mut bytes,b'E');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,b"ROLLBACK"]);
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::Backend));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    command(&mut bytes,b"SET\0",b'E');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let mut db=peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,b"ROLLBACK"]);
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::Finish));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}

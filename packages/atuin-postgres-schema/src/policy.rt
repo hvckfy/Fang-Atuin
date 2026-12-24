@@ -1,0 +1,7 @@
+#![dialect(Rattle)]
+
+// Accept no more rows than the exact pinned migration sequence.
+#[total]
+pub(super) fn ledger_count(rows: usize) -> bool
+    ensures { result ≡ leb rows 22 }
+{ rows <= 22 }

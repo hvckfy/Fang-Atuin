@@ -1,0 +1,42 @@
+#![dialect(Rust)]
+
+// Test executable only. The hosted fixture provisions an isolated loopback
+// trust database; no application or public listener invokes this entry point.
+use atuin_postgres_schema::{verify, Error, Profile, Report};
+use fang_postgres::{Connection, TransactionStatus};
+use std::time::Duration;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    assert_eq!(args.len(),2);
+    let mut db=Connection::connect_loopback_trust(15432,"fang","fang",Duration::from_secs(5)).unwrap();
+    if args[1].as_str()=="rls" { db.query("SET ROLE schema_reader",&[]).unwrap(); }
+    db.query("SET search_path TO public, pg_catalog",&[]).unwrap();
+    db.query("SET default_transaction_isolation TO 'serializable'",&[]).unwrap();
+    let before=db.query("SHOW search_path",&[]).unwrap();
+    let before_isolation=db.query("SHOW transaction_isolation",&[]).unwrap();
+    let before_read_only=db.query("SHOW transaction_read_only",&[]).unwrap();
+    let before_rls=db.query("SHOW row_security",&[]).unwrap();
+    let result=verify(&mut db,Profile::PublicV1829);
+    match args[1].as_str() {
+        "exact" => assert_eq!(result,Ok(Report::LedgerAndCatalogSlice)),
+        "missing-ledger" => assert_eq!(result,Err(Error::MissingLedger)),
+        "prefix" => assert_eq!(result,Ok(Report::Incomplete(21))),
+        "dirty" => assert_eq!(result,Err(Error::DirtyLedger)),
+        "mismatch" => assert_eq!(result,Err(Error::LedgerMismatch)),
+        "rls" => assert_eq!(result,Err(Error::Backend)),
+        "catalog" => assert_eq!(result,Err(Error::CatalogMismatch)),
+        _ => panic!("invalid disposable fixture case"),
+    }
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    assert_eq!(db.query("SHOW search_path",&[]).unwrap(),before);
+    assert_eq!(db.query("SHOW transaction_isolation",&[]).unwrap(),before_isolation);
+    assert_eq!(db.query("SHOW transaction_read_only",&[]).unwrap(),before_read_only);
+    assert_eq!(db.query("SHOW row_security",&[]).unwrap(),before_rls);
+    if args[1].as_str()=="rls" { db.query("RESET ROLE",&[]).unwrap(); }
+    db.begin().unwrap();
+    assert_eq!(verify(&mut db,Profile::PublicV1829),Err(Error::SessionState));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::InTransaction));
+    db.rollback().unwrap();
+    db.close().unwrap();
+}
