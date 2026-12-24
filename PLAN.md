@@ -12,6 +12,10 @@ Compatibility baseline: [Atuin v18.29.0](https://github.com/atuinsh/atuin/releas
 
 The [exact protocol compatibility contract](docs/COMPATIBILITY.md) and [fixture corpus](fixtures/compatibility-cases.json) specify the stage 1 acceptance inventory and the cases to implement in stages 2–5. The definitions are inert; no route, backend, authentication or CLI compatibility is established merely by documenting it.
 
+## Stage 2 progress
+
+The [optional read-only PostgreSQL schema snapshot](packages/atuin-postgres-schema/README.md) is the first slice of #3: exact SQLx migration ledger checksums, finite ledger length and a selected catalog witness. The proposed ordinary CI runs the production scalar proof, negative proof mutations, unit/wire-state tests and independently seeded disposable PostgreSQL 17.6 drift controls. Hosted evidence is pending. The legacy schema fixture, complete constraint/index/default verification, explicit authentic transport, migration execution and upgrade-path evidence, typed encrypted record storage, user-scoped transaction semantics and unchanged-client integration remain open; the [compatibility contract](docs/COMPATIBILITY.md) and its inert fixture corpus still govern the eventual full acceptance. This package is not a readiness hook and does not change benchmark gates.
+
 ## Benchmark policy
 
 Run ordinary CI and applicable proof, unit, protocol and independent integration tests for every change. Do not start benchmarks on ordinary pull requests or pushes. Run stage 1, 3 and 5 calibration/comparison through explicit milestone workflow dispatch or a separately approved, dedicated label-triggered run only; preserve exact head, source/backend/toolchain pins, resource controls and raw artifacts. Stage 1 is not an application performance result. See [health calibration methodology](benchmarks/README.md).

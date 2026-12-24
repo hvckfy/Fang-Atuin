@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test", "rattle_binary")
+rattle_library(
+    name = "atuin_postgres_schema",
+    deps = ["@fang_postgres//:fang_postgres", "@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)
+rattle_test(name = "schema_test", crate = ":atuin_postgres_schema")
+rattle_binary(
+    name = "schema_fixture",
+    root = "tests/backend.rt",
+    srcs = ["tests/backend.rt"],
+    deps = [":atuin_postgres_schema", "@fang_postgres//:fang_postgres", "@rattle//library/std"],
+)

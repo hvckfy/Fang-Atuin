@@ -1,0 +1,95 @@
+#![dialect(Rust)]
+
+use fang_postgres::Field;
+use super::Error;
+
+pub(super) const COLUMNS_SQL: &str = "SELECT c.relname::pg_catalog.text, a.attname::pg_catalog.text, t.typname::pg_catalog.text, tn.nspname::pg_catalog.text, t.oid::pg_catalog.int4, a.atttypmod, a.attnotnull FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid JOIN pg_catalog.pg_type t ON t.oid=a.atttypid JOIN pg_catalog.pg_namespace tn ON tn.oid=t.typnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relname IN ('_sqlx_migrations','history','sessions','store','users') AND a.attnum>0 AND NOT a.attisdropped ORDER BY c.relname::pg_catalog.text COLLATE pg_catalog.\"C\", a.attnum LIMIT 34";
+
+// Inspect the actual index flags and key order, without reading record rows.
+pub(super) const INDEX_SQL: &str = "SELECT i.indisunique, i.indisvalid, i.indisready, i.indpred IS NULL, i.indexprs IS NULL, i.indnatts::pg_catalog.int4, i.indnkeyatts::pg_catalog.int4, pg_catalog.pg_get_indexdef(i.indexrelid,1,true), pg_catalog.pg_get_indexdef(i.indexrelid,2,true), pg_catalog.pg_get_indexdef(i.indexrelid,3,true), pg_catalog.pg_get_indexdef(i.indexrelid,4,true) FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class tbl ON tbl.oid=i.indrelid JOIN pg_catalog.pg_namespace n ON n.oid=tbl.relnamespace JOIN pg_catalog.pg_class idx ON idx.oid=i.indexrelid WHERE n.nspname='public' AND tbl.relname='store' AND tbl.relkind='r' AND idx.relname='record_uniq' LIMIT 2";
+
+const EXPECTED_COLUMNS: [(&[u8], &[u8], &[u8], i32, i32, bool); 33] = [
+    (b"_sqlx_migrations", b"version", b"int8", 20, -1, true),
+    (b"_sqlx_migrations", b"description", b"text", 25, -1, true),
+    (b"_sqlx_migrations", b"installed_on", b"timestamptz", 1184, -1, true),
+    (b"_sqlx_migrations", b"success", b"bool", 16, -1, true),
+    (b"_sqlx_migrations", b"checksum", b"bytea", 17, -1, true),
+    (b"_sqlx_migrations", b"execution_time", b"int8", 20, -1, true),
+    (b"history", b"id", b"int8", 20, -1, true),
+    (b"history", b"client_id", b"text", 25, -1, true),
+    (b"history", b"user_id", b"int8", 20, -1, true),
+    (b"history", b"hostname", b"text", 25, -1, true),
+    (b"history", b"timestamp", b"timestamp", 1114, -1, true),
+    (b"history", b"data", b"text", 25, -1, true),
+    (b"history", b"created_at", b"timestamp", 1114, -1, true),
+    (b"history", b"deleted_at", b"timestamp", 1114, -1, false),
+    (b"sessions", b"id", b"int8", 20, -1, true),
+    (b"sessions", b"user_id", b"int8", 20, -1, true),
+    (b"sessions", b"token", b"varchar", 1043, 132, true),
+    (b"store", b"id", b"uuid", 2950, -1, true),
+    (b"store", b"client_id", b"uuid", 2950, -1, true),
+    (b"store", b"host", b"uuid", 2950, -1, true),
+    (b"store", b"idx", b"int8", 20, -1, true),
+    (b"store", b"timestamp", b"int8", 20, -1, true),
+    (b"store", b"version", b"text", 25, -1, true),
+    (b"store", b"tag", b"text", 25, -1, true),
+    (b"store", b"data", b"text", 25, -1, true),
+    (b"store", b"cek", b"text", 25, -1, true),
+    (b"store", b"user_id", b"int8", 20, -1, true),
+    (b"store", b"created_at", b"timestamp", 1114, -1, true),
+    (b"users", b"id", b"int8", 20, -1, true),
+    (b"users", b"username", b"varchar", 1043, 36, true),
+    (b"users", b"email", b"varchar", 1043, 132, true),
+    (b"users", b"password", b"varchar", 1043, 132, true),
+    (b"users", b"created_at", b"timestamp", 1114, -1, true),
+];
+
+pub(super) fn validate_columns(rows: &[Vec<Field>]) -> Result<(), Error> {
+    if rows.len() != EXPECTED_COLUMNS.len() { return Err(Error::CatalogMismatch); }
+    for (row, &(table, name, ty, oid, modifier, required)) in rows.iter().zip(EXPECTED_COLUMNS.iter()) {
+        match row.as_slice() {
+            [Field::Text(r_table), Field::Text(r_name), Field::Text(r_ty), Field::Text(r_namespace), Field::I32(r_oid), Field::I32(r_modifier), Field::Bool(r_required)]
+                if r_table.as_slice() == table && r_name.as_slice() == name && r_ty.as_slice() == ty
+                    && r_namespace.as_slice() == b"pg_catalog" && *r_oid == oid
+                    && *r_modifier == modifier && *r_required == required => {},
+            _ => return Err(Error::CatalogMismatch),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_index(rows: &[Vec<Field>]) -> Result<(), Error> {
+    match rows {
+        [row] => match row.as_slice() {
+            [Field::Bool(true), Field::Bool(true), Field::Bool(true), Field::Bool(true), Field::Bool(true),
+                Field::I32(4), Field::I32(4), Field::Text(user), Field::Text(host), Field::Text(tag), Field::Text(idx)]
+                if user.as_slice() == b"user_id" && host.as_slice() == b"host"
+                    && tag.as_slice() == b"tag" && idx.as_slice() == b"idx" => Ok(()),
+            _ => Err(Error::CatalogMismatch),
+        },
+        _ => Err(Error::CatalogMismatch),
+    }
+}
+
+#[test]
+fn strict_catalog_shape_and_index_columns() {
+    let mut rows: Vec<Vec<Field>> = EXPECTED_COLUMNS.iter().map(|&(table,name,ty,oid,modifier,required)| vec![
+        Field::Text(table.to_vec()), Field::Text(name.to_vec()), Field::Text(ty.to_vec()),
+        Field::Text(b"pg_catalog".to_vec()), Field::I32(oid), Field::I32(modifier), Field::Bool(required),
+    ]).collect();
+    assert_eq!(validate_columns(&rows),Ok(()));
+    rows[0][3]=Field::Text(b"public".to_vec());
+    assert_eq!(validate_columns(&rows),Err(Error::CatalogMismatch));
+    rows[0][3]=Field::Text(b"pg_catalog".to_vec());
+    rows[0][4]=Field::I32(20000);
+    assert_eq!(validate_columns(&rows),Err(Error::CatalogMismatch));
+    rows[0][4]=Field::I32(20);
+    rows[0][5]=Field::I32(12);
+    assert_eq!(validate_columns(&rows),Err(Error::CatalogMismatch));
+    let mut rows=vec![vec![Field::Bool(true),Field::Bool(true),Field::Bool(true),Field::Bool(true),Field::Bool(true),
+        Field::I32(4),Field::I32(4),Field::Text(b"user_id".to_vec()),Field::Text(b"host".to_vec()),
+        Field::Text(b"tag".to_vec()),Field::Text(b"idx".to_vec())]];
+    assert_eq!(validate_index(&rows),Ok(()));
+    rows[0].swap(8,9);
+    assert_eq!(validate_index(&rows),Err(Error::CatalogMismatch));
+}

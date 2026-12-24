@@ -1,0 +1,144 @@
+#![dialect(Rust)]
+
+//! A read-only catalog and migration-ledger slice. No connection constructor,
+//! authentication, migration execution, user data queries, or startup hooks.
+mod policy;
+mod ledger;
+mod catalog;
+
+use fang_postgres::{Field, QueryResult, Session, TransactionStatus, Transport};
+
+/// The only supported snapshot is an explicit public-schema profile.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Profile { PublicV1829 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Report {
+    /// A valid historical prefix, not ready for the pinned server.
+    Incomplete(usize),
+    /// The exact version/checksum ledger and the deliberately narrow catalog
+    /// witness match; this is not a full database or application verdict.
+    LedgerAndCatalogSlice,
+}
+
+/// Intentionally redacted failures; no database names or sensitive values.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error { SessionState, Backend, Finish, MissingLedger, DirtyLedger, LedgerMismatch, CatalogMismatch }
+
+fn query<T: Transport>(db: &mut Session<T>, sql: &str) -> Result<QueryResult, Error> {
+    let result = db.query(sql, &[]).map_err(|_| Error::Backend)?;
+    // Every successful query must still be in the same open snapshot.
+    if db.transaction_status() != Some(TransactionStatus::InTransaction) {
+        return Err(Error::Finish);
+    }
+    Ok(result)
+}
+
+fn flag(result: &QueryResult) -> Result<bool, Error> {
+    match result.rows.as_slice() {
+        [row] => match row.as_slice() { [Field::Bool(v)] => Ok(*v), _ => Err(Error::Backend) },
+        _ => Err(Error::Backend),
+    }
+}
+
+fn validate_ledger(rows: &[Vec<Field>]) -> Result<usize, Error> {
+    if !policy::ledger_count(rows.len()) { return Err(Error::LedgerMismatch); }
+    for (index, row) in rows.iter().enumerate() {
+        let expected = &ledger::EXPECTED[index];
+        match row.as_slice() {
+            [Field::I64(version), Field::Bool(success), Field::Bytes(checksum)] => {
+                if !*success { return Err(Error::DirtyLedger); }
+                if *version != expected.0 || checksum.as_slice() != expected.1.as_slice() {
+                    return Err(Error::LedgerMismatch);
+                }
+            }
+            _ => return Err(Error::LedgerMismatch),
+        }
+    }
+    Ok(rows.len())
+}
+
+fn inspect<T: Transport>(db: &mut Session<T>) -> Result<Report, Error> {
+    // Refuse to query an absent or non-table relation in this fixed schema.
+    let present = query(db, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='_sqlx_migrations' AND c.relkind='r')")?;
+    if !flag(&present)? { return Err(Error::MissingLedger); }
+
+    let rows = query(db, "SELECT version, success, checksum FROM public._sqlx_migrations ORDER BY version LIMIT 23")?;
+    let count = validate_ledger(&rows.rows)?;
+    if count != ledger::EXPECTED.len() { return Ok(Report::Incomplete(count)); }
+
+    let columns = query(db, catalog::COLUMNS_SQL)?;
+    catalog::validate_columns(&columns.rows)?;
+    let index = query(db, catalog::INDEX_SQL)?;
+    catalog::validate_index(&index.rows)?;
+    Ok(Report::LedgerAndCatalogSlice)
+}
+
+// Only synchronized open transactions can be rolled back by this driver.
+fn finish<T: Transport>(db: &mut Session<T>) -> Result<(), Error> {
+    match db.transaction_status() {
+        Some(TransactionStatus::InTransaction) | Some(TransactionStatus::Failed) => (),
+        _ => return Err(Error::Finish),
+    }
+    db.rollback().map_err(|_| Error::Finish)?;
+    if db.transaction_status() != Some(TransactionStatus::Idle) { return Err(Error::Finish); }
+    Ok(())
+}
+
+fn snapshot_query<T: Transport>(db: &mut Session<T>, sql: &str) -> Result<(), Error> {
+    query(db, sql)?;
+    if db.transaction_status() != Some(TransactionStatus::InTransaction) {
+        return Err(Error::Finish);
+    }
+    Ok(())
+}
+
+fn snapshot<T: Transport>(db: &mut Session<T>) -> Result<Report, Error> {
+    snapshot_query(db, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")?;
+    // These settings are local to the snapshot and rollback restores the
+    // caller's values. Never mistake a policy-filtered ledger for a prefix.
+    snapshot_query(db, "SET LOCAL search_path TO pg_catalog")?;
+    snapshot_query(db, "SET LOCAL row_security TO off")?;
+    let settings = query(db, "SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')")?;
+    if db.transaction_status() != Some(TransactionStatus::InTransaction) {
+        return Err(Error::Finish);
+    }
+    match settings.rows.as_slice() {
+        [row] => match row.as_slice() {
+            [Field::Text(iso), Field::Text(readonly), Field::Text(path), Field::Text(rls)]
+                if iso.as_slice() == b"repeatable read" && readonly.as_slice() == b"on"
+                    && path.as_slice() == b"pg_catalog" && rls.as_slice() == b"off" => (),
+            _ => return Err(Error::Finish),
+        },
+        _ => return Err(Error::Finish),
+    }
+    inspect(db)
+}
+
+/// Take one consistent read-only snapshot on a caller-owned idle session.
+/// Always try rollback after opening the snapshot, including after any error.
+/// If rollback fails the result is unusable: discard the session rather than
+/// treating a partially observed catalog as compatible.
+pub fn verify<T: Transport>(db: &mut Session<T>, profile: Profile) -> Result<Report, Error> {
+    if db.transaction_status() != Some(TransactionStatus::Idle) { return Err(Error::SessionState); }
+    if db.begin().is_err() {
+        // A SQL error can retain a dirty transaction; a protocol/transport
+        // error closes the session. Backend means Idle was confirmed/restored.
+        match db.transaction_status() {
+            Some(TransactionStatus::Idle) => return Err(Error::Backend),
+            Some(TransactionStatus::InTransaction) | Some(TransactionStatus::Failed) => {
+                finish(db)?;
+                return Err(Error::Backend);
+            }
+            None => return Err(Error::Finish),
+        }
+    }
+    let result = match profile {
+        Profile::PublicV1829 => snapshot(db),
+    };
+    finish(db)?;
+    result
+}
+
+#[cfg(test)]
+mod tests;

@@ -23,6 +23,10 @@ The example requires an existing compiler/source checkout at the pinned revision
 
 The five implementation stages are tracked in the plan. Benchmarks are deliberately milestone-only: stage 1 health calibration, stage 3 real PostgreSQL sync, and stage 5 final parity. Routine CI verifies changed behavior without benchmark runs.
 
+## Stage 2: optional PostgreSQL schema snapshot
+
+The independently versioned [schema package](packages/atuin-postgres-schema/README.md) implements a narrow, read-only snapshot of the 22 exact upstream SQLx migration checksums and selected catalog columns/indexes using the pinned Fang PostgreSQL driver. It does not open a database by default, alter existing databases, implement auth or record storage, or add a runtime dependency to the health executable. A matching snapshot is not a readiness or full compatibility verdict. Hosted verification is pending in this candidate; [#3](https://github.com/hvckfy/Fang-Atuin/issues/3) remains open.
+
 ## License
 
 MIT. This independent project is informed by the protocol and source of upstream Atuin v18.29.0; upstream copyright and permission notice are retained in [LICENSE](LICENSE). Fang is an independently licensed Apache-2.0 dependency. No upstream Rust source is copied into this initial implementation.
