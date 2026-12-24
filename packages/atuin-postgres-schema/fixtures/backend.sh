@@ -45,17 +45,6 @@ ALTER TABLE public.store ALTER COLUMN version TYPE pg_catalog.text USING version
 DROP DOMAIN public.text;
 SQL
 "$fixture" exact
-# Extra invalid columns may not disappear due to namespace filtering.
-sql <<'SQL'
-CREATE DOMAIN public.text AS pg_catalog.text;
-ALTER TABLE public.store ADD COLUMN extra_domain public.text;
-SQL
-"$fixture" catalog
-sql <<'SQL'
-ALTER TABLE public.store DROP COLUMN extra_domain;
-DROP DOMAIN public.text;
-SQL
-"$fixture" exact
 # With the low-privilege fixture role, row security would hide all ledger
 # rows; verifying must refuse rather than report an empty historical prefix.
 sql <<'SQL'
@@ -73,3 +62,57 @@ DROP OWNED BY schema_reader;
 DROP ROLE schema_reader;
 SQL
 "$fixture" exact
+
+# Exact store witness: every mutation only in this isolated disposable schema.
+# Most of these leave the earlier column and named index tests unchanged.
+drift() {
+  sql -c "$1"
+  "$fixture" catalog
+  sql -c "$2"
+  "$fixture" exact
+}
+drift 'ALTER TABLE public.store ALTER COLUMN created_at DROP DEFAULT' 'ALTER TABLE public.store ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP'
+drift 'ALTER TABLE public.store ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP(3)' 'ALTER TABLE public.store ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP'
+drift "ALTER TABLE public.store ALTER COLUMN version SET DEFAULT 'unexpected'" 'ALTER TABLE public.store ALTER COLUMN version DROP DEFAULT'
+drift 'ALTER TABLE public.store DROP CONSTRAINT store_pkey' 'ALTER TABLE public.store ADD CONSTRAINT store_pkey PRIMARY KEY(id)'
+drift 'ALTER TABLE public.store DROP CONSTRAINT store_pkey; ALTER TABLE public.store ADD CONSTRAINT store_pkey PRIMARY KEY(id) DEFERRABLE INITIALLY DEFERRED' 'ALTER TABLE public.store DROP CONSTRAINT store_pkey; ALTER TABLE public.store ADD CONSTRAINT store_pkey PRIMARY KEY(id)'
+drift 'CREATE INDEX extra_store_idx ON public.store(idx)' 'DROP INDEX public.extra_store_idx'
+drift 'ALTER TABLE public.store ADD CONSTRAINT fixture_check CHECK (idx >= 0)' 'ALTER TABLE public.store DROP CONSTRAINT fixture_check'
+drift 'ALTER TABLE public.store ADD CONSTRAINT fixture_store_user_fk FOREIGN KEY(user_id) REFERENCES public.users(id)' 'ALTER TABLE public.store DROP CONSTRAINT fixture_store_user_fk'
+drift 'CREATE TABLE public.store_reference(target uuid REFERENCES public.store(id) ON DELETE CASCADE)' 'DROP TABLE public.store_reference'
+drift 'ALTER TABLE public.store ENABLE ROW LEVEL SECURITY' 'ALTER TABLE public.store DISABLE ROW LEVEL SECURITY'
+drift 'CREATE POLICY fixture_store_scope ON public.store USING (false)' 'DROP POLICY fixture_store_scope ON public.store'
+drift 'CREATE RULE fixture_store_rule AS ON DELETE TO public.store DO INSTEAD NOTHING' 'DROP RULE fixture_store_rule ON public.store'
+sql <<'SQL'
+CREATE FUNCTION public.fixture_store_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN OLD; END; $$;
+CREATE TRIGGER fixture_store_delete BEFORE DELETE ON public.store FOR EACH ROW EXECUTE FUNCTION public.fixture_store_trigger();
+ALTER TABLE public.store DISABLE TRIGGER fixture_store_delete;
+SQL
+"$fixture" catalog
+sql <<'SQL'
+DROP TRIGGER fixture_store_delete ON public.store;
+DROP FUNCTION public.fixture_store_trigger();
+SQL
+"$fixture" exact
+drift 'CREATE TABLE public.store_child() INHERITS (public.store)' 'DROP TABLE public.store_child'
+drift 'DROP INDEX public.record_uniq; CREATE UNIQUE INDEX record_uniq ON public.store(user_id,host,tag,idx DESC)' 'DROP INDEX public.record_uniq; CREATE UNIQUE INDEX record_uniq ON public.store(user_id,host,tag,idx)'
+drift 'DROP INDEX public.record_uniq; CREATE UNIQUE INDEX record_uniq ON public.store(user_id,host,tag text_pattern_ops,idx)' 'DROP INDEX public.record_uniq; CREATE UNIQUE INDEX record_uniq ON public.store(user_id,host,tag,idx)'
+drift 'DROP INDEX public.record_uniq; CREATE UNIQUE INDEX record_uniq ON public.store(user_id,host,tag COLLATE pg_catalog."C",idx)' 'DROP INDEX public.record_uniq; CREATE UNIQUE INDEX record_uniq ON public.store(user_id,host,tag,idx)'
+drift 'ALTER TABLE public.store ALTER COLUMN tag TYPE text COLLATE pg_catalog."C"' 'ALTER TABLE public.store ALTER COLUMN tag TYPE text COLLATE pg_catalog."default"'
+
+# Run the additional-domain negative last: dropping the column leaves a
+# physical pg_attribute tombstone. The intentionally strict exact-migration
+# profile must reject both the extra live column and its dropped slot.
+sql <<'SQL'
+CREATE DOMAIN public.text AS pg_catalog.text;
+ALTER TABLE public.store ADD COLUMN extra_domain public.text;
+SQL
+"$fixture" catalog
+sql <<'SQL'
+ALTER TABLE public.store DROP COLUMN extra_domain;
+DROP DOMAIN public.text;
+SQL
+test "$(sql -Atc "SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute WHERE attrelid='public.store'::pg_catalog.regclass AND attnum>0 AND attisdropped")" = 1
+"$fixture" catalog
+# The disposable database is now deliberately outside the exact physical
+# profile. The workflow removes it; recreating production tables is forbidden.

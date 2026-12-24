@@ -71,6 +71,8 @@ fn inspect<T: Transport>(db: &mut Session<T>) -> Result<Report, Error> {
     catalog::validate_columns(&columns.rows)?;
     let index = query(db, catalog::INDEX_SQL)?;
     catalog::validate_index(&index.rows)?;
+    let store_facts = query(db, catalog::STORE_FACTS_SQL)?;
+    catalog::validate_store_facts(&store_facts.rows)?;
     Ok(Report::LedgerAndCatalogSlice)
 }
 
