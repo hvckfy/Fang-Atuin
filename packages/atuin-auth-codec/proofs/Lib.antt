@@ -11,3 +11,8 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as policy-surrogate_pair-default
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-header_byte-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-token_scheme-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-header_bytes-default_tactic
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-decode_output_size-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-surrogate_scalar-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-continuation-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-utf8_lead-default_tactic

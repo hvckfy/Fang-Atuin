@@ -75,3 +75,44 @@ pub(super) fn token_scheme(a: u8, b: u8, c: u8, d: u8, e: u8, separator: u8) -> 
 pub(super) fn header_bytes(size: usize) -> bool
     ensures { result ≡ leb size 8192 }
 { size <= 8192 }
+
+#[total]
+pub(super) fn decode_output_size(expected: usize, supplied: usize) -> bool
+    ensures { result ≡ (leb expected 1024 && eqb expected supplied) }
+{ expected <= 1024 && expected == supplied }
+
+#[total]
+pub(super) fn surrogate_scalar(high: u16, low: u16) -> Option<u32>
+    ensures {
+        result ≡ cond (leb 55296 high && leb high 56319 && leb 56320 low && leb low 57343)
+            (Some (65536 + (high - 55296) * 1024 + (low - 56320))) None
+    }
+{
+    if !surrogate_pair(high, low) { return None; }
+    Some(65536 + (high as u32 - 55296) * 1024 + (low as u32 - 56320))
+}
+
+#[total]
+pub(super) fn continuation(value: u32) -> u8
+    ensures { result ≡ 128 + value % 64 }
+{ (128 + value % 64) as u8 }
+
+#[total]
+pub(super) fn utf8_lead(code: u32, width: usize) -> Option<u8>
+    ensures {
+        result ≡ cond (eqb width 1 && leb code 127) (Some code)
+            (cond (eqb width 2 && leb 128 code && leb code 2047) (Some (192 + code / 64))
+            (cond (eqb width 3 && leb 2048 code && leb code 65535
+                && (leb code 55295 || leb 57344 code)) (Some (224 + code / 4096))
+            (cond (eqb width 4 && leb 65536 code && leb code 1114111)
+                (Some (240 + code / 262144)) None)))
+    }
+{
+    if width == 1 && code <= 127 { return Some(code as u8); }
+    if width == 2 && code >= 128 && code <= 2047 { return Some((192 + code / 64) as u8); }
+    if width == 3 && code >= 2048 && code <= 65535 && (code <= 55295 || code >= 57344) {
+        return Some((224 + code / 4096) as u8);
+    }
+    if width == 4 && code >= 65536 && code <= 1114111 { return Some((240 + code / 262144) as u8); }
+    None
+}

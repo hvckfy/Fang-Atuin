@@ -221,3 +221,122 @@ fn scalar_boundaries_and_maximum_width_do_not_wrap() {
     assert!(!policy::surrogate_pair(56320, 56320));
     assert!(!policy::surrogate_pair(55296, 56319));
 }
+
+#[test]
+fn registration_shape_preserves_closed_first_without_changing_combined_order() {
+    // All three known fields are strings. The caller can now choose a
+    // closed-registration response before applying the invalid-name rule.
+    let shape = register_shape(b"{\"username\":\"old_name\",\"email\":\"x\",\"password\":\"x\"}").unwrap();
+    assert!(matches!(shape.admit(),Err(Error::Field(Field::Username,Kind::Invalid))));
+    let shape = register_shape(b"{\"username\":\"\",\"email\":\"x\",\"password\":\"x\"}").unwrap();
+    assert!(matches!(shape.admit(),Err(Error::Field(Field::Username,Kind::Invalid))));
+    // JSON shape must nevertheless reject before policy, and the original
+    // combined API preserves its former precedence for simultaneous errors.
+    let mixed = b"{\"username\":\"old_name\",\"email\":false,\"password\":\"x\"}";
+    assert!(matches!(register_shape(mixed),Err(Error::Field(Field::Email,Kind::WrongType))));
+    assert!(matches!(register(mixed),Err(Error::Field(Field::Username,Kind::Invalid))));
+    assert!(matches!(register_shape(b"{\"username\":\"a\",\"email\":\"x\",\"password\":null}"),
+        Err(Error::Field(Field::Password,Kind::WrongType))));
+    assert!(matches!(register_shape(b"{\"username\":\"a\",\"email\":\"x\"}"),
+        Err(Error::Field(Field::Password,Kind::Missing))));
+    assert!(matches!(register_shape(b"{\"username\":\"a\",\"email\":\"x\",\"password\":\"x\",\"pass\\u0077ord\":\"y\"}"),
+        Err(Error::Field(Field::Password,Kind::Duplicate))));
+    let mut raw = b"{\"username\":\"a\",\"email\":\"x\",\"password\":\"".to_vec();
+    raw.extend_from_slice(&vec![b'x';MAX_PASSWORD_BYTES+1]);
+    raw.extend_from_slice(b"\"}");
+    let shape = register_shape(&raw).unwrap();
+    assert!(matches!(shape.admit(),Err(Error::Field(Field::Password,Kind::Limit))));
+    let shape = register_shape(b"{\"username\":\"Al\\u0069ce-2\",\"email\":\"x\",\"password\":\"\\u0000\"}").unwrap();
+    let value = shape.admit().unwrap();
+    assert!(value.username() == b"Alice-2");
+    let mut out = [9u8;1];
+    assert_eq!(value.password().decode_into(&mut out),Ok(()));
+    assert!(out == [0]);
+}
+
+#[test]
+fn caller_owned_exact_decode_and_untouched_length_mismatch() {
+    let raw = b"{\"username\":\"a\",\"password\":\"x\\n\\t\\b\\f\\r\\/\\\\\\\"\\u0000\\u007f\\u0080\\u07ff\\u0800\\ud7ff\\ue000\\uffff\\ud83d\\ude00\xc3\xa9\xf0\x9f\x98\x80\"}";
+    let value = login(raw).unwrap();
+    let expected = b"x\n\t\x08\x0c\r/\\\"\0\x7f\xc2\x80\xdf\xbf\xe0\xa0\x80\xed\x9f\xbf\xee\x80\x80\xef\xbf\xbf\xf0\x9f\x98\x80\xc3\xa9\xf0\x9f\x98\x80";
+    assert_eq!(value.password().decoded_bytes(),37);
+    let mut exact = [0x55u8;37];
+    assert_eq!(value.password().decode_into(&mut exact),Ok(()));
+    // Predicate only: never print decoded credentials on failure.
+    assert!(exact.as_slice() == expected);
+    let mut short = [0x55u8;36];
+    let mut long = [0x55u8;38];
+    assert_eq!(value.password().decode_into(&mut short),Err(DecodeError::Length));
+    assert_eq!(value.password().decode_into(&mut long),Err(DecodeError::Length));
+    assert!(short.iter().all(|byte| *byte == 0x55));
+    assert!(long.iter().all(|byte| *byte == 0x55));
+
+    let empty = login(b"{\"username\":\"a\",\"password\":\"\"}").unwrap();
+    let mut zero = [0u8;0];
+    assert_eq!(empty.password().decode_into(&mut zero),Ok(()));
+    let mut one = [0x55u8;1];
+    assert_eq!(empty.password().decode_into(&mut one),Err(DecodeError::Length));
+    assert!(one == [0x55]);
+    // Private deliberately inconsistent witness fails its count preflight
+    // before output mutation. The public constructor never creates this.
+    let forged = PasswordField { json:JsonText::parse(b"\"x\"").unwrap(),decoded_bytes:2 };
+    let mut untouched = [0x55u8;2];
+    assert_eq!(forged.decode_into(&mut untouched),Err(DecodeError::Invariant));
+    assert!(untouched == [0x55,0x55]);
+}
+
+#[test]
+fn caller_decode_exact_maximum_and_unicode_boundaries() {
+    for (unit,count) in [(b"x".as_slice(),1024usize),
+                         (b"\\u0000".as_slice(),1024),
+                         (b"\\u0080".as_slice(),512),
+                         (b"\\ud83d\\ude00".as_slice(),256),
+                         (b"\xf0\x9f\x98\x80".as_slice(),256)] {
+        let raw = escaped_password(unit,count);
+        let admitted = login(&raw).unwrap();
+        let mut output = [0x55u8;1024];
+        assert_eq!(admitted.password().decode_into(&mut output),Ok(()));
+        // Independent borrowed Fang parser decoder, only for this public
+        // synthetic native fixture, NOT the production secret decoder.
+        let doc = JsonText::parse(&raw).unwrap();
+        let expected = doc.field("password").unwrap().unwrap().decode_string().unwrap();
+        assert!(output.as_slice() == expected.as_slice());
+        let excess = escaped_password(unit,count+1);
+        assert!(matches!(login(&excess),Err(Error::Field(Field::Password,Kind::Limit))));
+    }
+    let digits = b"0123456789abcdef";
+    for code in 0u16..=255 {
+        let hi = digits[(code / 16) as usize];
+        let lo = digits[(code % 16) as usize];
+        let quoted = [b'"',b'\\',b'u',b'0',b'0',hi,lo,b'"'];
+        let raw = make_login(&quoted);
+        let value=login(&raw).unwrap();
+        let mut output=[0x55u8;2];
+        let width=value.password().decoded_bytes();
+        assert_eq!(width,if code<=127 {1} else {2});
+        assert_eq!(value.password().decode_into(&mut output[..width]),Ok(()));
+        if code<=127 { assert!(output[0]==code as u8); }
+        else { assert!(output == [(192 + code/64) as u8,(128 + code%64) as u8]); }
+        assert_eq!(policy::continuation(code as u32),(128 + code%64) as u8);
+    }
+    assert!(policy::decode_output_size(0,0));
+    assert!(policy::decode_output_size(1024,1024));
+    assert!(!policy::decode_output_size(1024,1023));
+    assert!(!policy::decode_output_size(1025,1025));
+    assert_eq!(policy::surrogate_scalar(55296,56320),Some(65536));
+    assert_eq!(policy::surrogate_scalar(56319,57343),Some(1114111));
+    assert_eq!(policy::surrogate_scalar(55295,56320),None);
+    assert_eq!(policy::surrogate_scalar(55296,56319),None);
+    assert_eq!(policy::utf8_lead(127,1),Some(127));
+    assert_eq!(policy::utf8_lead(128,2),Some(194));
+    assert_eq!(policy::utf8_lead(2047,2),Some(223));
+    assert_eq!(policy::utf8_lead(2048,3),Some(224));
+    assert_eq!(policy::utf8_lead(55296,3),None);
+    assert_eq!(policy::utf8_lead(57343,3),None);
+    assert_eq!(policy::utf8_lead(57344,3),Some(238));
+    assert_eq!(policy::utf8_lead(65535,3),Some(239));
+    assert_eq!(policy::utf8_lead(65536,4),Some(240));
+    assert_eq!(policy::utf8_lead(1114111,4),Some(244));
+    assert_eq!(policy::utf8_lead(1114112,4),None);
+    assert_eq!(policy::utf8_lead(127,2),None);
+}

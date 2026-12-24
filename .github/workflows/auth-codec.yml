@@ -64,7 +64,7 @@ jobs:
       - name: Reject each named scalar defect and restore positive control
         working-directory: packages/atuin-auth-codec
         run: python3 -I fixtures/proof-mutations.py
-      - name: Independent synthetic JSON and UTF-8 count comparison
+      - name: Independent synthetic JSON and UTF-8 width and exact-byte comparison
         working-directory: packages/atuin-auth-codec
         run: python3 -I fixtures/oracle.py
       - name: Retain the scrubbed exact proof graph record

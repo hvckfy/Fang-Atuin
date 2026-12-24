@@ -24,8 +24,19 @@ CASES = (
     ("token_scheme", "a == 84 && b == 111", "a == 116 && b == 111"),
     ("token_scheme", "separator == 32 }", "separator == 9 }"),
     ("header_bytes", "{ size <= 8192 }", "{ size < 8192 }"),
+    ("decode_output_size", "expected <= 1024 && expected == supplied", "expected <= 1025 && expected == supplied"),
+    ("decode_output_size", "expected <= 1024 && expected == supplied", "expected <= 1024 && expected <= supplied"),
+    ("surrogate_scalar", "Some(65536 + (high as u32", "Some(65535 + (high as u32"),
+    ("surrogate_scalar", "* 1024 + (low as u32", "* 1023 + (low as u32"),
+    ("continuation", "{ (128 + value % 64) as u8 }", "{ (128 + value % 63) as u8 }"),
+    ("utf8_lead", "width == 2 && code >= 128", "width == 2 && code >= 129"),
+    ("utf8_lead", "Some((192 + code / 64) as u8)", "Some((193 + code / 64) as u8)"),
+    ("utf8_lead", "(code <= 55295 || code >= 57344)", "(code <= 55295 || code >= 57343)"),
 )
-EQUIVALENT = ("if width > limit - used", "if limit - used < width")
+EQUIVALENTS = (
+    ("if width > limit - used", "if limit - used < width"),
+    ("expected <= 1024 && expected == supplied", "supplied == expected && 1024 >= expected"),
+)
 
 
 def replace_one(source, old, new):
@@ -83,11 +94,12 @@ def main():
         source = work / "src/policy.rt"
         original = source.read_bytes().decode("utf-8")
         try:
-            source.write_bytes(replace_one(original, *EQUIVALENT).encode("utf-8"))
-            if build(work).returncode != 0:
-                raise AssertionError("equivalent checked width guard did not prove")
-            print("Equivalent checked width guard accepted", flush=True)
-            source.write_bytes(original.encode("utf-8"))
+            for old, new in EQUIVALENTS:
+                source.write_bytes(replace_one(original, old, new).encode("utf-8"))
+                if build(work).returncode != 0:
+                    raise AssertionError("equivalent checked width/output guard did not prove")
+                print("Equivalent checked width/output guard accepted", flush=True)
+                source.write_bytes(original.encode("utf-8"))
             for name, old, new in CASES:
                 source.write_bytes(replace_one(original, old, new).encode("utf-8"))
                 require_rejection(build(work, negative=True), name)
