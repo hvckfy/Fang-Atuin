@@ -1,0 +1,2420 @@
+{
+  "schema_version": 1,
+  "oracle": {
+    "repository": "atuinsh/atuin",
+    "release": "v18.29.0",
+    "commit": "d57805f70157da858c3d7fb6644315cc7720f1dc"
+  },
+  "default_response_headers": {
+    "Atuin-Version": "18.29.0",
+    "X-Clacks-Overhead": "GNU Terry Pratchett, Kris Nova"
+  },
+  "binding_rules": {
+    "placeholder_pattern": "${name}",
+    "resolve_before_transport": true,
+    "typed_bindings": {
+      "nanoseconds_integer": {
+        "type": "integer",
+        "value_decimal": "1700000000000000000"
+      },
+      "repeat_ascii_33_bytes": {
+        "type": "string",
+        "generator": "repeat_a",
+        "length": 33
+      }
+    },
+    "runtime_generated": [
+      "username_a",
+      "email_a",
+      "password_a",
+      "wrong_password",
+      "new_password_a",
+      "username_b",
+      "email_b",
+      "password_b",
+      "missing_username",
+      "new_unique_username",
+      "legacy_password",
+      "legacy_session",
+      "nonexistent_token",
+      "dummy_totp"
+    ],
+    "sensitive_capture": [
+      "session_a",
+      "session_b",
+      "legacy_session"
+    ],
+    "redact_all_sensitive_values": true,
+    "reset_database_between_cases": true
+  },
+  "comparison_rules": {
+    "json": "semantic exact, numeric integers lossless; shape matchers are explicit; no key order assumption",
+    "oracle_equal": "compare pinned upstream exact value after symbol normalization",
+    "stable_opaque": "each server own stable token; never credential",
+    "text": "byte-exact unless reference-comparison setup requests otherwise",
+    "schema_matchers": "match shape and capture fields, not literal marker strings",
+    "setup": "inert test story; implement against real DB/auth/provider, assert actual side effects; no assumed pass",
+    "status_undefined": "setup/oracle comparison only, not skipped"
+  },
+  "cases": [
+    {
+      "id": "public-profile",
+      "description": "All outer headers and public capabilities; capture run-local capability ID",
+      "matrix": [
+        "baseline",
+        "prefixed"
+      ],
+      "steps": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/healthz"
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "status": "healthy"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/"
+          },
+          "expect": {
+            "status": 200,
+            "json_shape": {
+              "homage": "oracle_equal",
+              "version": "18.29.0"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/capabilities"
+          },
+          "expect": {
+            "status": 200,
+            "json_shape": {
+              "version": "stable_opaque",
+              "capabilities": {
+                "sh.atuin.server/capabilities": {
+                  "version": 1
+                },
+                "sh.atuin.server/records.page_size": {
+                  "version": 1,
+                  "page_size": 100
+                }
+              }
+            },
+            "media_type": "application/json",
+            "capture": {
+              "cap": "version"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/capabilities"
+          },
+          "expect": {
+            "status": 200,
+            "json_shape": {
+              "version": "${cap}"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/fixture-unknown"
+          },
+          "expect": {
+            "status": 404,
+            "text": "404 not found",
+            "media_type": "text/plain"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fake-version-index",
+      "description": "Configured fake_version only changes root JSON body, not compatibility version response header",
+      "steps": [
+        {
+          "setup": {
+            "name": "configure_fake_version",
+            "parameters": {
+              "version": "18.29.9"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/"
+          },
+          "expect": {
+            "status": 200,
+            "json_shape": {
+              "version": "18.29.9",
+              "homage": "oracle_equal"
+            },
+            "headers": {
+              "Atuin-Version": "18.29.0"
+            },
+            "media_type": "application/json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "registration-closed",
+      "description": "Default registration disabled",
+      "steps": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/register",
+            "json": {
+              "username": "${username_a}",
+              "password": "${password_a}",
+              "email": "${email_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "this server is not open for registrations"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/user/${username_a}"
+          },
+          "expect": {
+            "status": 404,
+            "json": {
+              "reason": "user not found"
+            },
+            "media_type": "application/json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "registration-lifecycle",
+      "description": "Real new user and legacy session, availability, duplicate, login unchanged",
+      "steps": [
+        {
+          "setup": {
+            "name": "configure_open_registration",
+            "parameters": {}
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/user/${username_a}"
+          },
+          "expect": {
+            "status": 404,
+            "json": {
+              "reason": "user not found"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/register",
+            "json": {
+              "username": "${username_a}",
+              "password": "${password_a}",
+              "email": "${email_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 200,
+            "json_shape": {
+              "session": "fresh_32_urlsafe_base64_token",
+              "auth": "cli",
+              "user_id": "absent"
+            },
+            "media_type": "application/json",
+            "capture": {
+              "session_a": "session"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/user/${username_a}"
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "username": "${username_a}"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/register",
+            "json": {
+              "username": "${username_a}",
+              "password": "${password_a}",
+              "email": "${email_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "failed to register user"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/login",
+            "json": {
+              "username": "${username_a}",
+              "password": "${password_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 200,
+            "json_shape": {
+              "session": "${session_a}",
+              "auth": "cli",
+              "user_id": "absent"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "username": "${username_a}"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/login",
+            "json": {
+              "username": "${username_a}",
+              "password": "${wrong_password}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 401,
+            "json": {
+              "reason": "password is not correct"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/login",
+            "json": {
+              "username": "${missing_username}",
+              "password": "${password_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 404,
+            "json": {
+              "reason": "user not found"
+            },
+            "media_type": "application/json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "username-boundaries",
+      "description": "Registration excludes underscores, spaces, non-ASCII and empty; preserve legacy usernames and test SQL collation",
+      "steps": [
+        {
+          "setup": {
+            "name": "configure_open_registration",
+            "parameters": {}
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/register",
+            "json": {
+              "username": "",
+              "password": "${password_a}",
+              "email": "${email_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "Only alphanumeric and hyphens (-) are allowed in usernames"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/register",
+            "json": {
+              "username": "bad_name",
+              "password": "${password_a}",
+              "email": "${email_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "Only alphanumeric and hyphens (-) are allowed in usernames"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/register",
+            "json": {
+              "username": "bad name",
+              "password": "${password_a}",
+              "email": "${email_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "Only alphanumeric and hyphens (-) are allowed in usernames"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/register",
+            "json": {
+              "username": "bad.naam",
+              "password": "${password_a}",
+              "email": "${email_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "Only alphanumeric and hyphens (-) are allowed in usernames"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/register",
+            "json": {
+              "username": "Ålice",
+              "password": "${password_a}",
+              "email": "${email_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "Only alphanumeric and hyphens (-) are allowed in usernames"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "reference_compare_database_collation_and_email_uniqueness",
+            "parameters": {
+              "names": [
+                "Alice-2",
+                "alice-2",
+                "ALICE-2",
+                "0",
+                "-"
+              ],
+              "same_email_cases": true
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "seed_synthetic_legacy_username_and_hash",
+            "parameters": {
+              "username": "legacy_name",
+              "provider": "pinned upstream",
+              "no_real_user": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/login",
+            "json": {
+              "username": "legacy_name",
+              "password": "${legacy_password}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 200,
+            "json_shape": {
+              "auth": "cli",
+              "user_id": "absent",
+              "session": "${legacy_session}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "authorization-errors",
+      "description": "Exact legacy scheme and missing/malformed/session errors",
+      "steps": [
+        {
+          "setup": {
+            "name": "register_a",
+            "parameters": {}
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me"
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "missing authorization header"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Bearer ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "invalid authorization header encoding"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "invalid authorization header encoding"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Token"
+            }
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "invalid authorization header encoding"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Basic ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "invalid authorization header encoding"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Token ${nonexistent_token}"
+            }
+          },
+          "expect": {
+            "status": 403,
+            "json": {
+              "reason": "session not found"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "username": "${username_a}"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "reference_compare_auth_wire_edge_cases",
+            "parameters": {
+              "cases": [
+                "empty suffix",
+                "invalid visible ASCII encoding",
+                "repeated Authorization",
+                "additional spaces",
+                "trailing whitespace",
+                "no split separator"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "password-account",
+      "description": "Password update and account deletion require current password; retain token until account deletion",
+      "steps": [
+        {
+          "setup": {
+            "name": "register_a",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "register_b",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "seed_a_records_and_legacy_history",
+            "parameters": {}
+          }
+        },
+        {
+          "request": {
+            "method": "PATCH",
+            "path": "/account/password",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": {
+              "current_password": "${wrong_password}",
+              "new_password": "${new_password_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 401,
+            "json": {
+              "reason": "password is not correct"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "PATCH",
+            "path": "/account/password",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": {
+              "current_password": "${password_a}",
+              "new_password": "${new_password_a}",
+              "totp_code": "${dummy_totp}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 200,
+            "json": {},
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/login",
+            "json": {
+              "username": "${username_a}",
+              "password": "${password_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 401,
+            "json": {
+              "reason": "password is not correct"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/login",
+            "json": {
+              "username": "${username_a}",
+              "password": "${new_password_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 200,
+            "json_shape": {
+              "session": "${session_a}",
+              "auth": "cli",
+              "user_id": "absent"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "username": "${username_a}"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "DELETE",
+            "path": "/account",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": {
+              "password": "${wrong_password}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 401,
+            "json": {
+              "reason": "password is not correct"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "DELETE",
+            "path": "/account",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": {
+              "password": "${new_password_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 200,
+            "json": {},
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 403,
+            "json": {
+              "reason": "session not found"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/user/${username_a}"
+          },
+          "expect": {
+            "status": 404,
+            "json": {
+              "reason": "user not found"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Token ${session_b}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "username": "${username_b}"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "assert_database",
+            "parameters": {
+              "user_a": "none: users,sessions,history,store",
+              "user_b": "unchanged"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "record-roundtrip",
+      "description": "Opaque fields, order, gaps, retry/no-op, per-user composite key, independent host/tag, low count",
+      "steps": [
+        {
+          "setup": {
+            "name": "register_a",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "register_b",
+            "parameters": {}
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "hosts": {}
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": [],
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 200,
+            "body": "empty"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": [
+              {
+                "id": "00000000-0000-0000-0000-000000000002",
+                "idx": 2,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": "ignored-fixture-hostname"
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "synthetic-opaque-body-2",
+                  "content_encryption_key": "synthetic-opaque-cek-2"
+                }
+              },
+              {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "idx": 0,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": "ignored-fixture-hostname"
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "synthetic-opaque-body-0",
+                  "content_encryption_key": "synthetic-opaque-cek-0"
+                }
+              },
+              {
+                "id": "00000000-0000-0000-0000-000000000003",
+                "idx": 0,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000020",
+                  "name": "ignored"
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "future-version",
+                "tag": "new-Tag-ä",
+                "data": {
+                  "data": "synthetic-opaque-custom",
+                  "content_encryption_key": "synthetic-opaque-custom-cek"
+                }
+              }
+            ],
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 200,
+            "body": "empty"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": [
+              {
+                "id": "00000000-0000-0000-0000-000000000004",
+                "idx": 0,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": "ignored-fixture-hostname"
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "changed-retry-must-not-overwrite",
+                  "content_encryption_key": "changed-retry"
+                }
+              }
+            ],
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 200,
+            "body": "empty"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "hosts": {
+                "00000000-0000-0000-0000-000000000010": {
+                  "history": 2
+                },
+                "00000000-0000-0000-0000-000000000020": {
+                  "new-Tag-ä": 0
+                }
+              }
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record/next",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "query": {
+              "host": "00000000-0000-0000-0000-000000000010",
+              "tag": "history",
+              "count": 100
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": [
+              {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "idx": 0,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": ""
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "synthetic-opaque-body-0",
+                  "content_encryption_key": "synthetic-opaque-cek-0"
+                }
+              },
+              {
+                "id": "00000000-0000-0000-0000-000000000002",
+                "idx": 2,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": ""
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "synthetic-opaque-body-2",
+                  "content_encryption_key": "synthetic-opaque-cek-2"
+                }
+              }
+            ],
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record/next",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "query": {
+              "host": "00000000-0000-0000-0000-000000000010",
+              "tag": "history",
+              "count": 100,
+              "start": 1
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": [
+              {
+                "id": "00000000-0000-0000-0000-000000000002",
+                "idx": 2,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": ""
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "synthetic-opaque-body-2",
+                  "content_encryption_key": "synthetic-opaque-cek-2"
+                }
+              }
+            ],
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record/next",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "query": {
+              "host": "00000000-0000-0000-0000-000000000010",
+              "tag": "history",
+              "count": 1,
+              "start": 0
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": [
+              {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "idx": 0,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": ""
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "synthetic-opaque-body-0",
+                  "content_encryption_key": "synthetic-opaque-cek-0"
+                }
+              }
+            ],
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record/next",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "query": {
+              "host": "00000000-0000-0000-0000-000000000010",
+              "tag": "history",
+              "count": 0,
+              "start": 0
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": [],
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record/next",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "query": {
+              "host": "00000000-0000-0000-0000-000000000010",
+              "tag": "history",
+              "count": 100,
+              "start": 3
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": [],
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record/next",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "query": {
+              "host": "00000000-0000-0000-0000-000000000020",
+              "tag": "new-Tag-ä",
+              "count": 100,
+              "start": 0
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": [
+              {
+                "id": "00000000-0000-0000-0000-000000000003",
+                "idx": 0,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000020",
+                  "name": ""
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "future-version",
+                "tag": "new-Tag-ä",
+                "data": {
+                  "data": "synthetic-opaque-custom",
+                  "content_encryption_key": "synthetic-opaque-custom-cek"
+                }
+              }
+            ],
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_b}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "hosts": {}
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record/next",
+            "headers": {
+              "Authorization": "Token ${session_b}"
+            },
+            "query": {
+              "host": "00000000-0000-0000-0000-000000000010",
+              "tag": "history",
+              "count": 100
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": [],
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_b}"
+            },
+            "json": [
+              {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "idx": 0,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": "ignored-fixture-hostname"
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "synthetic-opaque-body-0",
+                  "content_encryption_key": "synthetic-opaque-cek-0"
+                }
+              }
+            ],
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 200,
+            "body": "empty"
+          }
+        },
+        {
+          "request": {
+            "method": "DELETE",
+            "path": "/api/v0/store",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": "empty"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "hosts": {}
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_b}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "hosts": {
+                "00000000-0000-0000-0000-000000000010": {
+                  "history": 0
+                }
+              }
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "username": "${username_a}"
+            },
+            "media_type": "application/json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "record-aliases",
+      "description": "Historical aliases are accepted but original canonical field names returned; UUID serialization compare",
+      "steps": [
+        {
+          "setup": {
+            "name": "register_a",
+            "parameters": {}
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": [
+              {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "idx": 0,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": "ignored-fixture-hostname"
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "raw": "synthetic-opaque-body-0",
+                  "cek": "synthetic-opaque-cek-0"
+                }
+              }
+            ],
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 200,
+            "body": "empty"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record/next",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "query": {
+              "host": "00000000-0000-0000-0000-000000000010",
+              "tag": "history",
+              "count": 100
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": [
+              {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "idx": 0,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": ""
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "synthetic-opaque-body-0",
+                  "content_encryption_key": "synthetic-opaque-cek-0"
+                }
+              }
+            ],
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "reference_compare_uuid_and_json_field_alias_edges",
+            "parameters": {
+              "cases": [
+                "simple UUID",
+                "upper case UUID",
+                "hyphenated UUID",
+                "both alias and canonical",
+                "invalid UUID",
+                "missing host name",
+                "unknown tag/version",
+                "timestamp exactly above 2^53",
+                "invalid nested CEK type"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "capabilities-negotiation",
+      "description": "Absent/matching/stale, stale with enforce precedes auth and mutations",
+      "steps": [
+        {
+          "setup": {
+            "name": "register_a",
+            "parameters": {}
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/capabilities"
+          },
+          "expect": {
+            "status": 200,
+            "capture": {
+              "cap": "version"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Token ${session_a}",
+              "X-Atuin-Capabilities-Enforce": "1"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "absent_headers": [
+              "X-Atuin-Capabilities-Available"
+            ]
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Token ${session_a}",
+              "X-Atuin-Capabilities-Known": "${cap}",
+              "X-Atuin-Capabilities-Enforce": "1"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "absent_headers": [
+              "X-Atuin-Capabilities-Available"
+            ]
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Token ${session_a}",
+              "X-Atuin-Capabilities-Known": "fixture-stale"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "headers": {
+              "X-Atuin-Capabilities-Available": "${cap}"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "X-Atuin-Capabilities-Known": "fixture-stale"
+            }
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "missing authorization header"
+            },
+            "media_type": "application/json",
+            "headers": {
+              "X-Atuin-Capabilities-Available": "${cap}"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}",
+              "X-Atuin-Capabilities-Known": "fixture-stale",
+              "X-Atuin-Capabilities-Enforce": "0"
+            },
+            "json": [
+              {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "idx": 0,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": "ignored-fixture-hostname"
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "synthetic-opaque-body-0",
+                  "content_encryption_key": "synthetic-opaque-cek-0"
+                }
+              }
+            ],
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 412,
+            "text": "capabilities out of date",
+            "headers": {
+              "X-Atuin-Capabilities-Available": "${cap}"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "hosts": {}
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "X-Atuin-Capabilities-Known": "fixture-stale",
+              "X-Atuin-Capabilities-Enforce": "1"
+            }
+          },
+          "expect": {
+            "status": 412,
+            "text": "capabilities out of date"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/healthz",
+            "headers": {
+              "X-Atuin-Capabilities-Known": "fixture-stale",
+              "X-Atuin-Capabilities-Enforce": "1"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "absent_headers": [
+              "X-Atuin-Capabilities-Available"
+            ]
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/capabilities",
+            "headers": {
+              "X-Atuin-Capabilities-Known": "fixture-stale",
+              "X-Atuin-Capabilities-Enforce": "1"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "absent_headers": [
+              "X-Atuin-Capabilities-Available"
+            ]
+          }
+        },
+        {
+          "setup": {
+            "name": "reference_compare_capability_header_encoding",
+            "parameters": {
+              "cases": [
+                "non-UTF8 known",
+                "duplicate known",
+                "enforce empty",
+                "stale empty known"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "request-bounds-and-rejections",
+      "description": "Data-only tests use actual byte limits, no enormous workload; match upstream extractor errors except documented safe deviations",
+      "steps": [
+        {
+          "setup": {
+            "name": "register_a",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "set_max_record_size",
+            "parameters": {
+              "bytes": 32
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": [
+              {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "idx": 0,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": "ignored-fixture-hostname"
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "synthetic-opaque-body-0",
+                  "content_encryption_key": "synthetic-opaque-cek-0"
+                }
+              },
+              {
+                "id": "00000000-0000-0000-0000-000000000002",
+                "idx": 2,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": "ignored-fixture-hostname"
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "${repeat_ascii_33_bytes}",
+                  "content_encryption_key": "opaque"
+                }
+              }
+            ],
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "could not add records; record too large"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "hosts": {}
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "reference_compare_payload_boundaries",
+            "parameters": {
+              "cases": [
+                "exact 32 raw bytes",
+                "33 raw bytes",
+                "UTF8 multibyte at byte cap",
+                "CEK larger than raw size cap",
+                "max_record_size=0",
+                "request body ceiling",
+                "100 default page",
+                "count>100",
+                "i64::MAX and i64::MAX+1 idx/timestamp/start/count",
+                "duplicate known JSON fields",
+                "invalid JSON",
+                "incorrect Content-Type",
+                "missing query fields",
+                "duplicate query fields",
+                "negative/fractional values",
+                "HEAD/405/Allow/trailing slash/prefix",
+                "path percent decoding"
+              ]
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "assert_documented_safe_failure_no_partial_mutations",
+            "parameters": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "backend-faults",
+      "description": "Per-endpoint exact handler error categories with real test DB faults and rollback",
+      "steps": [
+        {
+          "setup": {
+            "name": "register_a",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "inject_db_failure",
+            "parameters": {
+              "point": "get_session_user",
+              "real_database": true,
+              "rollback_assertion": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/me",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 500,
+            "json": {
+              "reason": "could not query user session"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "clear_db_failure_and_assert_untouched",
+            "parameters": {
+              "point": "get_session_user"
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "inject_db_failure",
+            "parameters": {
+              "point": "get_user",
+              "real_database": true,
+              "rollback_assertion": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/user/${username_a}",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 500,
+            "json": {
+              "reason": "database error"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "clear_db_failure_and_assert_untouched",
+            "parameters": {
+              "point": "get_user"
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "inject_db_failure",
+            "parameters": {
+              "point": "get_user_login",
+              "real_database": true,
+              "rollback_assertion": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/login",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": {
+              "username": "${username_a}",
+              "password": "${password_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 500,
+            "json": {
+              "reason": "database error"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "clear_db_failure_and_assert_untouched",
+            "parameters": {
+              "point": "get_user_login"
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "inject_db_failure",
+            "parameters": {
+              "point": "get_user_session",
+              "real_database": true,
+              "rollback_assertion": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/login",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": {
+              "username": "${username_a}",
+              "password": "${password_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 500,
+            "json": {
+              "reason": "database error"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "clear_db_failure_and_assert_untouched",
+            "parameters": {
+              "point": "get_user_session"
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "inject_db_failure",
+            "parameters": {
+              "point": "add_user_with_session",
+              "real_database": true,
+              "rollback_assertion": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/register",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": {
+              "username": "${new_unique_username}",
+              "password": "${password_a}",
+              "email": "${email_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "reason": "failed to register user"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "clear_db_failure_and_assert_untouched",
+            "parameters": {
+              "point": "add_user_with_session"
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "inject_db_failure",
+            "parameters": {
+              "point": "update_user_password",
+              "real_database": true,
+              "rollback_assertion": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PATCH",
+            "path": "/account/password",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": {
+              "current_password": "${password_a}",
+              "new_password": "${new_password_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 500,
+            "json": {
+              "reason": "failed to change user password"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "clear_db_failure_and_assert_untouched",
+            "parameters": {
+              "point": "update_user_password"
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "inject_db_failure",
+            "parameters": {
+              "point": "delete_user",
+              "real_database": true,
+              "rollback_assertion": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "DELETE",
+            "path": "/account",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": {
+              "password": "${password_a}"
+            },
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 500,
+            "json": {
+              "reason": "failed to delete user"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "clear_db_failure_and_assert_untouched",
+            "parameters": {
+              "point": "delete_user"
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "inject_db_failure",
+            "parameters": {
+              "point": "add_records",
+              "real_database": true,
+              "rollback_assertion": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "json": [
+              {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "idx": 0,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": "ignored-fixture-hostname"
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "synthetic-opaque-body-0",
+                  "content_encryption_key": "synthetic-opaque-cek-0"
+                }
+              },
+              {
+                "id": "00000000-0000-0000-0000-000000000002",
+                "idx": 2,
+                "host": {
+                  "id": "00000000-0000-0000-0000-000000000010",
+                  "name": "ignored-fixture-hostname"
+                },
+                "timestamp": "${nanoseconds_integer}",
+                "version": "v1",
+                "tag": "history",
+                "data": {
+                  "data": "synthetic-opaque-body-2",
+                  "content_encryption_key": "synthetic-opaque-cek-2"
+                }
+              }
+            ],
+            "media_type": "application/json"
+          },
+          "expect": {
+            "status": 500,
+            "json": {
+              "reason": "failed to add record"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "clear_db_failure_and_assert_untouched",
+            "parameters": {
+              "point": "add_records"
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "inject_db_failure",
+            "parameters": {
+              "point": "status",
+              "real_database": true,
+              "rollback_assertion": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 500,
+            "json": {
+              "reason": "failed to calculate record index"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "clear_db_failure_and_assert_untouched",
+            "parameters": {
+              "point": "status"
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "inject_db_failure",
+            "parameters": {
+              "point": "next_records",
+              "real_database": true,
+              "rollback_assertion": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/api/v0/record/next",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            },
+            "query": {
+              "host": "00000000-0000-0000-0000-000000000010",
+              "tag": "history",
+              "count": 100
+            }
+          },
+          "expect": {
+            "status": 500,
+            "json": {
+              "reason": "failed to calculate record index"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "clear_db_failure_and_assert_untouched",
+            "parameters": {
+              "point": "next_records"
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "inject_db_failure",
+            "parameters": {
+              "point": "delete_store",
+              "real_database": true,
+              "rollback_assertion": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "DELETE",
+            "path": "/api/v0/store",
+            "headers": {
+              "Authorization": "Token ${session_a}"
+            }
+          },
+          "expect": {
+            "status": 500,
+            "json": {
+              "reason": "failed to delete store"
+            },
+            "media_type": "application/json"
+          }
+        },
+        {
+          "setup": {
+            "name": "clear_db_failure_and_assert_untouched",
+            "parameters": {
+              "point": "delete_store"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "auth-provider-interoperability",
+      "description": "#4 real provider and secure token storage; no fake implementations",
+      "steps": [
+        {
+          "setup": {
+            "name": "generate_synthetic_password_and_reference_argon2id_phc",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "verify_reference_phc_in_candidate",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "generate_candidate_phc_and_verify_in_upstream",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "reject_wrong_malformed_overbudget_phc_with_bounded_work",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "verify_fresh_salts_and_concurrency_limits",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "verify_real_generated_token_entropy_source_and_32_character_encoding",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "restart_server_and_login_returns_same_runtime_token",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "inject_register_transaction_failure_and_verify_no_orphan",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "verify_secret_redaction_from_logs_and_artifacts",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "verify_account_deletion_invalidates_old_token_no_other_user_affected",
+            "parameters": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "unchanged-cli",
+      "description": "Critical end-to-end gate: official unmodified CLI with two isolated local fixtures",
+      "steps": [
+        {
+          "setup": {
+            "name": "install_or_build_pinned_official_cli",
+            "parameters": {
+              "tag": "v18.29.0",
+              "commit": "d57805f70157da858c3d7fb6644315cc7720f1dc",
+              "verify_artifact": true
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "create_two_separate_temporary_home_config_data_dirs",
+            "parameters": {
+              "no_real_history": true,
+              "same_generated_client_key_via_supported_cli": true
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "register_login_via_cli_on_local_candidate",
+            "parameters": {
+              "sensitive_input_runtime": true
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "write_synthetic_history_through_cli_on_client_a",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "sync_a_then_b_via_original_cli",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "assert_client_b_can_decrypt_same_history_and_metadata",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "repeat_reverse_sync_and_retries",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "change_password_via_cli_and_relogin",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "delete_remote_store_and_account_via_original_cli_or_supported_wire_for_unexposed_command",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "assert_no_real_user_data_or_secrets_in_artifacts",
+            "parameters": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "three-backend-migration-parity",
+      "description": "Same HTTP contract across physical backend types; no production DB access",
+      "steps": [
+        {
+          "setup": {
+            "name": "run_all_compatible_cases_each_backend",
+            "parameters": {
+              "backends": [
+                "postgres>=14",
+                "mysql",
+                "sqlite"
+              ],
+              "isolated_databases": true
+            }
+          }
+        },
+        {
+          "setup": {
+            "name": "synthetic_upstream_create_schema_and_account_records",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "explicit_test_migrate_with_reviewed_digest_and_rollback_policy",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "restart_candidate_against_migrated_synthetic_data",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "assert_same_upstream_session_phc_record_and_client_ids",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "assert_migration_lock_and_failed_apply_recovery",
+            "parameters": {}
+          }
+        },
+        {
+          "setup": {
+            "name": "sweep_pool_sizes_only_with_exact_budget_and_repeatable_evidence",
+            "parameters": {}
+          }
+        }
+      ]
+    }
+  ]
+}
