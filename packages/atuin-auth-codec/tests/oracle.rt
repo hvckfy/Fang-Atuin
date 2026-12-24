@@ -1,10 +1,31 @@
 #![dialect(Rust)]
 
-// Produce only synthetic decoded lengths, never the input strings or their
-// decoded bytes. The independent Python oracle creates the same public
-// fixture forms and compares UTF-8 byte counts.
-use atuin_auth_codec::login;
-use std::io::{self, Write};
+// Produce only synthetic decoded lengths and exact-byte match bits, never
+// input strings or their decoded bytes. The independent Python oracle
+// supplies its own UTF-8 decode of the same public synthetic fixture forms
+// through a captured pipe, not logs or arguments.
+use atuin_auth_codec::{login, MAX_PASSWORD_BYTES};
+use std::io::{self, Read, Write};
+
+fn witness(quoted: &[u8], input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
+    let mut raw = b"{\"username\":\"synthetic\",\"password\":".to_vec();
+    raw.extend_from_slice(quoted);
+    raw.push(b'}');
+    let value = login(&raw).map_err(|_| io::ErrorKind::InvalidData)?;
+    let count = value.password().decoded_bytes();
+    let mut header = [0u8;2];
+    input.read_exact(&mut header)?;
+    let expected_len = header[0] as usize * 256 + header[1] as usize;
+    if expected_len > MAX_PASSWORD_BYTES || count > MAX_PASSWORD_BYTES { return Err(io::ErrorKind::InvalidData.into()); }
+    let mut expected = [0u8;MAX_PASSWORD_BYTES];
+    input.read_exact(&mut expected[..expected_len])?;
+    let mut decoded = [0u8;MAX_PASSWORD_BYTES];
+    let good = value.password().decode_into(&mut decoded[..count]).is_ok()
+        && count == expected_len && decoded[..count] == expected[..expected_len];
+    out.write_all(count.to_string().as_bytes())?;
+    out.write_all(if good { b" 1\n" } else { b" 0\n" })?;
+    Ok(())
+}
 
 fn main() -> io::Result<()> {
     let fixtures: [&[u8]; 8] = [
@@ -17,14 +38,16 @@ fn main() -> io::Result<()> {
         b"\"\\uD800\\uDC00\\uDBFF\\uDFFF\"",
         b"\"x\\u0000\\u00e9\xf0\x9f\x98\x80\"",
     ];
+    let mut input = io::stdin();
     let mut out = io::stdout();
-    for quoted in fixtures {
-        let mut raw = b"{\"username\":\"synthetic\",\"password\":".to_vec();
-        raw.extend_from_slice(quoted);
-        raw.push(b'}');
-        let count = login(&raw).unwrap().password().decoded_bytes();
-        out.write_all(count.to_string().as_bytes())?;
-        out.write_all(b"\n")?;
+    for quoted in fixtures { witness(quoted,&mut input,&mut out)?; }
+    for (unit,count) in [(b"\\u0000".as_slice(),1024usize),(b"\\ud83d\\ude00".as_slice(),256)] {
+        let mut quoted = vec![b'"'];
+        for _ in 0..count { quoted.extend_from_slice(unit); }
+        quoted.push(b'"');
+        witness(&quoted,&mut input,&mut out)?;
     }
+    let mut extra = [0u8;1];
+    if input.read(&mut extra)? != 0 { return Err(io::ErrorKind::InvalidData.into()); }
     Ok(())
 }
