@@ -2,7 +2,7 @@ load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test", "rattle_binary
 
 rattle_library(
     name = "atuin_record_codec",
-    deps = ["@fang//:fang", "@rattle//library/std"],
+    deps = ["@fang//:fang", "@fang_uuid//:fang_uuid", "@rattle//library/std"],
     visibility = ["//visibility:public"],
 )
 rattle_test(name = "record_test", crate = ":atuin_record_codec")
