@@ -1,0 +1,183 @@
+name: Disposable stock session compatibility witness
+
+on:
+  pull_request:
+    paths:
+      - 'fixtures/legacy-auth-ci/**'
+      - 'packages/atuin-postgres-schema/fixtures/seed.py'
+      - 'packages/atuin-postgres-schema/fixtures/upstream-ledger.json'
+      - 'fixtures/sqlx-oracle/verify-source-alignment.py'
+      - '.github/workflows/legacy-auth-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'fixtures/legacy-auth-ci/**'
+      - 'packages/atuin-postgres-schema/fixtures/seed.py'
+      - 'packages/atuin-postgres-schema/fixtures/upstream-ledger.json'
+      - 'fixtures/sqlx-oracle/verify-source-alignment.py'
+      - '.github/workflows/legacy-auth-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: legacy-auth-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  synthetic-session:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [isolated, system]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    env:
+      MODE: ${{ matrix.provider }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: hvckfy/Rattle-Fang
+          ref: 7c9f351ddcfc525f38c8ea375373880c0fd544c7
+          path: fang-secure-reference
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: atuinsh/atuin
+          ref: d57805f70157da858c3d7fb6644315cc7720f1dc
+          path: atuin-reference
+          persist-credentials: false
+      - name: Verify all exact fixture and upstream pins
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C fang-secure-reference rev-parse HEAD)" = 7c9f351ddcfc525f38c8ea375373880c0fd544c7
+          test "$(git -C fang-secure-reference rev-parse HEAD^{tree})" = c1c876e34ca0252a5e6a8c4bd55fd16b84215a75
+          test "$(grep -Fc '    commit = "7c9f351ddcfc525f38c8ea375373880c0fd544c7",' fixtures/legacy-auth-ci/MODULE.bazel)" = 7
+          test "$(git -C atuin-reference rev-parse HEAD)" = d57805f70157da858c3d7fb6644315cc7720f1dc
+          test "$(git -C atuin-reference hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
+          python3 -I fixtures/sqlx-oracle/verify-source-alignment.py atuin-reference . "$EXPECTED_HEAD"
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
+      - name: Reuse checked toolchain proofs
+        run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
+      - name: Install existing approved OpenSSL provider
+        run: bash fang-secure-reference/packages/fang-tls-openssl/ci/install-openssl.sh
+      - name: Build exact isolated fixture and verify conditional graph before credentials
+        working-directory: fixtures/legacy-auth-ci
+        run: |
+          set -euo pipefail
+          cmp ../../.bazelversion .bazelversion
+          test "$(cat .bazelversion)" = 9.3.1
+          test "$(bazel --version)" = "bazel 9.3.1"
+          test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+          flags=(--override_module="rattle=$RATTLE_WORKSPACE" "--@fang_openssl_backend//:mode=$MODE" --sandbox_default_allow_network=false)
+          evidence="$RUNNER_TEMP/fang-legacy-auth-proof-evidence"
+          install -d -m 700 "$evidence"
+          bazel build "${flags[@]}" //:legacy_auth_fixture
+          bazel aquery "${flags[@]}" --output=jsonproto --include_commandline=true --include_artifacts=true --include_param_files=true \
+            'outputs("(^|.*/)(legacy_auth_fixture[.]verdict|legacy_auth_fixture[.]crate[.](typing|theorem)|legacy_auth_fixture_image|fang_(postgres|postgres_secure|password|api_auth|tls_openssl|crypto)[.](typing|theorem)|checked_linux_logic|linux_logic[.]hashes|checked_logic|logic[.]hashes)$", deps(//:legacy_auth_fixture))' > "$RUNNER_TEMP/legacy-auth-graph.json"
+          python3 -I check-verdict.py "$RUNNER_TEMP/legacy-auth-graph.json" bazel-bin/legacy_auth_fixture.verdict.axioms "$evidence/verdict.json"
+          cp bazel-bin/legacy_auth_fixture.verdict.axioms "$evidence/verdict.axioms"
+          bazel cquery "${flags[@]}" --output=starlark --starlark:expr='str(target.label)' 'deps(//:legacy_auth_fixture)' > "$evidence/provider-labels.txt"
+          python3 -I "$GITHUB_WORKSPACE/fang-secure-reference/packages/fang-openssl-backend/ci/check_graph.py" "$MODE" "$evidence/provider-labels.txt"
+          readelf -d bazel-bin/legacy_auth_fixture > "$evidence/dynamic.txt"
+          if test "$MODE" = isolated; then
+            if grep -E '\(NEEDED\).*\[(libssl|libcrypto)[^]]*]' "$evidence/dynamic.txt"; then exit 1; fi
+          else
+            test "$(grep -Ec '\(NEEDED\).*\[(libssl|libcrypto)[^]]*]' "$evidence/dynamic.txt")" = 2
+            test "$(grep -Ec '\(NEEDED\).*\[libssl[.]so[.]3]' "$evidence/dynamic.txt")" = 1
+            test "$(grep -Ec '\(NEEDED\).*\[libcrypto[.]so[.]3]' "$evidence/dynamic.txt")" = 1
+          fi
+          sha256sum bazel-bin/legacy_auth_fixture > "$evidence/binary-sha256.txt"
+          printf 'head=%s\nprovider=%s\nfang=%s\nupstream=%s\nrattle=%s\nrun=%s\nattempt=%s\n' "$(git rev-parse HEAD)" "$MODE" "$(git -C "$GITHUB_WORKSPACE/fang-secure-reference" rev-parse HEAD)" "$(git -C "$GITHUB_WORKSPACE/atuin-reference" rev-parse HEAD)" "$RATTLE_COMMIT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$evidence/provenance.txt"
+          for file in verdict.json verdict.axioms provider-labels.txt dynamic.txt binary-sha256.txt provenance.txt; do test -s "$evidence/$file"; done
+          test "$(find "$evidence" -maxdepth 1 -type f | wc -l)" = 6
+      - name: Require actual fixture theorem negatives and restoration
+        run: python3 -I fixtures/legacy-auth-ci/proof-mutations.py
+      - name: Retain exact proof evidence before synthetic credentials exist
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: legacy-auth-${{ matrix.provider }}-proof-evidence
+          path: |
+            ${{ runner.temp }}/fang-legacy-auth-proof-evidence/verdict.json
+            ${{ runner.temp }}/fang-legacy-auth-proof-evidence/verdict.axioms
+            ${{ runner.temp }}/fang-legacy-auth-proof-evidence/provider-labels.txt
+            ${{ runner.temp }}/fang-legacy-auth-proof-evidence/dynamic.txt
+            ${{ runner.temp }}/fang-legacy-auth-proof-evidence/binary-sha256.txt
+            ${{ runner.temp }}/fang-legacy-auth-proof-evidence/provenance.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Start exact disposable PG17.6 and generate private synthetic inputs
+        env:
+          POSTGRES_IMAGE: postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/fang-atuin-legacy-auth"
+          test ! -e "$dir"
+          install -d -m 700 "$dir"
+          install -d -m 755 "$dir/certs"
+          for name in bootstrap-password service-password marker; do printf '%s' "$(openssl rand -hex 32)" > "$dir/$name"; done
+          install -m 600 "$dir/bootstrap-password" "$dir/bootstrap-server"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Fang legacy auth CI CA' -keyout "$dir/ca.key" -out "$dir/ca.pem" >/dev/null 2>&1
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Wrong CI CA' -keyout "$dir/wrong.key" -out "$dir/wrong.pem" >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout "$dir/certs/server.key" -out "$dir/server.csr" >/dev/null 2>&1
+          printf '%s\n' 'subjectAltName=DNS:localhost' 'extendedKeyUsage=serverAuth' > "$dir/extensions"
+          openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" -CAcreateserial -days 1 -extfile "$dir/extensions" -out "$dir/certs/server.crt" >/dev/null 2>&1
+          docker pull "$POSTGRES_IMAGE"
+          pg_uid="$(docker run --rm "$POSTGRES_IMAGE" id -u postgres)"
+          pg_gid="$(docker run --rm "$POSTGRES_IMAGE" id -g postgres)"
+          chmod 644 "$dir/certs/server.crt"
+          sudo chown "$pg_uid:$pg_gid" "$dir/certs/server.key" "$dir/bootstrap-server"
+          docker run --detach --cidfile "$dir/pg.cid" --name fang-atuin-legacy-auth-pg --publish 127.0.0.1:15437:5432 \
+            --mount "type=bind,source=$dir/certs,target=/certs,readonly" \
+            --mount "type=bind,source=$dir/bootstrap-server,target=/pg-password,readonly" \
+            -e POSTGRES_USER=fang_auth_fixture_admin -e POSTGRES_DB=postgres -e POSTGRES_HOST_AUTH_METHOD=scram-sha-256 \
+            -e 'POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust' -e POSTGRES_PASSWORD_FILE=/pg-password "$POSTGRES_IMAGE" \
+            -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key \
+            -c log_statement=none -c log_min_messages=panic -c log_error_verbosity=terse -c log_min_error_statement=panic \
+            -c log_parameter_max_length=0 -c log_parameter_max_length_on_error=0 >/dev/null
+          cid="$(cat "$dir/pg.cid")"
+          test "$(docker inspect --format '{{.Name}}' "$cid")" = /fang-atuin-legacy-auth-pg
+          for i in $(seq 1 60); do
+            if docker exec "$cid" pg_isready -h 127.0.0.1 -U fang_auth_fixture_admin -d postgres >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Exercise actual same-token registration and login in the disposable schema only
+        run: |
+          set -euo pipefail
+          export FANG_ATUIN_DISPOSABLE_LEGACY_AUTH=yes
+          export FANG_ATUIN_LEGACY_AUTH_DIR="$RUNNER_TEMP/fang-atuin-legacy-auth"
+          python3 -I fixtures/legacy-auth-ci/runner.py prepare
+          python3 -I fixtures/legacy-auth-ci/runner.py probe
+      - name: Remove only the exact disposable synthetic container and credentials
+        if: always()
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/fang-atuin-legacy-auth"
+          if test -f "$dir/pg.cid" && test ! -L "$dir/pg.cid"; then
+            cid="$(cat "$dir/pg.cid")"
+            [[ "$cid" =~ ^[0-9a-f]{64}$ ]]
+            test "$(docker inspect --format '{{.Name}}' "$cid")" = /fang-atuin-legacy-auth-pg
+            docker rm -f "$cid" >/dev/null
+            rm "$dir/pg.cid"
+          fi
+          if test -d "$dir" && test ! -L "$dir"; then sudo rm -rf -- "$dir"; fi

@@ -1,0 +1,24 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Separate hosted-only module. No library, root dependency, public server
+# target or production startup flag links this raw-stock fixture.
+rattle_binary(
+    name = "legacy_auth_fixture",
+    root = "src/main.rt",
+    srcs = ["src/main.rt", "src/policy.rt"],
+    const_eval = True,
+    deps = [
+        "@fang_postgres//:fang_postgres",
+        "@fang_postgres_secure//:fang_postgres_secure",
+        "@fang_password//:fang_password",
+        "@fang_api_auth//:fang_api_auth",
+        "@fang_tls_openssl//:fang_tls_openssl",
+        "@rattle//library/std",
+    ],
+    cc_deps = [],
+    axioms = ["fang_tls_openssl::ffi::*", "fang_password::ffi::*"],
+    foreign_stack = 524288,
+    fallback = False,
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+)

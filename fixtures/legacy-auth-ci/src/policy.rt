@@ -1,0 +1,14 @@
+#![dialect(Rattle)]
+
+// Only the synthetic fixture uses this admission decision. No production
+// raw-token store or network-facing authentication implication.
+#[total]
+pub(super) fn may_touch(identity: bool, tls: bool, role_ok: bool, marker: bool, idle: bool) -> bool
+    ensures { result ≡ (((identity && tls) && role_ok) && marker) && idle }
+{ (((identity && tls) && role_ok) && marker) && idle }
+
+#[total]
+pub(super) fn fixed_hex_byte(byte: u8) -> bool
+    ensures { result ≡ ((leb 48 byte && leb byte 57) || (leb 97 byte && leb byte 102)) }
+{ (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102) }
+
