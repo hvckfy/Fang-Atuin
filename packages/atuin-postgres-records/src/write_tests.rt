@@ -303,3 +303,123 @@ fn transaction_command_tags_must_match_requested_operation() {
     assert_eq!(add_records(&mut db,scope,&[record(1)],&mut ids,&AtomicBool::new(false)).err(),Some(WriteError::Finish));
     assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
 }
+
+
+// The reset API reuses the already tested write transaction helpers; these
+// controls exercise the actual destructive statement boundary and count tag.
+#[test]
+fn reset_command_requires_exact_canonical_u64_count_and_empty_result() {
+    assert_eq!(reset::delete_count(&result(b"DELETE 0")),Ok(0));
+    assert_eq!(reset::delete_count(&result(b"DELETE 3")),Ok(3));
+    assert_eq!(reset::delete_count(&result(b"DELETE 18446744073709551615")),Ok(u64::MAX));
+    for malformed in [b"DELETE ".as_slice(),b"DELETE 00".as_slice(),b"DELETE 03".as_slice(),
+        b"DELETE -1".as_slice(),b"DELETE +1".as_slice(),b"DELETE 1 ".as_slice(),
+        b"DELETE 18446744073709551616".as_slice(),b"DELETE 100000000000000000000".as_slice(),
+        b"DELETE 1\0".as_slice(),b"UPDATE 1".as_slice(),b"DELETE".as_slice(),
+        b"delete 1".as_slice()] {
+        assert_eq!(reset::delete_count(&result(malformed)),Err(WriteError::UnexpectedResult));
+    }
+    let mut bad=result(b"DELETE 1");
+    bad.rows.push(vec![Field::Bool(true)]);
+    assert_eq!(reset::delete_count(&bad),Err(WriteError::UnexpectedResult));
+    let mut bad=result(b"DELETE 1");
+    bad.columns.push(fang_postgres::Column{name:b"dummy".to_vec(),oid:16});
+    assert_eq!(reset::delete_count(&bad),Err(WriteError::UnexpectedResult));
+    assert!(!policy::delete_count_len(0));
+    assert!(policy::delete_count_len(1));
+    assert!(policy::delete_count_len(20));
+    assert!(!policy::delete_count_len(21));
+    assert!(!policy::delete_count_len(usize::MAX));
+    assert!(policy::delete_count_prefix(1,true));
+    assert!(!policy::delete_count_prefix(2,true));
+    assert!(policy::delete_count_prefix(20,false));
+    for value in 0u16..=255 {let byte=value as u8; assert_eq!(policy::delete_count_digit(byte),byte.is_ascii_digit());}
+    assert_eq!(StoreResetScope::from_trusted_user_id(0).err(),Some(WriteError::Scope));
+    assert_eq!(StoreResetScope::from_trusted_user_id(-1).err(),Some(WriteError::Scope));
+}
+
+const RESET_SQL:&[u8]=b"DELETE FROM public.store WHERE user_id = $1";
+const SET_PATH:&[u8]=b"SET LOCAL search_path TO pg_catalog";
+const SET_RLS:&[u8]=b"SET LOCAL row_security TO off";
+const SELECT_SETTINGS:&[u8]=b"SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')";
+
+fn settings_result(bytes:&mut Vec<u8>) {
+    frame(bytes,b'1',b"");
+    frame(bytes,b'2',b"");
+    let mut cols=Vec::new();
+    cols.extend_from_slice(&4u16.to_be_bytes());
+    for _ in 0..4 {
+        cols.extend_from_slice(b"current_setting\0");
+        cols.extend_from_slice(&0u32.to_be_bytes()); // relation
+        cols.extend_from_slice(&0u16.to_be_bytes()); // field
+        cols.extend_from_slice(&25u32.to_be_bytes()); // text
+        cols.extend_from_slice(&u16::MAX.to_be_bytes()); // variable length
+        cols.extend_from_slice(&u32::MAX.to_be_bytes()); // typmod -1
+        cols.extend_from_slice(&1u16.to_be_bytes()); // binary
+    }
+    frame(bytes,b'T',&cols);
+    let mut row=Vec::new();
+    row.extend_from_slice(&4u16.to_be_bytes());
+    for value in [b"read committed".as_slice(),b"off".as_slice(),b"pg_catalog".as_slice(),b"off".as_slice()] {
+        row.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        row.extend_from_slice(value);
+    }
+    frame(bytes,b'D',&row);
+    frame(bytes,b'C',b"SELECT 1\0");
+    frame(bytes,b'Z',b"T");
+}
+
+fn reset_prefix(tag:&[u8])->Vec<u8> {
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    command(&mut bytes,b"SET\0",b'T');
+    command(&mut bytes,b"SET\0",b'T');
+    command(&mut bytes,b"SET\0",b'T');
+    settings_result(&mut bytes);
+    command(&mut bytes,tag,b'T');
+    bytes
+}
+
+fn reset_commands(last:&'static [u8])->Vec<&'static [u8]> {
+    vec![b"BEGIN",SET_WRITE,SET_PATH,SET_RLS,SELECT_SETTINGS,RESET_SQL,last]
+}
+
+#[test]
+fn reset_success_and_wrong_count_acknowledgment() {
+    let scope=StoreResetScope::from_trusted_user_id(88).unwrap();
+    let mut bytes=reset_prefix(b"DELETE 3\0");
+    command(&mut bytes,b"COMMIT\0",b'I');
+    let mut db=peer(bytes,reset_commands(b"COMMIT"));
+    let report=reset_store(&mut db,scope,&AtomicBool::new(false)).unwrap();
+    assert_eq!(report.deleted(),3);
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let mut bytes=reset_prefix(b"DELETE 03\0");
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let mut db=peer(bytes,reset_commands(b"ROLLBACK"));
+    assert_eq!(reset_store(&mut db,scope,&AtomicBool::new(false)),Err(WriteError::UnexpectedResult));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}
+
+#[test]
+fn reset_cancellation_and_commit_uncertainty_do_not_replay() {
+    let scope=StoreResetScope::from_trusted_user_id(88).unwrap();
+    let mut db=peer(Vec::new(),Vec::new());
+    assert_eq!(reset_store(&mut db,scope,&AtomicBool::new(true)),Err(WriteError::Cancelled));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let flag=Arc::new(AtomicBool::new(false));
+    let mut bytes=reset_prefix(b"DELETE 3\0");
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    // Cancellation during DELETE: complete that call, observe flag, roll back.
+    // The test transport rejects any unexpected command, including COMMIT.
+    let mut db=scripted(bytes,reset_commands(b"ROLLBACK"),Some(flag.clone()),7);
+    assert_eq!(reset_store(&mut db,scope,&flag),Err(WriteError::Cancelled));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    let bytes=reset_prefix(b"DELETE 3\0");
+    let mut db=peer(bytes,reset_commands(b"COMMIT"));
+    // COMMIT sent but response absent: never replay DELETE, never infer rollback.
+    assert_eq!(reset_store(&mut db,scope,&AtomicBool::new(false)),Err(WriteError::CommitUnknown));
+    assert_eq!(db.transaction_status(),None);
+}

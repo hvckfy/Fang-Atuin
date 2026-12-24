@@ -58,7 +58,7 @@ impl WriteReport {
     pub fn duplicates(&self)->usize {self.duplicates}
 }
 
-fn check_cancelled(cancelled:&AtomicBool)->Result<(),WriteError> {
+pub(super) fn check_cancelled(cancelled:&AtomicBool)->Result<(),WriteError> {
     if cancelled.load(Ordering::Acquire) {return Err(WriteError::Cancelled);}
     Ok(())
 }
@@ -85,7 +85,7 @@ pub(super) fn prepared_ids<S:InternalUuidV7Source>(source:&mut S,count:usize,can
 const COLLISION_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = pg_catalog.encode($1,'hex')::pg_catalog.uuid) AS present";
 const INSERT_SQL:&str="INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES (pg_catalog.encode($1,'hex')::pg_catalog.uuid,pg_catalog.encode($2,'hex')::pg_catalog.uuid,pg_catalog.encode($3,'hex')::pg_catalog.uuid,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING";
 
-fn query<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>],cancelled:&AtomicBool)->Result<QueryResult,WriteError> {
+pub(super) fn query<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>],cancelled:&AtomicBool)->Result<QueryResult,WriteError> {
     check_cancelled(cancelled)?;
     let result=db.query(sql,params).map_err(|_| WriteError::Backend)?;
     if db.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(WriteError::Finish);}
@@ -96,7 +96,7 @@ fn exact_command(result:&QueryResult,expected:&[u8])->bool {
     result.rows.is_empty() && result.columns.is_empty() && result.command.as_slice()==expected
 }
 
-fn rollback<T:Transport>(db:&mut Session<T>)->Result<(),WriteError> {
+pub(super) fn rollback<T:Transport>(db:&mut Session<T>)->Result<(),WriteError> {
     match db.transaction_status() {
         Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>(),
         _=>return Err(WriteError::Finish),
@@ -128,7 +128,7 @@ pub(super) fn commit_transaction<T:Transport>(db:&mut Session<T>)->Result<(),Wri
     Err(WriteError::CommitUnknown)
 }
 
-fn begin<T:Transport>(db:&mut Session<T>)->Result<(),WriteError> {
+pub(super) fn begin<T:Transport>(db:&mut Session<T>)->Result<(),WriteError> {
     let result=db.query("BEGIN",&[]);
     let error=match result {
         Ok(value) if exact_command(&value,b"BEGIN") && db.transaction_status()==Some(TransactionStatus::InTransaction)=>return Ok(()),
@@ -145,7 +145,7 @@ fn begin<T:Transport>(db:&mut Session<T>)->Result<(),WriteError> {
     }
 }
 
-fn configure<T:Transport>(db:&mut Session<T>,cancelled:&AtomicBool)->Result<(),WriteError> {
+pub(super) fn configure<T:Transport>(db:&mut Session<T>,cancelled:&AtomicBool)->Result<(),WriteError> {
     query(db,"SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE",&[],cancelled)?;
     query(db,"SET LOCAL search_path TO pg_catalog",&[],cancelled)?;
     query(db,"SET LOCAL row_security TO off",&[],cancelled)?;

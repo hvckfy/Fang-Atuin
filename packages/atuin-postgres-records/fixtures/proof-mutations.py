@@ -15,6 +15,13 @@ cases = [
     ("series_count", b"{ count <= 128 }", b"{ count <= 129 }"),
     ("write_count", b"{ batch <= 128 }", b"{ batch < 128 }"),
     ("write_count", b"{ batch <= 128 }", b"{ batch <= 129 }"),
+    ("delete_count_len", b"{ 1 <= size && size <= 20 }", b"{ 0 <= size && size <= 20 }"),
+    ("delete_count_len", b"{ 1 <= size && size <= 20 }", b"{ 1 <= size && size < 20 }"),
+    ("delete_count_len", b"{ 1 <= size && size <= 20 }", b"{ 1 <= size && size <= 21 }"),
+    ("delete_count_prefix", b"{ if leading_zero { size <= 1 } else { true } }", b"{ if leading_zero { size <= 2 } else { true } }"),
+    ("delete_count_prefix", b"{ if leading_zero { size <= 1 } else { true } }", b"{ if leading_zero { size <= 1 } else { false } }"),
+    ("delete_count_digit", b"{ b'0' <= byte && byte <= b'9' }", b"{ b'/' <= byte && byte <= b'9' }"),
+    ("delete_count_digit", b"{ b'0' <= byte && byte <= b'9' }", b"{ b'0' <= byte && byte < b'9' }"),
 ]
 try:
     for name, old, new in cases:
