@@ -1,0 +1,79 @@
+#![dialect(Rust)]
+
+//! PostgreSQL record reads on an explicitly caller-authorized scope, not an
+//! authentication mechanism, migration or startup readiness API.
+mod policy;
+mod snapshot;
+mod rows;
+
+use atuin_record_codec::{Record, MAX_LABEL_BYTES};
+use fang_postgres::{Parameter, Session, Transport};
+
+pub const MAX_PAGE_RECORDS: usize = 64;
+pub const MAX_SERIES: usize = 128;
+
+/// Caller establishes identity/authorization separately. Never construct this
+/// scope from a submitted user_id field or use it as an authentication proof.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReadScope { user_id: i64 }
+
+impl ReadScope {
+    pub fn from_trusted_user_id(user_id: i64) -> Result<Self, Error> {
+        if user_id<=0 { return Err(Error::Scope); }
+        Ok(Self{user_id})
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error { Scope, Page, Tag, SessionState, Backend, Finish, RowShape, RowScope, Limit }
+
+/// The DB returns UUIDs as 16 network-order bytes, not a second textual codec.
+/// No Debug implementation emits the user-supplied tag.
+#[derive(PartialEq, Eq)]
+pub struct SeriesTail {
+    host: [u8;16],
+    tag: Vec<u8>,
+    idx: i64,
+}
+
+impl SeriesTail {
+    pub fn host(&self)->&[u8;16] { &self.host }
+    pub fn tag(&self)->&[u8] { &self.tag }
+    pub fn idx(&self)->i64 { self.idx }
+}
+
+fn checked_tag(bytes: &[u8])->Result<&str,Error> {
+    if bytes.len()>MAX_LABEL_BYTES || bytes.contains(&0) { return Err(Error::Tag); }
+    std::str::from_utf8(bytes).map_err(|_| Error::Tag)
+}
+
+// The pinned PostgreSQL driver has no native UUID parameter/field variant.
+// Bind bytea and convert those exact 16 bytes with PostgreSQL's native uuid
+// input; select uuid_send back to bytea. All application values are binds.
+const NEXT_SQL: &str = "SELECT user_id, pg_catalog.uuid_send(client_id) AS client_id, pg_catalog.uuid_send(host) AS host, idx, timestamp, version, tag, data, cek FROM public.store WHERE user_id = $1 AND tag = $2 AND host = pg_catalog.encode($3,'hex')::pg_catalog.uuid AND idx >= $4 ORDER BY idx ASC LIMIT $5";
+const STATUS_SQL: &str = "SELECT user_id, pg_catalog.uuid_send(host) AS host, tag, MAX(idx) AS idx FROM public.store WHERE user_id = $1 GROUP BY user_id, host, tag ORDER BY pg_catalog.uuid_send(host), tag COLLATE pg_catalog.\"C\" LIMIT $2";
+
+/// Return an ordered inclusive page. A larger requested page is rejected,
+/// never silently reduced. The scope is caller-authorized, not inferred
+/// from the record data. The resulting typed page may need a narrower JSON
+/// budget at the future HTTP boundary.
+pub fn next_records<T: Transport>(db: &mut Session<T>, scope: ReadScope, host: &[u8;16],
+    tag: &[u8], start: Option<i64>, count: usize) -> Result<Vec<Record>, Error> {
+    if !policy::page_count(count) { return Err(Error::Page); }
+    let from=start.unwrap_or(0);
+    if from<0 { return Err(Error::Page); }
+    let tag_text=checked_tag(tag)?;
+    let result=snapshot::read(db,NEXT_SQL,&[Parameter::I64(scope.user_id),Parameter::Text(tag_text),
+        Parameter::Bytes(host),Parameter::I64(from),Parameter::I64(count as i64)])?;
+    rows::page(result,scope.user_id,host,tag,from,count)
+}
+
+/// Return per-host/tag MAX(idx), preserving gaps. A finite +1 sentinel makes
+/// oversized series maps an error rather than a truncated status response.
+pub fn series_tails<T:Transport>(db:&mut Session<T>,scope:ReadScope)->Result<Vec<SeriesTail>,Error> {
+    let result=snapshot::read(db,STATUS_SQL,&[Parameter::I64(scope.user_id),Parameter::I64((MAX_SERIES+1) as i64)])?;
+    rows::tails(result,scope.user_id)
+}
+
+#[cfg(test)]
+mod tests;

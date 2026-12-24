@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test", "rattle_binary")
+
+rattle_library(
+    name = "atuin_postgres_records",
+    deps = ["@fang_postgres//:fang_postgres", "@atuin_record_codec//:atuin_record_codec", "@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)
+rattle_test(name = "read_test", crate = ":atuin_postgres_records")
+rattle_binary(
+    name = "read_fixture",
+    root = "tests/backend.rt",
+    srcs = ["tests/backend.rt"],
+    deps = [":atuin_postgres_records", "@fang_postgres//:fang_postgres", "@atuin_record_codec//:atuin_record_codec", "@rattle//library/std"],
+)
