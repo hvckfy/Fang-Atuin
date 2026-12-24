@@ -1,10 +1,11 @@
 #![dialect(Rust)]
 
 //! Bounded application-specific Atuin record JSON. No HTTP routes, database
-//! operations, client encryption, or production UUID implementation.
+//! operations or client encryption. UUID conversion delegates to Fang.
 mod policy;
 
 use fang::{InputError, InputErrorKind, JsonArray, JsonTree, JsonValue, JsonWriter};
+use fang_uuid::Uuid;
 
 pub const MAX_DOCUMENT_BYTES: usize = 65536;
 pub const MAX_RECORDS: usize = 128;
@@ -15,11 +16,28 @@ pub const MAX_CEK_BYTES: usize = 8192;
 /// A caller-supplied generic UUID implementation, not an Atuin-specific parser.
 /// The adapter must admit only the selected reference UUID spellings, decode
 /// exactly the 16 network-order bytes, and emit the same value as 36 lowercase
-/// hyphenated ASCII bytes. No production implementation is supplied here; the
-/// Fang optional UUID codec/legacy-spelling extension must satisfy this seam.
+/// hyphenated ASCII bytes. Use FangUuidCodec for the reference spelling profile.
+/// Custom implementations remain an explicit caller trust boundary.
 pub trait UuidCodec {
     fn decode(&self, spelling: &[u8]) -> Option<[u8; 16]>;
     fn encode(&self, id: &[u8; 16]) -> Option<[u8; 36]>;
+}
+
+/// Reuse the optional Fang UUID library; this adapter adds no grammar,
+/// normalization, variant/version filtering, entropy or generation of its own.
+pub struct FangUuidCodec;
+
+impl UuidCodec for FangUuidCodec {
+    fn decode(&self, spelling: &[u8]) -> Option<[u8; 16]> {
+        match Uuid::parse_compatible(spelling) {
+            Ok(value) => Some(value.into_bytes()),
+            Err(_) => None,
+        }
+    }
+
+    fn encode(&self, id: &[u8; 16]) -> Option<[u8; 36]> {
+        Some(Uuid::from_bytes(*id).format())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

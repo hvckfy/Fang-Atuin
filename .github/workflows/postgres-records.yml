@@ -42,8 +42,111 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
-          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:atuin_postgres_records //:read_fixture //:write_fixture //:reset_fixture
+          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --execution_log_json_file="$RUNNER_TEMP/postgres-records-initial-spawns.json" --sandbox_default_allow_network=false //:atuin_postgres_records //:read_fixture //:write_fixture //:reset_fixture
           bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:read_test
+      - name: Observe initial pinned proof-cache action reuse
+        continue-on-error: true
+        run: |
+          python3 -I - "$RUNNER_TEMP/postgres-records-initial-spawns.json" <<'PY'
+          import collections
+          import json
+          import pathlib
+          import sys
+
+          def reject_constant(_):
+              raise ValueError("non-JSON constant")
+
+          def unique_object(pairs):
+              result = {}
+              for key, value in pairs:
+                  if key in result:
+                      raise ValueError("duplicate JSON field")
+                  result[key] = value
+              return result
+
+          def objects(log):
+              # Bazel 9.3.1 concatenates pretty-printed JSON objects without
+              # a separator. Decode one object at a time; bound the live
+              # text buffer even if the diagnostic log is malformed.
+              decoder = json.JSONDecoder(
+                  parse_constant=reject_constant, object_pairs_hook=unique_object
+              )
+              chunk_chars = 1024 * 1024
+              max_record_chars = 16 * chunk_chars
+              buffer = ""
+              eof = False
+              while True:
+                  buffer = buffer.lstrip(" \t\r\n")
+                  if not buffer:
+                      if eof:
+                          return
+                      buffer = log.read(chunk_chars)
+                      eof = not buffer
+                      continue
+                  if not buffer.startswith("{"):
+                      raise ValueError("expected spawn object")
+                  try:
+                      row, end = decoder.raw_decode(buffer)
+                  except json.JSONDecodeError:
+                      if eof or len(buffer) >= max_record_chars:
+                          raise ValueError("incomplete or over-limit spawn object") from None
+                      more = log.read(min(chunk_chars, max_record_chars - len(buffer)))
+                      eof = not more
+                      buffer += more
+                      continue
+                  if not isinstance(row, dict):
+                      raise ValueError("expected spawn object")
+                  buffer = buffer[end:]
+                  yield row
+
+          counts = collections.Counter()
+          parsed = 0
+          try:
+              with pathlib.Path(sys.argv[1]).open(encoding="utf-8") as log:
+                  for row in objects(log):
+                      parsed += 1
+                      required = {"targetLabel", "listedOutputs", "cacheHit",
+                                  "runner", "status", "exitCode"}
+                      aliases = {"target_label", "listed_outputs", "cache_hit", "exit_code"}
+                      if not required <= row.keys() or aliases & row.keys():
+                          raise ValueError("missing or ambiguous spawn fields")
+                      label = row["targetLabel"]
+                      outputs = row["listedOutputs"]
+                      hit = row["cacheHit"]
+                      runner = row["runner"]
+                      status = row["status"]
+                      code = row["exitCode"]
+                      if not (isinstance(label, str) and isinstance(outputs, list)
+                              and all(isinstance(out, str) for out in outputs)
+                              and isinstance(hit, bool) and isinstance(runner, str)
+                              and isinstance(status, str) and type(code) is int):
+                          raise ValueError("invalid spawn fields")
+                      if status or code:
+                          continue
+                      proof_output = any(
+                          out.endswith((".theorem", ".linked-theorem", ".typing"))
+                          or "checked_linux_logic" in out for out in outputs
+                      )
+                      is_rattle = label.startswith(
+                          ("@rattle//", "@@rattle//", "@rattle+//", "@@rattle+//")
+                      ) or any("/external/rattle+/" in out for out in outputs)
+                      if not (is_rattle and proof_output):
+                          continue
+                      category = "disk-hit" if hit and runner == "disk cache hit" else (
+                          "other-cache-hit" if hit else "executed"
+                      )
+                      counts[category] += 1
+          except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+              # Do not publish partial counts, raw arguments, paths or
+              # exception text from an unavailable/malformed diagnostic.
+              raise SystemExit(
+                  "Execution log unavailable or malformed; no direct proof-cache reuse established"
+              ) from None
+          print("Initial parsed spawn objects:", parsed)
+          print("Initial pinned Rattle proof-output spawn counts:", dict(counts))
+          if not counts["disk-hit"]:
+              print("No direct disk-cache proof reuse established by this execution log")
+          PY
       - name: Reject planted bound defects
         working-directory: packages/atuin-postgres-records
         run: python3 -I fixtures/proof-mutations.py

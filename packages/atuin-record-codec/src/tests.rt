@@ -172,3 +172,71 @@ fn field_budgets_and_output_escaping_are_bounded() {
     assert_eq!(encode(&[too_large],&FixtureUuid).err(),Some(Error::OutputLimit));
     assert_eq!(encode(&[],&FixtureUuid).unwrap().as_slice(),b"[]");
 }
+
+
+#[test]
+fn fang_uuid_adapter_preserves_all_legacy_spellings_and_exact_bytes() {
+    let codec=FangUuidCodec;
+    let id=[0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef];
+    let canonical=b"01234567-89ab-cdef-0123-456789abcdef";
+    assert_eq!(codec.encode(&id),Some(*canonical));
+    for spelling in [
+        canonical.as_slice(),
+        b"01234567-89AB-CDEF-0123-456789ABCDEF".as_slice(),
+        b"0123456789ABCDEF0123456789ABCDEF".as_slice(),
+        b"{01234567-89AB-CDEF-0123-456789ABCDEF}".as_slice(),
+        b"urn:uuid:01234567-89AB-CDEF-0123-456789ABCDEF".as_slice(),
+    ] {
+        assert_eq!(codec.decode(spelling),Some(id));
+        let records=decode(&mutated(ID1,spelling),&codec).unwrap();
+        assert_eq!(records.len(),1);
+        assert!(records[0].id()==&id && records[0].host()==&identity(2));
+        assert_eq!(records[0].idx(),9007199254740993);
+        assert_eq!(records[0].timestamp(),i64::MAX);
+        assert_eq!(records[0].ciphertext(),b"opaque\n\"token");
+        let wire=encode(&records,&codec).unwrap();
+        let tree=JsonTree::parse(&wire).unwrap();
+        let values=tree.root().items().unwrap();
+        assert_eq!(values[0].field("id").unwrap().string().unwrap().as_slice(),canonical.as_slice());
+        assert_eq!(values[0].field("host").unwrap().field("id").unwrap().string().unwrap().as_slice(),ID2.as_slice());
+        assert!(decode(&wire,&codec).unwrap()==records);
+    }
+    let host=b"urn:uuid:00000000-0000-0000-0000-000000000002";
+    let records=decode(&mutated(host,b"{FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF}"),&codec).unwrap();
+    assert_eq!(records[0].host(),&[255;16]);
+    assert_eq!(codec.encode(&[255;16]),Some(*b"ffffffff-ffff-ffff-ffff-ffffffffffff"));
+    assert_eq!(codec.encode(&[0;16]),Some(*b"00000000-0000-0000-0000-000000000000"));
+    assert_eq!(codec.decode(b"00000000000000000000000000000000"),Some([0;16]));
+    // This valid ID was deliberately outside the two-identity fixture's domain.
+    assert_eq!(codec.decode(b"00000000-0000-0000-0000-000000000003"),Some(identity(3)));
+}
+
+#[test]
+fn fang_uuid_adapter_rejects_bad_grammar_and_whole_invalid_batch() {
+    let codec=FangUuidCodec;
+    for spelling in [
+        b"01234567-89ab-cdef-0123-456789abcdeg".as_slice(),
+        b"01234567_89ab-cdef-0123-456789abcdef".as_slice(),
+        b"URN:UUID:01234567-89ab-cdef-0123-456789abcdef".as_slice(),
+        b"{0123456789abcdef0123456789abcdef}".as_slice(),
+        b"{01234567-89ab-cdef-0123-456789abcdef]".as_slice(),
+        b" 1234567-89ab-cdef-0123-456789abcdef".as_slice(),
+        b"01234567-89ab-cdef-0123-456789abcde".as_slice(),
+    ] {
+        assert_eq!(codec.decode(spelling),None);
+        assert_eq!(decode(&mutated(ID1,spelling),&codec).err(),Some(Error::Field(Field::Id,Kind::Invalid)));
+    }
+    assert_eq!(decode(&mutated(ID1,b"01234567-89ab-cdef-0123-456789abcde\\u0000"),&codec).err(),
+        Some(Error::Field(Field::Id,Kind::Invalid)));
+    assert_eq!(decode(&mutated(ID1,b"01234567-89ab-cdef-0123-456789abcde\\u00e9"),&codec).err(),
+        Some(Error::Field(Field::Id,Kind::Invalid)));
+    let host=b"urn:uuid:00000000-0000-0000-0000-000000000002";
+    assert_eq!(decode(&mutated(host,b"URN:UUID:00000000-0000-0000-0000-000000000002"),&codec).err(),
+        Some(Error::Field(Field::HostId,Kind::Invalid)));
+    let bad=mutated(ID1,b"01234567-89ab-cdef-0123-456789abcdeg");
+    let mut both=batch(1);
+    both.pop();
+    both.push(b',');
+    both.extend_from_slice(&bad[1..]);
+    assert_eq!(decode(&both,&codec).err(),Some(Error::Field(Field::Id,Kind::Invalid)));
+}

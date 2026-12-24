@@ -3,6 +3,7 @@
 // Test executable only. Existing approved disposable loopback PG fixture.
 use atuin_postgres_records::{next_records,series_tails,Error,ReadScope,MAX_PAGE_RECORDS};
 use fang_postgres::{Connection,TransactionStatus};
+use atuin_record_codec::{decode, encode, FangUuidCodec};
 use std::time::Duration;
 
 fn identity(last:u8)->[u8;16] {let mut bytes=[0u8;16]; bytes[15]=last; bytes}
@@ -32,6 +33,10 @@ fn main() {
             assert_eq!(page[0].ciphertext(),b"opaque\n\"token");
             assert_eq!(page[0].content_key(),b"{\"kid\":\"x\"}");
             assert_eq!(page[0].version(),b"Legacy-v99");
+            // Actual PG bytea UUIDs survive the reusable wire adapter without
+            // normalization of record values or changing the read query.
+            let wire=encode(&page,&FangUuidCodec).unwrap();
+            assert!(decode(&wire,&FangUuidCodec).unwrap()==page);
             let page=next_records(&mut db,user,&host,b"history",Some(7),1).unwrap();
             assert_eq!(page.len(),1);
             assert_eq!(page[0].idx(),7);

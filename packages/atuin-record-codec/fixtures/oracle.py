@@ -18,8 +18,17 @@ expected = [
             "data": 'opaque\n"token',
             "content_encryption_key": '{"wpk":"A","kid":"B"}',
         },
-    }
+    },
+    {
+        "id": "01234567-89ab-cdef-0123-456789abcdef",
+        "idx": 7,
+        "host": {"id": "ffffffff-ffff-ffff-ffff-ffffffffffff", "name": ""},
+        "timestamp": 0,
+        "version": "X",
+        "tag": "history",
+        "data": {"data": "", "content_encryption_key": ""},
+    },
 ]
 assert seen == expected
-assert type(seen[0]["idx"]) is int and type(seen[0]["timestamp"]) is int
+assert all(type(item["idx"]) is int and type(item["timestamp"]) is int for item in seen)
 print("Independent exact synthetic record JSON and integer witness passed")

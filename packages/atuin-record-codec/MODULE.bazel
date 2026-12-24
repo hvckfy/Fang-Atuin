@@ -1,6 +1,7 @@
 module(name = "atuin_record_codec", version = "0.1.0")
 bazel_dep(name = "rattle")
 bazel_dep(name = "fang", version = "0.2.0")
+bazel_dep(name = "fang_uuid", version = "0.1.0")
 git_override(
     module_name = "rattle",
     remote = "https://github.com/anthropics/rattle.git",
@@ -11,4 +12,10 @@ git_override(
     module_name = "fang",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
     commit = "c5d498fbbc7fc35e201fe0165bd4201da0b2f571",
+)
+git_override(
+    module_name = "fang_uuid",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "e2577c1e10220dd829b68f4d5c889ea4f6fe5eea",
+    strip_prefix = "packages/fang-uuid",
 )
