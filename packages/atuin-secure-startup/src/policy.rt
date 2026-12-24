@@ -23,3 +23,14 @@ pub(super) fn read_fits(used: usize, reported: usize) -> bool
 pub(super) fn may_listen(ready: bool, cancelled: bool) -> bool
     ensures { result ≡ cond cancelled false ready }
 { if cancelled { false } else { ready } }
+
+// Explicit Atuin service profile, not a change to Fang's compatibility cap.
+#[total]
+pub(super) fn service_capacity(capacity: usize) -> bool
+    ensures { result ≡ (leb 1 capacity && leb capacity 100) }
+{ 1 <= capacity && capacity <= 100 }
+
+#[total]
+pub(super) fn probe_admitted(identity: bool, role_ok: bool, tls: bool, idle: bool) -> bool
+    ensures { result ≡ (((identity && role_ok) && tls) && idle) }
+{ ((identity && role_ok) && tls) && idle }

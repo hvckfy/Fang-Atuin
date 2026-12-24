@@ -27,42 +27,43 @@ git_override(
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
     commit = "c5d498fbbc7fc35e201fe0165bd4201da0b2f571",
 )
-# The secure adapter and native migration root share the exact same PG module,
-# not the separate historical schema/record package pins.
+# Only this secure consumer root opts into Fang's merged extended PG pool.
+# All six secure modules share the exact pin; SQLx and provider module trees
+# are byte-identical to the previous pin, the standalone roots are unchanged.
 git_override(
     module_name = "fang_postgres",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7",
+    commit = "7c9f351ddcfc525f38c8ea375373880c0fd544c7",
     strip_prefix = "packages/fang-postgres",
 )
 git_override(
     module_name = "fang_postgres_secure",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7",
+    commit = "7c9f351ddcfc525f38c8ea375373880c0fd544c7",
     strip_prefix = "packages/fang-postgres-secure",
 )
 git_override(
     module_name = "fang_sqlx_profile",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7",
+    commit = "7c9f351ddcfc525f38c8ea375373880c0fd544c7",
     strip_prefix = "packages/fang-sqlx-profile",
 )
 git_override(
     module_name = "fang_sqlx_postgres",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7",
+    commit = "7c9f351ddcfc525f38c8ea375373880c0fd544c7",
     strip_prefix = "packages/fang-sqlx-postgres",
 )
 git_override(
     module_name = "fang_tls_openssl",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7",
+    commit = "7c9f351ddcfc525f38c8ea375373880c0fd544c7",
     strip_prefix = "packages/fang-tls-openssl",
 )
 git_override(
     module_name = "fang_openssl_backend",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7",
+    commit = "7c9f351ddcfc525f38c8ea375373880c0fd544c7",
     strip_prefix = "packages/fang-openssl-backend",
 )
 

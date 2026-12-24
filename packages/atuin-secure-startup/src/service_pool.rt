@@ -1,0 +1,191 @@
+#![dialect(Rust)]
+
+//! Explicit lazy service-role pool. Reuses Fang's verified TLS/SCRAM and
+//! bounded lease/reset implementation. No schema-owner, user auth or data SQL.
+
+use fang_postgres::{Error as PgError, Field, Parameter, QueryResult, SessionLease, TransactionStatus};
+use fang_postgres_secure::{self as secure, Config, SecureTransport};
+use std::time::Duration;
+use super::{password, policy, required, Settings, StartupError, OPERATION_TIMEOUT};
+
+pub const MAX_SERVICE_POOL_CAPACITY: usize = 100;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PoolError { Disabled, Checkout, Timeout, Probe, Release }
+
+pub(super) struct PoolSettings {
+    capacity:usize,
+    user:&'static str,
+    password_file:&'static str,
+}
+
+fn parse_capacity(raw:&[u8])->Result<usize,StartupError> {
+    if !policy::bounded_field(raw.len(),3) || raw[0]==b'0' || raw.iter().any(|b| *b<b'0' || *b>b'9') {
+        return Err(StartupError::Configuration);
+    }
+    let text=std::str::from_utf8(raw).map_err(|_| StartupError::Configuration)?;
+    let capacity=text.parse::<usize>().map_err(|_| StartupError::Configuration)?;
+    if !policy::service_capacity(capacity) {return Err(StartupError::Configuration);}
+    Ok(capacity)
+}
+
+impl PoolSettings {
+    pub(super) fn from_environment(settings:&Settings)->Result<Option<Self>,StartupError> {
+        match std::env::var_bytes(b"FANG_ATUIN_PG_POOL_CAPACITY") {
+            None=>{
+                // Refuse ambiguous partial pool configuration; never silently
+                // fall back to the original no-pool mode when a role is set.
+                if std::env::var_bytes(b"FANG_ATUIN_PG_POOL_USER").is_some()
+                    || std::env::var_bytes(b"FANG_ATUIN_PG_POOL_PASSWORD_FILE").is_some() {
+                    return Err(StartupError::Configuration);
+                }
+                Ok(None)
+            }
+            Some(raw)=>{
+                let capacity=parse_capacity(raw)?;
+                let user=required(b"FANG_ATUIN_PG_POOL_USER",63)?;
+                let password_file=required(b"FANG_ATUIN_PG_POOL_PASSWORD_FILE",4095)?;
+                if user==settings.owner || password_file==settings.password_file || !password_file.starts_with("/") {
+                    return Err(StartupError::Configuration);
+                }
+                Ok(Some(Self { capacity,user,password_file }))
+            }
+        }
+    }
+}
+
+// Fixed catalog-only query. No user/application row access. Require exact
+// authenticated/effective role, configured database and owner, a direct
+// login without elevated role flags or membership, and actual TLS status.
+// All seven comparisons name pg_catalog operators explicitly: even an
+// explicitly earlier schema in the service role search_path cannot replace
+// those equality checks. This is a conservative role profile, NOT a proof of all grants/ACLs,
+// schema objects, SECURITY DEFINER functions or future data authorization.
+const PROBE_SQL:&str="SELECT pg_catalog.pg_backend_pid() AS backend_pid, pg_catalog.current_database()::pg_catalog.text AS database_name, session_user::pg_catalog.text AS session_role, current_user::pg_catalog.text AS effective_role, (r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls AND r.oid OPERATOR(pg_catalog.<>) d.datdba AND d.datdba OPERATOR(pg_catalog.=) (SELECT o.oid FROM pg_catalog.pg_roles o WHERE o.rolname OPERATOR(pg_catalog.=) $1::pg_catalog.name) AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member OPERATOR(pg_catalog.=) r.oid)) AS role_ok, EXISTS(SELECT 1 FROM pg_catalog.pg_stat_ssl s WHERE s.pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid() AND s.ssl) AS tls FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database() WHERE r.rolname OPERATOR(pg_catalog.=) current_user";
+
+fn observed(result:&QueryResult,database:&str,user:&str,idle:bool)->Result<i32,PoolError> {
+    let columns:[(&[u8],u32);6]=[(b"backend_pid",23),(b"database_name",25),(b"session_role",25),
+        (b"effective_role",25),(b"role_ok",16),(b"tls",16)];
+    if result.command.as_slice()!=b"SELECT 1" || result.columns.len()!=columns.len() {
+        return Err(PoolError::Probe);
+    }
+    for (column,(name,oid)) in result.columns.iter().zip(columns.iter()) {
+        if column.name.as_slice()!=*name || column.oid!=*oid {return Err(PoolError::Probe);}
+    }
+    match result.rows.as_slice() {
+        [row]=>match row.as_slice() {
+            [Field::I32(pid),Field::Text(db),Field::Text(session),Field::Text(effective),
+                Field::Bool(role_ok),Field::Bool(tls)]=>{
+                let identity=*pid>0 && db.as_slice()==database.as_bytes()
+                    && session.as_slice()==user.as_bytes() && effective.as_slice()==user.as_bytes();
+                if policy::probe_admitted(identity,*role_ok,*tls,idle) {Ok(*pid)} else {Err(PoolError::Probe)}
+            }
+            _=>Err(PoolError::Probe),
+        },
+        _=>Err(PoolError::Probe),
+    }
+}
+
+/// Fixed probe lease. Only release/reset or drop are exposed; there is no
+/// generic or unchecked SQL/session access and no HTTP exposure of the PID.
+pub struct ProbeLease<'a> {
+    lease:SessionLease<'a,SecureTransport>,
+    backend_pid:i32,
+}
+impl ProbeLease<'_> {
+    pub fn backend_pid(&self)->i32 {self.backend_pid}
+    pub fn release(self)->Result<(),PoolError> {
+        self.lease.release().map_err(|_| PoolError::Release)
+    }
+}
+
+pub(super) struct ServicePool {
+    pool:secure::Pool,
+    capacity:usize,
+    database:&'static str,
+    user:&'static str,
+    owner:&'static str,
+}
+
+impl ServicePool {
+    pub(super) fn open(settings:&Settings,profile:PoolSettings)->Result<Self,StartupError> {
+        // Only the distinct service-role Config must survive in the owned
+        // lazy connector for future dials. The caller buffer is cleansed now;
+        // the Config copy is cleansed on ordinary pool drop.
+        let secret=password(profile.password_file)?;
+        let config=Config::new(settings.address,settings.identity,settings.ca_file,
+            profile.user,settings.database,&secret.bytes[..secret.used])
+            .map_err(|_| StartupError::Credential)?;
+        drop(secret);
+        let pool=secure::pool_extended(config,profile.capacity,OPERATION_TIMEOUT)
+            .map_err(|_| StartupError::Pool)?;
+        Ok(Self { pool, capacity:profile.capacity, database:settings.database,
+            user:profile.user, owner:settings.owner })
+    }
+
+    pub(super) fn capacity(&self)->usize {self.capacity}
+
+    pub(super) fn checkout(&self,timeout:Duration)->Result<ProbeLease<'_>,PoolError> {
+        let mut lease=self.pool.checkout(timeout).map_err(|error| {
+            if error==PgError::Timeout {PoolError::Timeout} else {PoolError::Checkout}
+        })?;
+        if lease.transaction_status()!=Some(TransactionStatus::Idle) {return Err(PoolError::Probe);}
+        let result=lease.query(PROBE_SQL,&[Parameter::Text(self.owner)]).map_err(|_| PoolError::Probe)?;
+        let pid=observed(&result,self.database,self.user,lease.transaction_status()==Some(TransactionStatus::Idle))?;
+        Ok(ProbeLease { lease, backend_pid:pid })
+    }
+}
+
+#[test]
+fn explicit_canonical_service_capacity() {
+    for capacity in 0..=129 {
+        assert_eq!(policy::service_capacity(capacity),capacity>=1 && capacity<=MAX_SERVICE_POOL_CAPACITY);
+    }
+    assert!(!policy::service_capacity(usize::MAX));
+    for (raw,capacity) in [(b"1".as_slice(),1usize),(b"32",32),(b"33",33),(b"99",99),(b"100",100)] {
+        assert_eq!(parse_capacity(raw),Ok(capacity));
+    }
+    for raw in [b"".as_slice(),b"0",b"01",b"+1",b"-1",b"1 ",b"1\0",b"101",b"128",b"9999",b"\xff"] {
+        assert_eq!(parse_capacity(raw).err(),Some(StartupError::Configuration));
+    }
+}
+
+#[test]
+fn exact_fixed_probe_shape_and_guard() {
+    use fang_postgres::Column;
+    for identity in [false,true] {
+        for role in [false,true] {
+            for tls in [false,true] {
+                for idle in [false,true] {
+                    assert_eq!(policy::probe_admitted(identity,role,tls,idle),identity && role && tls && idle);
+                }
+            }
+        }
+    }
+    fn example()->QueryResult {
+        QueryResult {
+            columns:vec![Column {name:b"backend_pid".to_vec(),oid:23},Column {name:b"database_name".to_vec(),oid:25},
+                Column {name:b"session_role".to_vec(),oid:25},Column {name:b"effective_role".to_vec(),oid:25},
+                Column {name:b"role_ok".to_vec(),oid:16},Column {name:b"tls".to_vec(),oid:16}],
+            rows:vec![vec![Field::I32(42),Field::Text(b"test_db".to_vec()),Field::Text(b"test_role".to_vec()),
+                Field::Text(b"test_role".to_vec()),Field::Bool(true),Field::Bool(true)]],
+            command:b"SELECT 1".to_vec(),
+        }
+    }
+    let result=example();
+    assert_eq!(observed(&result,"test_db","test_role",true),Ok(42));
+    assert_eq!(observed(&result,"other_db","test_role",true).err(),Some(PoolError::Probe));
+    assert_eq!(observed(&result,"test_db","other_role",true).err(),Some(PoolError::Probe));
+    assert_eq!(observed(&result,"test_db","test_role",false).err(),Some(PoolError::Probe));
+    for field in [4usize,5] {
+        let mut changed=example();
+        changed.rows[0][field]=Field::Bool(false);
+        assert_eq!(observed(&changed,"test_db","test_role",true).err(),Some(PoolError::Probe));
+    }
+    let mut malformed=result;
+    malformed.columns[0].oid=20;
+    assert_eq!(observed(&malformed,"test_db","test_role",true).err(),Some(PoolError::Probe));
+    malformed.columns[0].oid=23;
+    malformed.command=b"SELECT 2".to_vec();
+    assert_eq!(observed(&malformed,"test_db","test_role",true).err(),Some(PoolError::Probe));
+}

@@ -26,10 +26,20 @@ CASES = (
     ("read_fits", "reported <= 1025 - used", "reported <= 1025 - used + 1", "accept read overreport"),
     ("may_listen", "if cancelled { false } else { ready }", "if cancelled { true } else { ready }", "allow cancelled startup"),
     ("may_listen", "if cancelled { false } else { ready }", "if cancelled { false } else { true }", "allow refused readiness"),
+    ("service_capacity", "{ 1 <= capacity && capacity <= 100 }", "{ 0 <= capacity && capacity <= 100 }", "admit zero service slots"),
+    ("service_capacity", "{ 1 <= capacity && capacity <= 100 }", "{ 1 < capacity && capacity <= 100 }", "omit one slot"),
+    ("service_capacity", "{ 1 <= capacity && capacity <= 100 }", "{ 1 <= capacity && capacity < 100 }", "omit configured capacity 100"),
+    ("service_capacity", "{ 1 <= capacity && capacity <= 100 }", "{ 1 <= capacity && capacity <= 101 }", "admit 101 service slots"),
+    ("probe_admitted", "{ ((identity && role_ok) && tls) && idle }", "{ (role_ok && tls) && idle }", "ignore exact identity"),
+    ("probe_admitted", "{ ((identity && role_ok) && tls) && idle }", "{ (identity && tls) && idle }", "ignore role admission"),
+    ("probe_admitted", "{ ((identity && role_ok) && tls) && idle }", "{ (identity && role_ok) && idle }", "ignore TLS status"),
+    ("probe_admitted", "{ ((identity && role_ok) && tls) && idle }", "{ (identity && role_ok) && tls }", "ignore exact Idle"),
 )
 EQUIVALENTS = (
     ("if n == 0 { false } else { n <= maximum }", "if 0 == n { false } else { n <= maximum }"),
     ("if cancelled { false } else { ready }", "if !cancelled { ready } else { false }"),
+    ("{ 1 <= capacity && capacity <= 100 }", "{ capacity <= 100 && 1 <= capacity }"),
+    ("{ ((identity && role_ok) && tls) && idle }", "{ identity && (role_ok && (tls && idle)) }"),
 )
 
 
