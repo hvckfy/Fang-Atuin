@@ -111,6 +111,8 @@ fn finite_admission_predicates_and_static_scope() {
 // boundary. The authenticator is test-only and cannot enter production.
 use fang_postgres::{AuthResponse,Authenticator,Session,TransactionStatus};
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 struct FixtureAuth;
@@ -126,6 +128,7 @@ struct Peer {
     pos:usize,
     writes:usize,
     commands:Vec<&'static [u8]>,
+    completed:Option<Arc<AtomicBool>>,
 }
 
 impl Transport for Peer {
@@ -144,6 +147,10 @@ impl Transport for Peer {
             assert_eq!(bytes[6+expected.len()],0);
         }
         self.writes+=1;
+        // Record completion only after startup and every allowed Parse SQL.
+        if self.writes==self.commands.len()+1 {
+            if let Some(flag)=&self.completed {flag.store(true,Ordering::Release);}
+        }
         Ok(bytes.len())
     }
 }
@@ -167,11 +174,22 @@ fn sql_error(bytes:&mut Vec<u8>,status:u8) {
     frame(bytes,b'Z',&[status]);
 }
 
-fn peer(bytes:Vec<u8>,commands:Vec<&'static [u8]>)->Session<Peer> {
+fn peer_with_completion(bytes:Vec<u8>,commands:Vec<&'static [u8]>,
+    completed:Option<Arc<AtomicBool>>)->Session<Peer> {
     let mut input=b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I".to_vec();
     input.extend_from_slice(&bytes);
-    Session::authenticate(Peer{input,pos:0,writes:0,commands},"fixture","fixture",
+    Session::authenticate(Peer{input,pos:0,writes:0,commands,completed},"fixture","fixture",
         &mut FixtureAuth,Duration::from_secs(5),Duration::from_secs(5)).unwrap()
+}
+
+fn peer(bytes:Vec<u8>,commands:Vec<&'static [u8]>)->Session<Peer> {
+    peer_with_completion(bytes,commands,None)
+}
+
+fn observed_peer(bytes:Vec<u8>,commands:Vec<&'static [u8]>)->(Session<Peer>,Arc<AtomicBool>) {
+    let completed=Arc::new(AtomicBool::new(false));
+    let db=peer_with_completion(bytes,commands,Some(completed.clone()));
+    (db,completed)
 }
 
 const SET_SNAPSHOT:&[u8]=b"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY";
@@ -219,4 +237,77 @@ fn wrong_snapshot_state_or_setup_error_never_reads_records() {
     let mut db=peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,b"ROLLBACK"]);
     assert_eq!(next_records(&mut db,scope,&identity(9),b"history",None,1).err(),Some(Error::Backend));
     assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}
+
+
+// Actual binary row description and data for the required transaction settings.
+const SET_PATH:&[u8]=b"SET LOCAL search_path TO pg_catalog";
+const SET_RLS:&[u8]=b"SET LOCAL row_security TO off";
+const SELECT_SETTINGS:&[u8]=b"SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')";
+
+const STATUS_QUERY:&[u8]=b"SELECT user_id, pg_catalog.uuid_send(host) AS host, tag, MAX(idx) AS idx FROM public.store WHERE user_id = $1 GROUP BY user_id, host, tag ORDER BY pg_catalog.uuid_send(host), tag COLLATE pg_catalog.\"C\" LIMIT $2";
+
+fn snapshot_prefix()->Vec<u8> {
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    command(&mut bytes,b"SET\0",b'T');
+    command(&mut bytes,b"SET\0",b'T');
+    command(&mut bytes,b"SET\0",b'T');
+    frame(&mut bytes,b'1',b"");
+    frame(&mut bytes,b'2',b"");
+    let mut cols=Vec::new();
+    cols.extend_from_slice(&4u16.to_be_bytes());
+    for _ in 0..4 {
+        cols.extend_from_slice(b"current_setting\0");
+        cols.extend_from_slice(&0u32.to_be_bytes());
+        cols.extend_from_slice(&0u16.to_be_bytes());
+        cols.extend_from_slice(&25u32.to_be_bytes());
+        cols.extend_from_slice(&u16::MAX.to_be_bytes());
+        cols.extend_from_slice(&u32::MAX.to_be_bytes());
+        cols.extend_from_slice(&1u16.to_be_bytes());
+    }
+    frame(&mut bytes,b'T',&cols);
+    let mut row=Vec::new();
+    row.extend_from_slice(&4u16.to_be_bytes());
+    for value in [b"repeatable read".as_slice(),b"on".as_slice(),b"pg_catalog".as_slice(),b"off".as_slice()] {
+        row.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        row.extend_from_slice(value);
+    }
+    frame(&mut bytes,b'D',&row);
+    frame(&mut bytes,b'C',b"SELECT 1\0");
+    frame(&mut bytes,b'Z',b"T");
+    bytes
+}
+
+#[test]
+fn actual_record_query_separates_recoverable_error_and_closed_session() {
+    let scope=ReadScope::from_trusted_user_id(11).unwrap();
+    // Ordinary ERROR with a synchronized Failed response may roll back.
+    let mut bytes=snapshot_prefix();
+    sql_error(&mut bytes,b'E');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,SELECT_SETTINGS,
+        STATUS_QUERY,b"ROLLBACK"]);
+    assert_eq!(series_tails(&mut db,scope).err(),Some(Error::Backend));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    assert!(completed.load(Ordering::Acquire));
+
+    // The setup and fixed series query are the only permitted SQL. A fatal
+    // or malformed response followed by a fake Idle is never a usable page.
+    for payload in [
+        b"SFATAL\0VFATAL\0C57P01\0Mfixture fatal\0\0".as_slice(),
+        b"SERROR\0VERROR\0C25000\0\0".as_slice(),
+    ] {
+        let mut bytes=snapshot_prefix();
+        frame(&mut bytes,b'E',payload);
+        frame(&mut bytes,b'Z',b"I");
+        let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,SELECT_SETTINGS,
+            STATUS_QUERY]);
+        assert_eq!(series_tails(&mut db,scope).err(),Some(Error::Finish));
+        assert_eq!(db.transaction_status(),None);
+        assert!(completed.load(Ordering::Acquire));
+        assert_eq!(series_tails(&mut db,scope).err(),Some(Error::SessionState));
+        assert_eq!(db.transaction_status(),None);
+        assert!(completed.load(Ordering::Acquire));
+    }
 }

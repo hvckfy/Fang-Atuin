@@ -85,7 +85,7 @@ impl Authenticator for FixtureAuth {
         else {Err(fang_postgres::Error::AuthenticationFailed)}
     }
 }
-struct Peer {input:Vec<u8>,pos:usize,writes:usize,commands:Vec<&'static [u8]>,cancelled:Option<Arc<AtomicBool>>,cancel_after_write:usize}
+struct Peer {input:Vec<u8>,pos:usize,writes:usize,commands:Vec<&'static [u8]>,cancelled:Option<Arc<AtomicBool>>,cancel_after_write:usize,completed:Option<Arc<AtomicBool>>}
 impl Transport for Peer {
     fn read_with_timeout(&mut self,buffer:&mut [u8],_:Duration)->io::Result<usize> {
         let n=buffer.len().min(self.input.len()-self.pos);
@@ -102,6 +102,11 @@ impl Transport for Peer {
             assert_eq!(bytes[6+expected.len()],0);
         }
         self.writes+=1;
+        // Observer stays false if any earlier command fails or is skipped.
+        // The allowlist rejects extra Parse SQL via the existing bounds check.
+        if self.writes==self.commands.len()+1 {
+            if let Some(flag)=&self.completed {flag.store(true,Ordering::Release);}
+        }
         if self.writes==self.cancel_after_write {
             if let Some(flag)=&self.cancelled {flag.store(true,Ordering::Release);}
         }
@@ -124,12 +129,23 @@ fn sql_error(bytes:&mut Vec<u8>,status:u8) {
     frame(bytes,b'E',b"SERROR\0VERROR\0C25000\0Mfixture transaction error\0\0");
     frame(bytes,b'Z',&[status]);
 }
-fn scripted(bytes:Vec<u8>,commands:Vec<&'static [u8]>,cancelled:Option<Arc<AtomicBool>>,
-    cancel_after_write:usize)->Session<Peer> {
+fn scripted_with_completion(bytes:Vec<u8>,commands:Vec<&'static [u8]>,cancelled:Option<Arc<AtomicBool>>,
+    cancel_after_write:usize,completed:Option<Arc<AtomicBool>>)->Session<Peer> {
     let mut input=b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I".to_vec();
     input.extend_from_slice(&bytes);
-    Session::authenticate(Peer{input,pos:0,writes:0,commands,cancelled,cancel_after_write},"fixture","fixture",
+    Session::authenticate(Peer{input,pos:0,writes:0,commands,cancelled,cancel_after_write,completed},"fixture","fixture",
         &mut FixtureAuth,Duration::from_secs(5),Duration::from_secs(5)).unwrap()
+}
+
+fn scripted(bytes:Vec<u8>,commands:Vec<&'static [u8]>,cancelled:Option<Arc<AtomicBool>>,
+    cancel_after_write:usize)->Session<Peer> {
+    scripted_with_completion(bytes,commands,cancelled,cancel_after_write,None)
+}
+
+fn observed_peer(bytes:Vec<u8>,commands:Vec<&'static [u8]>)->(Session<Peer>,Arc<AtomicBool>) {
+    let completed=Arc::new(AtomicBool::new(false));
+    let db=scripted_with_completion(bytes,commands,None,0,Some(completed.clone()));
+    (db,completed)
 }
 
 fn peer(bytes:Vec<u8>,commands:Vec<&'static [u8]>)->Session<Peer> {
@@ -422,4 +438,92 @@ fn reset_cancellation_and_commit_uncertainty_do_not_replay() {
     // COMMIT sent but response absent: never replay DELETE, never infer rollback.
     assert_eq!(reset_store(&mut db,scope,&AtomicBool::new(false)),Err(WriteError::CommitUnknown));
     assert_eq!(db.transaction_status(),None);
+}
+
+
+const COLLISION_QUERY:&[u8]=b"SELECT EXISTS (SELECT 1 FROM public.store WHERE id = pg_catalog.encode($1,'hex')::pg_catalog.uuid) AS present";
+const INSERT_QUERY:&[u8]=b"INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES (pg_catalog.encode($1,'hex')::pg_catalog.uuid,pg_catalog.encode($2,'hex')::pg_catalog.uuid,pg_catalog.encode($3,'hex')::pg_catalog.uuid,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING";
+
+fn no_collision(bytes:&mut Vec<u8>) {
+    frame(bytes,b'1',b"");
+    frame(bytes,b'2',b"");
+    let mut cols=Vec::new();
+    cols.extend_from_slice(&1u16.to_be_bytes());
+    cols.extend_from_slice(b"present\0");
+    cols.extend_from_slice(&0u32.to_be_bytes());
+    cols.extend_from_slice(&0u16.to_be_bytes());
+    cols.extend_from_slice(&16u32.to_be_bytes());
+    cols.extend_from_slice(&1u16.to_be_bytes());
+    cols.extend_from_slice(&u32::MAX.to_be_bytes());
+    cols.extend_from_slice(&1u16.to_be_bytes());
+    frame(bytes,b'T',&cols);
+    frame(bytes,b'D',b"\0\x01\0\0\0\x01\0");
+    frame(bytes,b'C',b"SELECT 1\0");
+    frame(bytes,b'Z',b"T");
+}
+
+fn configured_writer()->Vec<u8> {
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    command(&mut bytes,b"SET\0",b'T');
+    command(&mut bytes,b"SET\0",b'T');
+    command(&mut bytes,b"SET\0",b'T');
+    settings_result(&mut bytes);
+    bytes
+}
+
+fn fatal_then_fake_idle(bytes:&mut Vec<u8>) {
+    frame(bytes,b'E',b"SFATAL\0VFATAL\0C57P01\0Mfixture fatal\0\0");
+    frame(bytes,b'Z',b"I");
+}
+
+#[test]
+fn fatal_insert_discards_session_without_replay_or_new_ids() {
+    let scope=WriteScope::from_trusted_user_id(11).unwrap();
+    let mut bytes=configured_writer();
+    no_collision(&mut bytes);
+    fatal_then_fake_idle(&mut bytes);
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_WRITE,SET_PATH,SET_RLS,SELECT_SETTINGS,
+        COLLISION_QUERY,INSERT_QUERY]);
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(add_records(&mut db,scope,&[record(1)],&mut ids,&AtomicBool::new(false)).err(),Some(WriteError::Finish));
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
+    assert_eq!(ids.calls,1);
+    assert_eq!(add_records(&mut db,scope,&[record(1)],&mut ids,&AtomicBool::new(false)).err(),Some(WriteError::SessionState));
+    assert_eq!(ids.calls,1);
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
+}
+
+#[test]
+fn reset_error_recovery_and_fatal_delete_or_commit_are_distinct() {
+    let scope=StoreResetScope::from_trusted_user_id(88).unwrap();
+    let mut bytes=configured_writer();
+    sql_error(&mut bytes,b'E');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let (mut db,completed)=observed_peer(bytes,reset_commands(b"ROLLBACK"));
+    assert_eq!(reset_store(&mut db,scope,&AtomicBool::new(false)),Err(WriteError::Backend));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    assert!(completed.load(Ordering::Acquire));
+
+    let mut bytes=configured_writer();
+    fatal_then_fake_idle(&mut bytes);
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_WRITE,SET_PATH,SET_RLS,SELECT_SETTINGS,RESET_SQL]);
+    assert_eq!(reset_store(&mut db,scope,&AtomicBool::new(false)),Err(WriteError::Finish));
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
+    assert_eq!(reset_store(&mut db,scope,&AtomicBool::new(false)),Err(WriteError::SessionState));
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
+
+    let mut bytes=reset_prefix(b"DELETE 3\0");
+    fatal_then_fake_idle(&mut bytes);
+    let (mut db,completed)=observed_peer(bytes,reset_commands(b"COMMIT"));
+    assert_eq!(reset_store(&mut db,scope,&AtomicBool::new(false)),Err(WriteError::CommitUnknown));
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
+    assert_eq!(reset_store(&mut db,scope,&AtomicBool::new(false)),Err(WriteError::SessionState));
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
 }
