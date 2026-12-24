@@ -5,3 +5,15 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as policy-document_bytes-default
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-record_count-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-field_bytes-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-profile_document_bytes-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as status_query_policy-status_series-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as status_query_policy-tag_bytes-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as status_query_policy-duplicate_series-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as status_query_policy-byte_before-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as status_query_policy-query_pairs-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as status_query_policy-add_query_bytes-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as status_query_policy-uuid_spelling_bytes-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as status_query_policy-decimal_byte-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as status_query_policy-decimal_prefix-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as status_query_policy-pg_counter-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as status_query_policy-page_ceiling-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as status_query_policy-page_count-default_tactic

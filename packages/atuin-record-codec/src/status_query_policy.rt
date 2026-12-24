@@ -1,0 +1,77 @@
+#![dialect(Rattle)]
+
+// Scalar admission relations used by the status writer and decoded query
+// codec. These do not prove a JSON parser, UUID implementation or SQL.
+#[total]
+pub(super) fn status_series(count: usize) -> bool
+    ensures { result ≡ leb count 128 }
+{ count <= 128 }
+
+#[total]
+pub(super) fn tag_bytes(size: usize) -> bool
+    ensures { result ≡ leb size 1024 }
+{ size <= 1024 }
+
+#[total]
+pub(super) fn duplicate_series(same_host: bool, same_tag: bool) -> bool
+    ensures { result ≡ (same_host && same_tag) }
+{ same_host && same_tag }
+
+#[total]
+pub(super) fn byte_before(left: u8, right: u8) -> bool
+    ensures { result ≡ ltb left right }
+{ left < right }
+
+#[total]
+pub(super) fn query_pairs(count: usize) -> bool
+    ensures { result ≡ leb count 16 }
+{ count <= 16 }
+
+#[total]
+pub(super) fn add_query_bytes(used: usize, width: usize) -> Option<usize>
+    ensures { result ≡ cond (leb (used + width) 8192) (Some (used + width)) None }
+{
+    if used > 8192 { return None; }
+    if width > 8192 - used { return None; }
+    prove! { used + width ≤ 8192 };
+    Some(used + width)
+}
+
+#[total]
+pub(super) fn uuid_spelling_bytes(size: usize) -> bool
+    ensures { result ≡ (eqb size 32 || eqb size 36 || eqb size 38 || eqb size 45) }
+{ size == 32 || size == 36 || size == 38 || size == 45 }
+
+#[total]
+pub(super) fn decimal_byte(byte: u8) -> bool
+    ensures { result ≡ (leb 48 byte && leb byte 57) }
+{ byte >= 48 && byte <= 57 }
+
+// The admitted signed PostgreSQL subset has maximum 9223372036854775807.
+// Decompose that decimal boundary before multiplication. The caller also
+// uses checked arithmetic, and the final signed conversion follows the guard.
+#[total]
+pub(super) fn decimal_prefix(value: u64, digit: u64) -> bool
+    ensures {
+        result ≡ (leb digit 9 && (ltb value 922337203685477580
+            || (eqb value 922337203685477580 && leb digit 7)))
+    }
+{
+    digit <= 9 && (value < 922337203685477580
+        || (value == 922337203685477580 && digit <= 7))
+}
+
+#[total]
+pub(super) fn pg_counter(value: u64) -> bool
+    ensures { result ≡ leb value 9223372036854775807 }
+{ value <= 9223372036854775807 }
+
+#[total]
+pub(super) fn page_ceiling(maximum: usize) -> bool
+    ensures { result ≡ (leb 1 maximum && leb maximum 100) }
+{ 1 <= maximum && maximum <= 100 }
+
+#[total]
+pub(super) fn page_count(maximum: u64, requested: u64) -> bool
+    ensures { result ≡ ((leb 1 maximum && leb maximum 100) && leb requested maximum) }
+{ (1 <= maximum && maximum <= 100) && requested <= maximum }

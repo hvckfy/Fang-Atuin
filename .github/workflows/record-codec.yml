@@ -17,7 +17,7 @@ concurrency:
 jobs:
   record-codec:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -44,8 +44,8 @@ jobs:
           test "$(grep -Fc '    commit = "ce02a2768a4b208c9d12cc2560d5de4d9c35401e",' MODULE.bazel)" = 1
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
-          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --execution_log_json_file="$RUNNER_TEMP/record-codec-initial-spawns.json" --sandbox_default_allow_network=false //:atuin_record_codec //:record_fixture
-          bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:record_test
+          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --execution_log_json_file="$RUNNER_TEMP/record-codec-initial-spawns.json" --sandbox_default_allow_network=false //:atuin_record_codec //:record_fixture //:status_query_fixture
+          bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=all //:record_test
           flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
           bazel aquery "${flags[@]}" --output=text 'mnemonic("RattleTheorem",outputs(".*/atuin_record_codec[.]theorem",deps(//:atuin_record_codec)))' > "$RUNNER_TEMP/atuin-record-codec-theorem.txt"
           test "$(grep -Ec '^[[:space:]]*Target: ' "$RUNNER_TEMP/atuin-record-codec-theorem.txt")" = 1
@@ -164,9 +164,46 @@ jobs:
           if not counts["disk-hit"]:
               print("No direct disk-cache proof reuse established by this execution log")
           PY
+      - name: Verify exact status/query proof and fixture chain
+        id: status_graph
+        working-directory: packages/atuin-record-codec
+        env:
+          RECORD_PROOF_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          RECORD_PROOF_BASE: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RECORD_PROOF_HEAD"
+          test "$(grep -Fc '    commit = "e2577c1e10220dd829b68f4d5c889ea4f6fe5eea",' MODULE.bazel)" = 1
+          test "$(cat .bazelversion)" = 9.3.1
+          python3 -I fixtures/check-status-query-verdict.py --graph-fixtures
+          flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
+          bazel aquery "${flags[@]}" --output=jsonproto --include_commandline=true \
+            --include_artifacts=true --include_param_files=true \
+            'deps(//:atuin_record_codec + //:record_test_harness + //:status_query_fixture)' > "$RUNNER_TEMP/status-query-graph.json"
+          mkdir -p "$RUNNER_TEMP/status-query-evidence"
+          python3 -I fixtures/check-status-query-verdict.py --proof-graph "$RUNNER_TEMP/status-query-graph.json" \
+            --proof-report "$RUNNER_TEMP/status-query-evidence/graph.json"
+          for target in record_test_harness status_query_fixture; do
+            ledger="bazel-bin/$target.verdict.axioms"
+            if test -e "$ledger" || test -L "$ledger"; then test -f "$ledger" && test ! -L "$ledger" && test ! -s "$ledger"; fi
+          done
       - name: Reject planted bound defects
         working-directory: packages/atuin-record-codec
         run: python3 -I fixtures/proof-mutations.py
       - name: Independent synthetic JSON witness
         working-directory: packages/atuin-record-codec
         run: python3 -I fixtures/oracle.py
+      - name: Reject exact status and query scalar defects in the committed snapshot
+        working-directory: packages/atuin-record-codec
+        run: python3 -I fixtures/status-query-mutations.py
+      - name: Independent synthetic nested status and decoded query witness
+        working-directory: packages/atuin-record-codec
+        run: python3 -I fixtures/status-query-oracle.py
+      - name: Retain the scrubbed exact status/query proof graph record
+        if: ${{ !cancelled() && steps.status_graph.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: atuin-status-query-proof-graph-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/status-query-evidence/graph.json
+          if-no-files-found: error
+          retention-days: 30

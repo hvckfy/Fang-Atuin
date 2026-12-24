@@ -1,0 +1,230 @@
+#![dialect(Rust)]
+
+//! Pure bounded status-response and decoded next-query codecs. No router,
+//! database, tenant authorization, capability advertisement or raw query
+//! percent-decoding. The caller supplies already-authorized typed rows or
+//! already-decoded request pairs from a future bound route.
+use crate::{policy, status_query_policy as admission, FangUuidCodec, UuidCodec, RecordDocumentLimit};
+use fang::JsonWriter;
+
+pub const MAX_STATUS_SERIES: usize = 128;
+pub const MAX_NEXT_QUERY_PAIRS: usize = 16;
+pub const MAX_NEXT_QUERY_BYTES: usize = 8192;
+pub const MAX_NEXT_PAGE_RECORDS: usize = 100;
+
+/// Static failure categories, with no tag, host, user or arbitrary key text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StatusError { SeriesLimit, DuplicateSeries, Tag, IndexRange, OutputLimit, UuidAdapter, Invariant }
+
+/// Borrow existing typed host/tag/max-idx data without copying tag strings.
+/// No user identity is accepted or implied by this view.
+pub struct StatusTail<'a> {
+    host: [u8; 16],
+    tag: &'a [u8],
+    idx: i64,
+}
+
+fn tag_valid(tag: &[u8]) -> bool {
+    admission::tag_bytes(tag.len()) && !tag.contains(&0)
+        && std::str::from_utf8(tag).is_ok()
+}
+
+impl<'a> StatusTail<'a> {
+    pub fn new(host: [u8; 16], tag: &'a [u8], idx: i64) -> Result<Self, StatusError> {
+        if !tag_valid(tag) { return Err(StatusError::Tag); }
+        if idx < 0 { return Err(StatusError::IndexRange); }
+        Ok(Self { host, tag, idx })
+    }
+
+    pub fn host(&self) -> &[u8; 16] { &self.host }
+    pub fn tag(&self) -> &[u8] { self.tag }
+    pub fn idx(&self) -> i64 { self.idx }
+}
+
+fn bytes_before(left: &[u8], right: &[u8]) -> bool {
+    let count = left.len().min(right.len());
+    for i in 0..count {
+        if left[i] != right[i] { return admission::byte_before(left[i], right[i]); }
+    }
+    left.len() < right.len()
+}
+
+fn key_before(left: &StatusTail<'_>, right: &StatusTail<'_>) -> bool {
+    if left.host != right.host { return bytes_before(&left.host, &right.host); }
+    bytes_before(left.tag, right.tag)
+}
+
+/// Emit {"hosts":{host_uuid:{tag:max_idx}}} with canonical Fang UUID
+/// spelling and deterministic byte-lexicographic keys. Input must contain
+/// exactly one already-calculated max per host/tag; duplicate pairs are
+/// rejected, not collapsed or silently maximized. Empty maps are valid.
+/// The complete escaped document must fit the explicit existing byte limit.
+/// No partial output is returned on any failure.
+pub fn encode_status(rows: &[StatusTail<'_>], limit: RecordDocumentLimit)
+    -> Result<Vec<u8>, StatusError> {
+    if !admission::status_series(rows.len()) { return Err(StatusError::SeriesLimit); }
+    // Independently reject duplicates before grouping; the ordering routine
+    // is not trusted to detect authorization or uniqueness errors.
+    for i in 0..rows.len() {
+        for j in 0..i {
+            if admission::duplicate_series(rows[i].host == rows[j].host, rows[i].tag == rows[j].tag) {
+                return Err(StatusError::DuplicateSeries);
+            }
+        }
+    }
+
+    // Sort only indices, not user strings. Selection is bounded by 128^2
+    // comparisons and the two finite scratch structures. The output is
+    // deterministic for every input permutation of distinct keys.
+    let mut used = [false; MAX_STATUS_SERIES];
+    let mut order: Vec<usize> = Vec::new();
+    for _ in 0..rows.len() {
+        let mut best: Option<usize> = None;
+        for i in 0..rows.len() {
+            if used[i] { continue; }
+            let take = match best {
+                Some(previous) => key_before(&rows[i], &rows[previous]),
+                None => true,
+            };
+            if take { best = Some(i); }
+        }
+        let index = best.ok_or(StatusError::Invariant)?;
+        used[index] = true;
+        order.push(index);
+    }
+
+    let limits = limit.fang_limits().map_err(|_| StatusError::OutputLimit)?;
+    let mut hosts = JsonWriter::with_limits(limits);
+    let mut cursor = 0;
+    while cursor < order.len() {
+        let first = &rows[order[cursor]];
+        let host = first.host;
+        let uuid = FangUuidCodec.encode(&host).ok_or(StatusError::UuidAdapter)?;
+        let name = std::str::from_utf8(&uuid).map_err(|_| StatusError::UuidAdapter)?;
+        let mut tags = JsonWriter::with_limits(limits);
+        while cursor < order.len() && rows[order[cursor]].host == host {
+            let tail = &rows[order[cursor]];
+            let tag = std::str::from_utf8(tail.tag).map_err(|_| StatusError::Tag)?;
+            tags = tags.integer(tag, tail.idx).map_err(|_| StatusError::OutputLimit)?;
+            cursor += 1;
+        }
+        hosts = hosts.object(name, tags).map_err(|_| StatusError::OutputLimit)?;
+    }
+    let body = JsonWriter::with_limits(limits).object("hosts", hosts)
+        .map_err(|_| StatusError::OutputLimit)?.finish();
+    if !policy::profile_document_bytes(body.len(), limit.max_bytes()) {
+        return Err(StatusError::OutputLimit);
+    }
+    Ok(body)
+}
+
+/// A proposed caller-selected data-layer count profile. This does not
+/// enable an HTTP route, advertise a capability, or change the old 64-row
+/// database API. Explicitly choosing 64 or 100 has different admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NextPageLimit { maximum: usize }
+
+impl NextPageLimit {
+    pub fn new(maximum: usize) -> Result<Self, NextQueryError> {
+        if !admission::page_ceiling(maximum) { return Err(NextQueryError::PageLimit); }
+        Ok(Self { maximum })
+    }
+
+    pub fn maximum(&self) -> usize { self.maximum }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextField { Host, Tag, Start, Count }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextQueryError {
+    PairLimit, BytesLimit, InvalidName, PageLimit,
+    Missing(NextField), Duplicate(NextField), Invalid(NextField), Range(NextField), Limit(NextField),
+}
+
+/// Bounded decoded query values. The tag is borrowed from the caller's
+/// decoded pairs. Host/indices preserve exact bytes/values. There is no
+/// storage scope or user id in this request-controlled data.
+pub struct NextQuery<'a> {
+    host: [u8; 16],
+    tag: &'a [u8],
+    start: Option<i64>,
+    count: usize,
+}
+
+impl<'a> NextQuery<'a> {
+    pub fn host(&self) -> &[u8; 16] { &self.host }
+    pub fn tag(&self) -> &'a [u8] { self.tag }
+    pub fn start(&self) -> Option<i64> { self.start }
+    pub fn count(&self) -> usize { self.count }
+}
+
+fn decimal(bytes: &[u8], field: NextField) -> Result<u64, NextQueryError> {
+    if bytes.is_empty() { return Err(NextQueryError::Invalid(field)); }
+    let mut number: u64 = 0;
+    for byte in bytes {
+        if !admission::decimal_byte(*byte) { return Err(NextQueryError::Invalid(field)); }
+        let digit = u64::from(*byte - b'0');
+        if !admission::decimal_prefix(number, digit) { return Err(NextQueryError::Range(field)); }
+        number = number.checked_mul(10).and_then(|n| n.checked_add(digit))
+            .ok_or(NextQueryError::Range(field))?;
+    }
+    if !admission::pg_counter(number) { return Err(NextQueryError::Range(field)); }
+    Ok(number)
+}
+
+fn one<'a>(slot: &mut Option<&'a [u8]>, value: &'a [u8], field: NextField)
+    -> Result<(), NextQueryError> {
+    if slot.is_some() { return Err(NextQueryError::Duplicate(field)); }
+    *slot = Some(value);
+    Ok(())
+}
+
+/// Decode the documented bounded PostgreSQL profile of stock NextParams
+/// after the HTTP layer has decoded form/query pairs once. Known names are
+/// exact and unique; unknown names are ignored within the finite aggregate
+/// budget. No percent/plus interpretation here and no silent count clamp.
+/// Decimal input accepts nonempty ASCII digits, including leading zeroes,
+/// and rejects signs, whitespace, an explicitly empty start, and overflow.
+/// Exact stock query-extractor status/invalid-encoding behavior remains an
+/// independent HTTP-oracle gate, not established by this pure codec.
+pub fn decode_next_query<'a>(pairs: &[(&'a [u8], &'a [u8])], limit: NextPageLimit)
+    -> Result<NextQuery<'a>, NextQueryError> {
+    if !admission::query_pairs(pairs.len()) { return Err(NextQueryError::PairLimit); }
+    let mut used = 0;
+    for (name, value) in pairs {
+        used = admission::add_query_bytes(used, name.len()).ok_or(NextQueryError::BytesLimit)?;
+        used = admission::add_query_bytes(used, value.len()).ok_or(NextQueryError::BytesLimit)?;
+    }
+
+    let mut host = None;
+    let mut tag = None;
+    let mut start = None;
+    let mut count = None;
+    for (name, value) in pairs {
+        if name.contains(&0) || std::str::from_utf8(*name).is_err() {
+            return Err(NextQueryError::InvalidName);
+        }
+        if *name == b"host" { one(&mut host, *value, NextField::Host)?; }
+        else if *name == b"tag" { one(&mut tag, *value, NextField::Tag)?; }
+        else if *name == b"start" { one(&mut start, *value, NextField::Start)?; }
+        else if *name == b"count" { one(&mut count, *value, NextField::Count)?; }
+    }
+    let spelling = host.ok_or(NextQueryError::Missing(NextField::Host))?;
+    if !admission::uuid_spelling_bytes(spelling.len()) { return Err(NextQueryError::Invalid(NextField::Host)); }
+    let host = FangUuidCodec.decode(spelling).ok_or(NextQueryError::Invalid(NextField::Host))?;
+
+    let tag = tag.ok_or(NextQueryError::Missing(NextField::Tag))?;
+    if !admission::tag_bytes(tag.len()) { return Err(NextQueryError::Limit(NextField::Tag)); }
+    if !tag_valid(tag) { return Err(NextQueryError::Invalid(NextField::Tag)); }
+
+    let start = match start {
+        Some(bytes) => Some(decimal(bytes, NextField::Start)? as i64),
+        None => None,
+    };
+    let count = decimal(count.ok_or(NextQueryError::Missing(NextField::Count))?, NextField::Count)?;
+    if !admission::page_count(limit.maximum as u64, count) {
+        return Err(NextQueryError::Range(NextField::Count));
+    }
+    Ok(NextQuery { host, tag, start, count: count as usize })
+}
