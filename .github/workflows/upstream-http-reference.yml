@@ -1,0 +1,66 @@
+name: Original Atuin HTTP reference oracle
+
+on:
+  pull_request:
+    paths:
+      - 'fixtures/upstream-http-reference/**'
+      - '.github/workflows/upstream-http-reference.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-http-reference-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  stock-http-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify the exact candidate and finite validator controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python3 -I fixtures/upstream-http-reference/oracle.py --self-check
+      - name: Verify pinned stock release and observe disposable HTTP profiles
+        id: oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          work="$(mktemp -d "$RUNNER_TEMP/atuin-http-reference.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -m 700 "$work/extracted" "$RUNNER_TEMP/atuin-http-reference-evidence"
+          curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
+            https://github.com/atuinsh/atuin/releases/download/v18.29.0/atuin-server-x86_64-unknown-linux-gnu.tar.gz \
+            -o "$work/upstream.tar.gz"
+          echo "ed0031df2c4b641b9b172c92fdcb46fa03a2abb330024d910b3f9805f4fe0b45  $work/upstream.tar.gz" | sha256sum --check
+          tar -xzf "$work/upstream.tar.gz" -C "$work/extracted"
+          mapfile -t binaries < <(find "$work/extracted" -type f -name atuin-server)
+          test "${#binaries[@]}" = 1
+          cp "${binaries[0]}" "$work/atuin-server"
+          chmod u+x "$work/atuin-server"
+          python3 -I fixtures/upstream-http-reference/oracle.py \
+            --binary "$work/atuin-server" --archive "$work/upstream.tar.gz" \
+            --head "$EXPECTED_HEAD" --output "$RUNNER_TEMP/atuin-http-reference-evidence/report.json"
+          rm -rf -- "$work"
+          test ! -e "$work"
+          trap - EXIT
+      - name: Retain the checked stock reference observation record
+        if: ${{ !cancelled() && steps.oracle.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: atuin-stock-http-reference-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/atuin-http-reference-evidence/report.json
+          if-no-files-found: error
+          retention-days: 30
