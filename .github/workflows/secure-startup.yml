@@ -48,9 +48,12 @@ jobs:
     env:
       MODE: ${{ matrix.provider }}
       FANG_ATUIN_DISPOSABLE_SECURE_STARTUP: 'yes'
-      FANG_ATUIN_STARTUP_FIXTURE_DIR: ${{ runner.temp }}/fang-atuin-secure-startup
       FANG_ATUIN_STARTUP_BINARY: ${{ github.workspace }}/packages/atuin-secure-startup/bazel-bin/fang_atuin_secure
     steps:
+      - name: Set exact disposable fixture path
+        run: |
+          set -euo pipefail
+          printf 'FANG_ATUIN_STARTUP_FIXTURE_DIR=%s/fang-atuin-secure-startup\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
