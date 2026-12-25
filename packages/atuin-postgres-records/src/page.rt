@@ -14,7 +14,7 @@ pub const MAX_PROFILE_PAGE_RECORDS: usize = 100;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct JsonPageProfile {
     max_records:usize,
-    document:RecordDocumentLimit,
+    pub(super) document:RecordDocumentLimit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

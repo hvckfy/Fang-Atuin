@@ -19,11 +19,12 @@ fn finish<T:Transport>(db:&mut Session<T>)->Result<(),Error> {
     Ok(())
 }
 
-fn setup<T:Transport>(db:&mut Session<T>)->Result<(),Error> {
-    query(db,"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",&[])?;
-    query(db,"SET LOCAL search_path TO pg_catalog",&[])?;
-    query(db,"SET LOCAL row_security TO off",&[])?;
-    let settings=query(db,"SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')",&[])?;
+pub(super) const ISOLATION_SQL:&str="SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY";
+pub(super) const SEARCH_PATH_SQL:&str="SET LOCAL search_path TO pg_catalog";
+pub(super) const ROW_SECURITY_SQL:&str="SET LOCAL row_security TO off";
+pub(super) const SETTINGS_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')";
+
+pub(super) fn check_settings(settings:&QueryResult)->Result<(),Error> {
     match settings.rows.as_slice() {
         [row]=>match row.as_slice() {
             [Field::Text(iso),Field::Text(readonly),Field::Text(path),Field::Text(rls)]
@@ -34,6 +35,14 @@ fn setup<T:Transport>(db:&mut Session<T>)->Result<(),Error> {
         _=>return Err(Error::Finish),
     }
     Ok(())
+}
+
+fn setup<T:Transport>(db:&mut Session<T>)->Result<(),Error> {
+    query(db,ISOLATION_SQL,&[])?;
+    query(db,SEARCH_PATH_SQL,&[])?;
+    query(db,ROW_SECURITY_SQL,&[])?;
+    let settings=query(db,SETTINGS_SQL,&[])?;
+    check_settings(&settings)
 }
 
 fn in_snapshot<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>])->Result<QueryResult,Error> {

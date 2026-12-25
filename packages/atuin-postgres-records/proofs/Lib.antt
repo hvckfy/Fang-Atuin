@@ -10,3 +10,4 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as policy-delete_count_digit-def
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-profile_records-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-profile_rows-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-raw_fits-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-scoped_timeout_millis-default_tactic

@@ -38,14 +38,18 @@ jobs:
         working-directory: packages/atuin-postgres-records
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          RECORD_PROOF_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          RECORD_PROOF_BASE: ${{ github.event.pull_request.base.sha || '' }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(grep -Fc '    commit = "ce02a2768a4b208c9d12cc2560d5de4d9c35401e",' MODULE.bazel)" = 1
+          test "$(grep -Fc '    commit = "193127579895f396ef7e106dc21645934f370add",' MODULE.bazel)" = 1
+          python3 -I fixtures/check-scoped-proof.py --graph-fixtures
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
           bazel build --override_module="rattle=$RATTLE_WORKSPACE" --execution_log_json_file="$RUNNER_TEMP/postgres-records-initial-spawns.json" --sandbox_default_allow_network=false //:atuin_postgres_records //:read_fixture //:write_fixture //:reset_fixture
-          bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:read_test
+          bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --nocache_test_results --test_output=all //:read_test
           flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
           bazel aquery "${flags[@]}" --output=text 'mnemonic("RattleTheorem",outputs(".*/atuin_postgres_records[.]theorem",deps(//:atuin_postgres_records)))' > "$RUNNER_TEMP/atuin-postgres-records-theorem.txt"
           test "$(grep -Ec '^[[:space:]]*Target: ' "$RUNNER_TEMP/atuin-postgres-records-theorem.txt")" = 1
@@ -57,10 +61,25 @@ jobs:
             bazel aquery "${flags[@]}" "${query_flags[@]}" "mnemonic(\"RattleVerdict\",outputs(\".*/$target[.]verdict\",inputs(\".*/atuin_postgres_records[.]typing\",deps(//:$target))))" > "$RUNNER_TEMP/$target-verdict.json"
             python3 -I ../../fixtures/check-record-verdict.py "$target" "$RUNNER_TEMP/$target-verdict.json"
           done
+          bazel aquery "${flags[@]}" "${query_flags[@]}" \
+            'deps(//:atuin_postgres_records + //:read_test_harness + //:read_fixture)' > "$RUNNER_TEMP/scoped-record-graph.json"
+          mkdir -p "$RUNNER_TEMP/scoped-record-evidence"
+          python3 -I fixtures/check-scoped-proof.py --proof-graph "$RUNNER_TEMP/scoped-record-graph.json" \
+            --proof-report "$RUNNER_TEMP/scoped-record-evidence/graph.json"
           for target in read_test_harness read_fixture write_fixture reset_fixture; do
             verdict="bazel-bin/$target.verdict.axioms"
-            if test -e "$verdict"; then test -f "$verdict" && test ! -s "$verdict"; fi
+            if test -e "$verdict" || test -L "$verdict"; then
+              test -f "$verdict"
+              test ! -L "$verdict"
+              test ! -s "$verdict"
+            fi
           done
+      - name: Retain sanitized exact scoped record proof evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: scoped-record-proof-graph
+          path: ${{ runner.temp }}/scoped-record-evidence/graph.json
+          if-no-files-found: error
       - name: Observe initial pinned proof-cache action reuse
         continue-on-error: true
         run: |

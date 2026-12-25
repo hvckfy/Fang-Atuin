@@ -18,7 +18,7 @@ git_override(
 git_override(
     module_name = "fang_postgres",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "0fbff190e7d5467b26b9a2769f5cf5106a9a9961",
+    commit = "193127579895f396ef7e106dc21645934f370add",
     strip_prefix = "packages/fang-postgres",
 )
 # Root-only overrides must be repeated for the record codec dependency.

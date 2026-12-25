@@ -538,3 +538,165 @@ fn explicit_page_requires_exact_begin_and_rollback_acknowledgment() {
     assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
     assert!(completed.load(Ordering::Acquire));
 }
+
+
+// The existing fixed PostgreSQL wire peer drives the new real trait-bound
+// operations. No mock SessionOperations implementation can bypass the
+// driver's strict-command or pool retirement behavior.
+fn scoped_timeout()->ScopedReadTimeout {
+    ScopedReadTimeout::from_millis(5000).unwrap()
+}
+
+#[test]
+fn scoped_strict_admission_precedes_sql_and_requires_nodata() {
+    for millis in [0u64,1,59999,60000,60001,u64::MAX] {
+        assert_eq!(policy::scoped_timeout_millis(millis),millis>=1 && millis<=60000);
+        assert_eq!(ScopedReadTimeout::from_millis(millis).is_some(),millis>=1 && millis<=60000);
+    }
+    let timeout=scoped_timeout();
+    let scope=ReadScope::from_trusted_user_id(11).unwrap();
+    let host=identity(9);
+    let mut db=peer(Vec::new(),Vec::new());
+    assert_eq!(next_records_scoped(&mut db,scope,&host,b"history",None,65,timeout).err(),Some(Error::Page));
+    assert_eq!(next_records_scoped(&mut db,scope,&host,b"\0",None,1,timeout).err(),Some(Error::Tag));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    // Wrong BEGIN tag or zero-column RowDescription is not NoData.
+    for described in [false,true] {
+        let mut bytes=Vec::new();
+        if described {
+            frame(&mut bytes,b'1',b"");
+            frame(&mut bytes,b'2',b"");
+            frame(&mut bytes,b'T',b"\0\0");
+            frame(&mut bytes,b'C',b"BEGIN\0");
+            frame(&mut bytes,b'Z',b"T");
+        } else {
+            command(&mut bytes,b"SELECT 0\0",b'T');
+        }
+        let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN"]);
+        assert_eq!(series_tails_scoped(&mut db,scope,timeout).err(),Some(Error::Finish));
+        assert_eq!(db.transaction_status(),None);
+        assert!(completed.load(Ordering::Acquire));
+    }
+
+    // Strict SET cannot accept an unrelated completion/Idle response.
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    command(&mut bytes,b"SELECT 0\0",b'T');
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT]);
+    assert_eq!(series_tails_scoped(&mut db,scope,timeout).err(),Some(Error::Finish));
+    assert_eq!(db.transaction_status(),None);
+    assert!(completed.load(Ordering::Acquire));
+
+    // A caller-owned pre-existing transaction is not ours to roll back.
+    let mut bytes=Vec::new();
+    command(&mut bytes,b"BEGIN\0",b'T');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",b"ROLLBACK"]);
+    db.begin().unwrap();
+    assert_eq!(series_tails_scoped(&mut db,scope,timeout).err(),Some(Error::SessionState));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::InTransaction));
+    assert!(!completed.load(Ordering::Acquire));
+    db.rollback().unwrap();
+    assert!(completed.load(Ordering::Acquire));
+}
+
+#[test]
+fn scoped_metadata_refusal_and_synchronized_error_never_fetch_payload() {
+    let scope=ReadScope::from_trusted_user_id(11).unwrap();
+    let profile=JsonPageProfile::new(100,65536).unwrap();
+    let timeout=scoped_timeout();
+    for (summary,expected) in [
+        (metadata(100,65537,true,true),Error::Limit),
+        (metadata(101,0,true,true),Error::Limit),
+        (metadata(1,0,false,true),Error::RowShape),
+        (metadata(1,0,true,false),Error::RowShape),
+    ] {
+        let mut bytes=snapshot_prefix();
+        binary_result(&mut bytes,summary);
+        command(&mut bytes,b"ROLLBACK\0",b'I');
+        let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,
+            SELECT_SETTINGS,page::PREFLIGHT_SQL.as_bytes(),b"ROLLBACK"]);
+        assert_eq!(next_records_json_scoped(&mut db,scope,&identity(9),b"history",None,100,profile,timeout).err(),
+            Some(JsonPageError::Read(expected)));
+        assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+        assert!(completed.load(Ordering::Acquire));
+    }
+    let mut bytes=snapshot_prefix();
+    sql_error(&mut bytes,b'E');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,
+        SELECT_SETTINGS,STATUS_QUERY,b"ROLLBACK"]);
+    assert_eq!(series_tails_scoped(&mut db,scope,timeout).err(),Some(Error::Backend));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    assert!(completed.load(Ordering::Acquire));
+}
+
+#[test]
+fn scoped_page_owns_output_only_after_strict_rollback() {
+    use atuin_record_codec::{decode_with_limit,FangUuidCodec,RecordDocumentLimit};
+    let scope=ReadScope::from_trusted_user_id(11).unwrap();
+    let profile=JsonPageProfile::new(100,65536).unwrap();
+    let timeout=scoped_timeout();
+    for wrong in [true,false] {
+        let mut bytes=snapshot_prefix();
+        binary_result(&mut bytes,metadata(1,one_raw_size() as i64,true,true));
+        binary_result(&mut bytes,complete_page_result(vec![row(11,1,9,0,b"history")]));
+        command(&mut bytes,if wrong {b"COMMIT\0".as_slice()} else {b"ROLLBACK\0".as_slice()},b'I');
+        let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,
+            SELECT_SETTINGS,page::PREFLIGHT_SQL.as_bytes(),NEXT_SQL.as_bytes(),b"ROLLBACK"]);
+        let result=next_records_json_scoped(&mut db,scope,&identity(9),b"history",None,100,profile,timeout);
+        assert!(completed.load(Ordering::Acquire));
+        if wrong {
+            assert_eq!(result.err(),Some(JsonPageError::Read(Error::Finish)));
+            assert_eq!(db.transaction_status(),None);
+        } else {
+            assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+            drop(db);
+            let records=decode_with_limit(&result.unwrap(),&FangUuidCodec,RecordDocumentLimit::new(65536).unwrap()).unwrap();
+            assert_eq!(records.len(),1);
+            assert!(records[0].ciphertext()==b"opaque\n\"token");
+        }
+    }
+}
+
+#[test]
+fn scoped_lease_failed_cleanup_stays_charged_until_disposal() {
+    use fang_postgres::SessionPool;
+    use std::sync::atomic::AtomicUsize;
+    let calls=Arc::new(AtomicUsize::new(0));
+    let observed=calls.clone();
+    let first=Arc::new(AtomicBool::new(false));
+    let second=Arc::new(AtomicBool::new(false));
+    let finished_first=first.clone();
+    let finished_second=second.clone();
+    let pool=SessionPool::with_connector(1,Duration::from_secs(5),move |_| {
+        let index=observed.fetch_add(1,Ordering::AcqRel);
+        assert!(index<2);
+        let mut bytes=snapshot_prefix();
+        let mut result=tail_result(vec![point(11,9,b"history",7)]);
+        result.command=b"SELECT 1".to_vec();
+        binary_result(&mut bytes,result);
+        command(&mut bytes,if index==0 {b"COMMIT\0".as_slice()} else {b"ROLLBACK\0".as_slice()},b'I');
+        let completed=if index==0 {finished_first.clone()} else {finished_second.clone()};
+        Ok(peer_with_completion(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,
+            SELECT_SETTINGS,STATUS_QUERY,b"ROLLBACK"],Some(completed)))
+    }).unwrap();
+    let scope=ReadScope::from_trusted_user_id(11).unwrap();
+    let mut bad=pool.checkout(Duration::from_secs(5)).unwrap();
+    assert_eq!(series_tails_scoped(&mut bad,scope,scoped_timeout()).err(),Some(Error::Finish));
+    assert!(first.load(Ordering::Acquire));
+    assert_eq!(bad.transaction_status(),None);
+    assert_eq!(series_tails_scoped(&mut bad,scope,scoped_timeout()).err(),Some(Error::SessionState));
+    assert!(matches!(pool.checkout(Duration::from_millis(20)),Err(fang_postgres::Error::Timeout)));
+    assert_eq!(calls.load(Ordering::Acquire),1);
+    drop(bad);
+    let mut good=pool.checkout(Duration::from_secs(5)).unwrap();
+    let result=series_tails_scoped(&mut good,scope,scoped_timeout()).unwrap();
+    assert_eq!(good.transaction_status(),Some(TransactionStatus::Idle));
+    assert!(second.load(Ordering::Acquire));
+    assert_eq!(calls.load(Ordering::Acquire),2);
+    drop(good);
+    assert_eq!(result.len(),1);
+    assert_eq!(result[0].idx(),7);
+}

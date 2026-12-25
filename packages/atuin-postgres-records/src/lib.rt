@@ -8,6 +8,9 @@ mod rows;
 mod write;
 mod reset;
 mod page;
+mod scoped;
+
+pub use crate::scoped::{next_records_scoped, next_records_json_scoped, series_tails_scoped, ScopedReadTimeout};
 
 pub use crate::reset::{reset_store, StoreResetReport, StoreResetScope};
 pub use crate::page::{next_records_json, JsonPageProfile, JsonPageError, MAX_PROFILE_PAGE_RECORDS};
