@@ -30,6 +30,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           python3 -I packages/atuin-postgres-records/fixtures/check-scoped-proof.py --graph-fixtures
+          python3 -I packages/atuin-postgres-records/fixtures/check-driver-source.py --self-test
   records:
     needs: synthetic-graph
     if: ${{ always() }}
@@ -84,23 +85,15 @@ jobs:
           bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --nocache_test_results --test_output=all //:read_test
           # Tie the configured canonical Bzlmod source face to the separately
           # checked out immutable Git tree rather than trusting a graph path alone.
-          driver_dir="$(bazel info --override_module="rattle=$RATTLE_WORKSPACE" output_base)/external/fang_postgres+"
-          test -d "$driver_dir"
+          # Bazel 9.3.1 git_override strip_prefix presents exact top-level
+          # symlinks into .tmp_git_root; verify that documented layout and
+          # the underlying regular blobs, rejecting any other symlink.
+          output_base="$(bazel info --override_module="rattle=$RATTLE_WORKSPACE" output_base)"
           mkdir -p "$RUNNER_TEMP/scoped-record-evidence"
-          reference="$GITHUB_WORKSPACE/fang-records-reference"
-          git -C "$reference" ls-tree -r HEAD -- packages/fang-postgres > "$RUNNER_TEMP/scoped-record-evidence/driver-source.txt"
-          test "$(wc -l < "$RUNNER_TEMP/scoped-record-evidence/driver-source.txt")" = 32
-          while IFS=$'\t' read -r metadata path; do
-            read -r mode kind blob extra <<< "$metadata"
-            test "$kind" = blob
-            test "$mode" = 100644
-            test -z "$extra"
-            case "$path" in packages/fang-postgres/*) ;; *) exit 1 ;; esac
-            rel="${path#packages/fang-postgres/}"
-            file="$driver_dir/$rel"
-            test -f "$file" && test ! -L "$file"
-            test "$(git -C "$reference" hash-object --no-filters "$file")" = "$blob"
-          done < "$RUNNER_TEMP/scoped-record-evidence/driver-source.txt"
+          python3 -I fixtures/check-driver-source.py --output-base "$output_base" \
+            --reference "$GITHUB_WORKSPACE/fang-records-reference" \
+            --evidence "$RUNNER_TEMP/scoped-record-evidence/driver-source.txt"
+          echo "Pinned driver source gate passed; checking exact theorem and verdict graph"
           flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
           bazel aquery "${flags[@]}" --output=text 'mnemonic("RattleTheorem",outputs(".*/atuin_postgres_records[.]theorem",deps(//:atuin_postgres_records)))' > "$RUNNER_TEMP/atuin-postgres-records-theorem.txt"
           test "$(grep -Ec '^[[:space:]]*Target: ' "$RUNNER_TEMP/atuin-postgres-records-theorem.txt")" = 1
