@@ -11,3 +11,4 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as policy-profile_records-defaul
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-profile_rows-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-raw_fits-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-scoped_timeout_millis-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-write_partition-default_tactic

@@ -1,8 +1,10 @@
 #![dialect(Rust)]
 
 // Test executable only on the already approved disposable PG17.6 fixture.
-use atuin_postgres_records::{reset_store,next_records,series_tails,ReadScope,StoreResetScope,WriteError};
-use fang_postgres::{Connection,TransactionStatus};
+mod scoped_observer;
+use scoped_observer::{Observed,Stage,configured,expected,database_error};
+use atuin_postgres_records::{reset_store,reset_store_scoped,next_records,series_tails,ReadScope,StoreResetScope,ScopedWriteTimeout,WriteError};
+use fang_postgres::{Connection,Pool,TransactionStatus};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -63,6 +65,40 @@ fn main() {
             assert_eq!(reset_store(&mut db,reset,&AtomicBool::new(false)),Err(WriteError::Backend));
             db.query("RESET ROLE",&[]).unwrap();
             intact(&mut db,read);
+        }
+        "scoped-cancel"|"scoped-fault"|"scoped-rls"|"scoped-exact"=>{
+            let timeout=Duration::from_secs(5);
+            let budget=ScopedWriteTimeout::from_millis(5000).unwrap();
+            let pool=Pool::loopback_trust(15433,"fang","fang",1,timeout).unwrap();
+            let mut lease=pool.checkout(timeout).unwrap();
+            let pid=lease.query("SELECT pg_backend_pid()",&[]).unwrap().rows;
+            if args[1].as_str()=="scoped-cancel" {
+                assert_eq!(reset_store_scoped(&mut lease,reset,budget,&AtomicBool::new(true)),Err(WriteError::Cancelled));
+            } else if args[1].as_str()=="scoped-fault" || args[1].as_str()=="scoped-rls" {
+                let rls=args[1].as_str()=="scoped-rls";
+                if rls {lease.query("SET ROLE reset_operator",&[]).unwrap();}
+                let mut observed=Observed::new(&mut lease);
+                assert_eq!(reset_store_scoped(&mut observed,reset,budget,&AtomicBool::new(false)),Err(WriteError::Backend));
+                let mut want=configured();
+                want.push(database_error(Stage::Delete,if rls {*b"42501"} else {*b"P0001"}));
+                want.push(expected(Stage::Rollback,TransactionStatus::Idle,None));
+                assert_eq!(observed.events,want);
+                drop(observed);
+                if rls {lease.query("RESET ROLE",&[]).unwrap();}
+            } else {
+                let report=reset_store_scoped(&mut lease,reset,budget,&AtomicBool::new(false)).unwrap();
+                assert_eq!(report.deleted(),3);
+                let repeated=reset_store_scoped(&mut lease,reset,budget,&AtomicBool::new(false)).unwrap();
+                assert_eq!(repeated.deleted(),0);
+            }
+            assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+            lease.release().unwrap();
+            let mut reused=pool.checkout(timeout).unwrap();
+            assert_eq!(reused.query("SELECT pg_backend_pid()",&[]).unwrap().rows,pid);
+            reused.release().unwrap();
+            if args[1].as_str()=="scoped-exact" {
+                assert!(series_tails(&mut db,read).unwrap().is_empty());
+            } else {intact(&mut db,read);}
         }
         "exact"=>{
             let report=reset_store(&mut db,reset,&AtomicBool::new(false)).unwrap();

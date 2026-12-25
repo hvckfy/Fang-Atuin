@@ -12,9 +12,10 @@ mod scoped;
 
 pub use crate::scoped::{next_records_scoped, next_records_json_scoped, series_tails_scoped, ScopedReadTimeout};
 
-pub use crate::reset::{reset_store, StoreResetReport, StoreResetScope};
+pub use crate::reset::{reset_store, reset_store_scoped, StoreResetReport, StoreResetScope};
 pub use crate::page::{next_records_json, JsonPageProfile, JsonPageError, MAX_PROFILE_PAGE_RECORDS};
-pub use crate::write::{add_records, InternalUuidV7Source, WriteError, WriteReport, WriteScope, MAX_WRITE_RECORDS};
+pub use crate::write::{add_records, add_prepared_records_scoped, prepare_record_write, PreparedRecordWrite,
+    ScopedWriteTimeout, InternalUuidV7Source, WriteError, WriteReport, WriteScope, MAX_WRITE_RECORDS};
 
 use atuin_record_codec::{Record, MAX_LABEL_BYTES};
 use fang_postgres::{Parameter, Session, Transport};

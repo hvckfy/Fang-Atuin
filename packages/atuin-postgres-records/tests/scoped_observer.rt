@@ -1,0 +1,110 @@
+#![dialect(Rust)]
+
+// Test-only transparent observer of actual concrete PG session/lease calls.
+// No synthetic result, changed statement, parameters, timeout, state or
+// retry. Store only fixed stage labels, SQLSTATE/error, state and count;
+// no SQL values, error text, credentials, raw records or output logging.
+use fang_postgres::{CommandResult,CountedSessionOperations,DmlPolicy,DmlResult,
+    Error,Parameter,QueryResult,SessionOperations,TransactionStatus};
+use std::time::{Duration,Instant};
+use std::sync::atomic::{AtomicUsize,Ordering};
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Stage { Begin, Isolation, Path, Rls, Settings, Collision, Insert, Delete, Rollback, Commit, Other }
+
+pub fn stage(sql:&str)->Stage {
+    match sql {
+        "BEGIN"=>Stage::Begin,
+        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE"=>Stage::Isolation,
+        "SET LOCAL search_path TO pg_catalog"=>Stage::Path,
+        "SET LOCAL row_security TO off"=>Stage::Rls,
+        "SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')"=>Stage::Settings,
+        "SELECT EXISTS (SELECT 1 FROM public.store WHERE id = pg_catalog.encode($1,'hex')::pg_catalog.uuid) AS present"=>Stage::Collision,
+        "INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES (pg_catalog.encode($1,'hex')::pg_catalog.uuid,pg_catalog.encode($2,'hex')::pg_catalog.uuid,pg_catalog.encode($3,'hex')::pg_catalog.uuid,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING"=>Stage::Insert,
+        "DELETE FROM public.store WHERE user_id = $1"=>Stage::Delete,
+        "ROLLBACK"=>Stage::Rollback,
+        "COMMIT"=>Stage::Commit,
+        _=>Stage::Other,
+    }
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Method { Legacy, Query, Command, Dml }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Event {pub stage:Stage,pub method:Method,pub error:Option<Error>,pub status:Option<TransactionStatus>,pub rows:Option<u64>}
+
+pub struct Observed<'a,S:CountedSessionOperations> {
+    inner:&'a mut S,
+    pub events:Vec<Event>,
+    insert_gate:Option<&'a AtomicUsize>,
+}
+impl<'a,S:CountedSessionOperations> Observed<'a,S> {
+    pub fn new(inner:&'a mut S)->Self {Self{inner,events:Vec::new(),insert_gate:None}}
+    pub fn with_insert_gate(inner:&'a mut S,gate:&'a AtomicUsize)->Self {
+        Self{inner,events:Vec::new(),insert_gate:Some(gate)}
+    }
+    fn note<T>(&mut self,sql:&str,method:Method,result:&Result<T,Error>,rows:Option<u64>) {
+        let error=match result {Ok(_)=>None,Err(e)=>Some(*e)};
+        self.events.push(Event{stage:stage(sql),method,error,status:self.inner.transaction_status(),rows});
+    }
+}
+impl<S:CountedSessionOperations> SessionOperations for Observed<'_,S> {
+    fn transaction_status(&self)->Option<TransactionStatus> {self.inner.transaction_status()}
+    fn query(&mut self,sql:&str,params:&[Parameter<'_>])->Result<QueryResult,Error> {
+        let answer=self.inner.query(sql,params);self.note(sql,Method::Legacy,&answer,None);answer
+    }
+    fn query_with_timeout(&mut self,sql:&str,params:&[Parameter<'_>],timeout:Duration)->Result<QueryResult,Error> {
+        let answer=self.inner.query_with_timeout(sql,params,timeout);self.note(sql,Method::Query,&answer,None);answer
+    }
+    fn query_command_with_timeout(&mut self,sql:&str,params:&[Parameter<'_>],tag:&[u8],
+        status:TransactionStatus,timeout:Duration)->Result<CommandResult,Error> {
+        let answer=self.inner.query_command_with_timeout(sql,params,tag,status,timeout);
+        self.note(sql,Method::Command,&answer,None);answer
+    }
+    fn begin(&mut self)->Result<(),Error> {
+        let answer=self.inner.begin();self.note("BEGIN",Method::Legacy,&answer,None);answer
+    }
+    fn rollback(&mut self)->Result<(),Error> {
+        let answer=self.inner.rollback();self.note("ROLLBACK",Method::Legacy,&answer,None);answer
+    }
+}
+impl<S:CountedSessionOperations> CountedSessionOperations for Observed<'_,S> {
+    fn query_dml_with_timeout(&mut self,sql:&str,params:&[Parameter<'_>],policy:DmlPolicy,
+        status:TransactionStatus,timeout:Duration)->Result<DmlResult,Error> {
+        // Synthetic race only: both authenticated loopback sessions must
+        // reach the actual same-series INSERT with their transactions open
+        // before forwarding either DML. Bounded failure, no fake outcome.
+        if let Some(gate)=self.insert_gate {
+            assert_eq!(stage(sql),Stage::Insert);
+            assert!(gate.fetch_add(1,Ordering::AcqRel)<2);
+            let start=Instant::now();
+            while gate.load(Ordering::Acquire)<2 {
+                assert!(start.elapsed()<Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let answer=self.inner.query_dml_with_timeout(sql,params,policy,status,timeout);
+        let rows=match &answer {Ok(value)=>Some(value.affected_rows),Err(_)=>None};
+        self.note(sql,Method::Dml,&answer,rows);answer
+    }
+}
+
+fn strict_method(stage:Stage)->Method {
+    match stage {
+        Stage::Settings|Stage::Collision=>Method::Query,
+        Stage::Insert|Stage::Delete=>Method::Dml,
+        Stage::Other=>Method::Legacy,
+        _=>Method::Command,
+    }
+}
+pub fn expected(stage:Stage,status:TransactionStatus,rows:Option<u64>)->Event {
+    Event{stage,method:strict_method(stage),error:None,status:Some(status),rows}
+}
+pub fn database_error(stage:Stage,code:[u8;5])->Event {
+    Event{stage,method:strict_method(stage),error:Some(Error::Database(code)),status:Some(TransactionStatus::Failed),rows:None}
+}
+pub fn configured()->Vec<Event> {
+    let t=TransactionStatus::InTransaction;
+    vec![expected(Stage::Begin,t,None),expected(Stage::Isolation,t,None),expected(Stage::Path,t,None),
+        expected(Stage::Rls,t,None),expected(Stage::Settings,t,None)]
+}

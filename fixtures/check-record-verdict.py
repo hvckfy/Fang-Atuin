@@ -16,6 +16,7 @@ TARGETS={
     "read_fixture":("read_fixture","atuin_postgres_records.typing"),
     "write_fixture":("write_fixture","atuin_postgres_records.typing"),
     "reset_fixture":("reset_fixture","atuin_postgres_records.typing"),
+    "prepared_consumer":("prepared_consumer","atuin_postgres_records.typing"),
 }
 
 def check(mode, path):

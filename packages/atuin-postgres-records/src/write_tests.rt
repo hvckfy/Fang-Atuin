@@ -527,3 +527,248 @@ fn reset_error_recovery_and_fatal_delete_or_commit_are_distinct() {
     assert_eq!(db.transaction_status(),None);
     assert!(completed.load(Ordering::Acquire));
 }
+
+fn write_timeout()->ScopedWriteTimeout {ScopedWriteTimeout::from_millis(5000).unwrap()}
+
+fn prepared(scope:WriteScope,records:Vec<Record>,ids:Vec<[u8;16]>,cancelled:&AtomicBool)->PreparedRecordWrite {
+    let count=records.len();
+    let mut supplied=source(ids);
+    let batch=prepare_record_write(scope,records,&mut supplied,cancelled).unwrap();
+    assert_eq!(supplied.calls,count);
+    batch
+}
+
+#[test]
+fn scoped_owned_batch_admission_and_partition() {
+    let scope=WriteScope::from_trusted_user_id(11).unwrap();
+    let no=AtomicBool::new(false);
+    let mut ids=source(Vec::new());
+    let mut too_many=Vec::new();
+    for i in 0..=MAX_WRITE_RECORDS {too_many.push(record(i as i64));}
+    assert_eq!(prepare_record_write(scope,too_many,&mut ids,&no).err(),Some(WriteError::BatchLimit));
+    assert_eq!(ids.calls,0);
+    let mut records=Vec::new();let mut valid_ids=Vec::new();
+    for i in 0..MAX_WRITE_RECORDS {records.push(record(i as i64));valid_ids.push(v7(i as u8));}
+    let mut ids=source(valid_ids);
+    let _batch=prepare_record_write(scope,records,&mut ids,&no).unwrap();
+    assert_eq!(ids.calls,MAX_WRITE_RECORDS);
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(prepare_record_write(scope,vec![record(1)],&mut ids,&AtomicBool::new(true)).err(),Some(WriteError::Cancelled));
+    assert_eq!(ids.calls,0);
+    let mut ids=source(vec![v7(1),v7(1)]);
+    assert_eq!(prepare_record_write(scope,vec![record(1),record(2)],&mut ids,&no).err(),Some(WriteError::DuplicateId));
+    let mut ids=source(vec![v7(1)]);
+    assert_eq!(prepare_record_write(scope,vec![record(1),record(2)],&mut ids,&no).err(),Some(WriteError::IdSource));
+    assert!(ScopedWriteTimeout::from_millis(0).is_none());
+    assert!(ScopedWriteTimeout::from_millis(1).is_some());
+    assert!(ScopedWriteTimeout::from_millis(60000).is_some());
+    assert!(ScopedWriteTimeout::from_millis(60001).is_none());
+    for count in 0..=129 {
+        for inserted in 0..=129 {
+            for duplicates in [0,1,128,129,if inserted<=count {count-inserted} else {0}] {
+                assert_eq!(policy::write_partition(count,inserted,duplicates),
+                    count<=128 && inserted+duplicates==count);
+            }
+        }
+    }
+    assert!(!policy::write_partition(128,usize::MAX,usize::MAX));
+    let mut db=peer(Vec::new(),Vec::new());
+    let empty=prepared(scope,Vec::new(),Vec::new(),&no);
+    let report=add_prepared_records_scoped(&mut db,empty,write_timeout(),&no).unwrap();
+    assert_eq!(report.inserted(),0);assert_eq!(report.duplicates(),0);
+    let batch=prepared(scope,vec![record(1)],vec![v7(1)],&no);
+    assert_eq!(add_prepared_records_scoped(&mut db,batch,write_timeout(),&AtomicBool::new(true)),Err(WriteError::Cancelled));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}
+
+fn insert_commands(last:&'static [u8])->Vec<&'static [u8]> {
+    vec![b"BEGIN",SET_WRITE,SET_PATH,SET_RLS,SELECT_SETTINGS,COLLISION_QUERY,INSERT_QUERY,last]
+}
+
+#[test]
+fn scoped_insert_both_counts_and_no_commit_until_exact_ack() {
+    let scope=WriteScope::from_trusted_user_id(11).unwrap();
+    let no=AtomicBool::new(false);
+    let mut bytes=configured_writer();
+    no_collision(&mut bytes);
+    command(&mut bytes,b"INSERT 0 1\0",b'T');
+    no_collision(&mut bytes);
+    command(&mut bytes,b"INSERT 0 0\0",b'T');
+    no_collision(&mut bytes);
+    command(&mut bytes,b"COMMIT\0",b'I');
+    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_WRITE,SET_PATH,SET_RLS,SELECT_SETTINGS,
+        COLLISION_QUERY,INSERT_QUERY,COLLISION_QUERY,INSERT_QUERY,COLLISION_QUERY,b"COMMIT"]);
+    let batch=prepared(scope,vec![record(1),record(1)],vec![v7(1),v7(2)],&no);
+    let report=add_prepared_records_scoped(&mut db,batch,write_timeout(),&no).unwrap();
+    assert_eq!(report.inserted(),1);assert_eq!(report.duplicates(),1);
+    assert!(completed.load(Ordering::Acquire));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+
+    // Complete CommandComplete alone is not a COMMIT acknowledgement.
+    let mut bytes=configured_writer();
+    no_collision(&mut bytes);
+    command(&mut bytes,b"INSERT 0 1\0",b'T');
+    frame(&mut bytes,b'1',b"");frame(&mut bytes,b'2',b"");frame(&mut bytes,b'n',b"");
+    frame(&mut bytes,b'C',b"COMMIT\0");
+    let (mut db,completed)=observed_peer(bytes,insert_commands(b"COMMIT"));
+    let batch=prepared(scope,vec![record(1)],vec![v7(1)],&no);
+    assert_eq!(add_prepared_records_scoped(&mut db,batch,write_timeout(),&no),Err(WriteError::CommitUnknown));
+    assert!(completed.load(Ordering::Acquire));
+    assert_eq!(db.transaction_status(),None);
+}
+
+#[test]
+fn scoped_insert_malformed_dml_and_cancel_rollback() {
+    let scope=WriteScope::from_trusted_user_id(11).unwrap();
+    let no=AtomicBool::new(false);
+    for described in [false,true] {
+        let mut bytes=configured_writer();no_collision(&mut bytes);
+        frame(&mut bytes,b'1',b"");frame(&mut bytes,b'2',b"");
+        if described {frame(&mut bytes,b'T',b"\0\0");}
+        else {frame(&mut bytes,b'n',b"");}
+        frame(&mut bytes,b'C',if described {b"INSERT 0 1\0"} else {b"INSERT 0 2\0"});
+        frame(&mut bytes,b'Z',b"T");
+        let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_WRITE,SET_PATH,SET_RLS,
+            SELECT_SETTINGS,COLLISION_QUERY,INSERT_QUERY]);
+        let batch=prepared(scope,vec![record(1)],vec![v7(1)],&no);
+        assert_eq!(add_prepared_records_scoped(&mut db,batch,write_timeout(),&no),Err(WriteError::Finish));
+        assert!(completed.load(Ordering::Acquire));assert_eq!(db.transaction_status(),None);
+    }
+    let flag=Arc::new(AtomicBool::new(false));
+    let mut bytes=configured_writer();no_collision(&mut bytes);
+    command(&mut bytes,b"INSERT 0 1\0",b'T');
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let completed=Arc::new(AtomicBool::new(false));
+    let mut db=scripted_with_completion(bytes,insert_commands(b"ROLLBACK"),Some(flag.clone()),8,Some(completed.clone()));
+    let batch=prepared(scope,vec![record(1),record(2)],vec![v7(1),v7(2)],&flag);
+    assert_eq!(add_prepared_records_scoped(&mut db,batch,write_timeout(),&flag),Err(WriteError::Cancelled));
+    assert!(completed.load(Ordering::Acquire));assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}
+
+#[test]
+fn scoped_reset_count_strictness_and_cooperative_rollback() {
+    let scope=StoreResetScope::from_trusted_user_id(88).unwrap();
+    let no=AtomicBool::new(false);
+    for (tag,count) in [(b"DELETE 0\0".as_slice(),0u64),(b"DELETE 3\0".as_slice(),3u64),
+        (b"DELETE 18446744073709551615\0".as_slice(),u64::MAX)] {
+        let mut bytes=reset_prefix(tag);command(&mut bytes,b"COMMIT\0",b'I');
+        let (mut db,completed)=observed_peer(bytes,reset_commands(b"COMMIT"));
+        assert_eq!(reset_store_scoped(&mut db,scope,write_timeout(),&no).unwrap().deleted(),count);
+        assert!(completed.load(Ordering::Acquire));assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    }
+    for tag in [b"DELETE 03\0".as_slice(),b"DELETE 18446744073709551616\0".as_slice()] {
+        let bytes=reset_prefix(tag);
+        let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_WRITE,SET_PATH,SET_RLS,SELECT_SETTINGS,RESET_SQL]);
+        assert_eq!(reset_store_scoped(&mut db,scope,write_timeout(),&no),Err(WriteError::Finish));
+        assert!(completed.load(Ordering::Acquire));assert_eq!(db.transaction_status(),None);
+    }
+    let flag=Arc::new(AtomicBool::new(false));
+    let mut bytes=reset_prefix(b"DELETE 3\0");
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let completed=Arc::new(AtomicBool::new(false));
+    let mut db=scripted_with_completion(bytes,reset_commands(b"ROLLBACK"),Some(flag.clone()),7,Some(completed.clone()));
+    assert_eq!(reset_store_scoped(&mut db,scope,write_timeout(),&flag),Err(WriteError::Cancelled));
+    assert!(completed.load(Ordering::Acquire));assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+}
+
+#[test]
+fn scoped_failed_commit_lease_holds_charge_until_discard() {
+    use fang_postgres::SessionPool;
+    use std::sync::atomic::AtomicUsize;
+    let calls=Arc::new(AtomicUsize::new(0));
+    let observed=calls.clone();
+    let first=Arc::new(AtomicBool::new(false));let second=Arc::new(AtomicBool::new(false));
+    let done_first=first.clone();let done_second=second.clone();
+    let pool=SessionPool::with_connector(1,Duration::from_secs(5),move |_| {
+        let index=observed.fetch_add(1,Ordering::AcqRel);
+        assert!(index<2);
+        if index==0 {
+            let mut bytes=configured_writer();no_collision(&mut bytes);
+            command(&mut bytes,b"INSERT 0 1\0",b'T');
+            // Wrong tag/I after the declared COMMIT must never be treated
+            // as successful or as an excuse to retry the write.
+            command(&mut bytes,b"ROLLBACK\0",b'I');
+            Ok(scripted_with_completion(bytes,insert_commands(b"COMMIT"),None,0,Some(done_first.clone())))
+        } else {
+            let mut bytes=reset_prefix(b"DELETE 0\0");
+            command(&mut bytes,b"COMMIT\0",b'I');
+            Ok(scripted_with_completion(bytes,reset_commands(b"COMMIT"),None,0,Some(done_second.clone())))
+        }
+    }).unwrap();
+    let scope=WriteScope::from_trusted_user_id(11).unwrap();
+    let no=AtomicBool::new(false);
+    let batch=prepared(scope,vec![record(1)],vec![v7(1)],&no);
+    let mut lease=pool.checkout(Duration::from_secs(5)).unwrap();
+    assert_eq!(add_prepared_records_scoped(&mut lease,batch,write_timeout(),&no),Err(WriteError::CommitUnknown));
+    assert!(first.load(Ordering::Acquire));assert_eq!(lease.transaction_status(),None);
+    assert!(matches!(pool.checkout(Duration::from_millis(20)),Err(fang_postgres::Error::Timeout)));
+    assert_eq!(calls.load(Ordering::Acquire),1);
+    drop(lease);
+    let mut replacement=pool.checkout(Duration::from_secs(5)).unwrap();
+    let reset=StoreResetScope::from_trusted_user_id(88).unwrap();
+    let report=reset_store_scoped(&mut replacement,reset,write_timeout(),&no).unwrap();
+    assert_eq!(report.deleted(),0);assert!(second.load(Ordering::Acquire));
+    assert_eq!(calls.load(Ordering::Acquire),2);
+    drop(replacement);
+}
+
+fn state_error(bytes:&mut Vec<u8>,code:&[u8;5],status:u8) {
+    let mut error=b"SERROR\0VERROR\0C".to_vec();
+    error.extend_from_slice(code);
+    error.extend_from_slice(b"\0Msynthetic application failure\0\0");
+    frame(bytes,b'E',&error);
+    frame(bytes,b'Z',&[status]);
+}
+
+#[test]
+fn scoped_second_insert_sqlstate_requires_exact_rollback_and_never_report() {
+    let scope=WriteScope::from_trusted_user_id(11).unwrap();
+    let no=AtomicBool::new(false);
+    for wrong_cleanup in [false,true] {
+        let mut bytes=configured_writer();
+        no_collision(&mut bytes);
+        command(&mut bytes,b"INSERT 0 1\0",b'T');
+        no_collision(&mut bytes);
+        state_error(&mut bytes,b"23514",b'E');
+        command(&mut bytes,if wrong_cleanup {b"COMMIT\0".as_slice()} else {b"ROLLBACK\0".as_slice()},b'I');
+        let commands:Vec<&'static [u8]>=vec![b"BEGIN",SET_WRITE,SET_PATH,SET_RLS,SELECT_SETTINGS,COLLISION_QUERY,
+            INSERT_QUERY,COLLISION_QUERY,INSERT_QUERY,b"ROLLBACK"];
+        let (mut db,completed)=observed_peer(bytes,commands);
+        let batch=prepared(scope,vec![record(1),record(2)],vec![v7(1),v7(2)],&no);
+        let error=if wrong_cleanup {WriteError::Finish} else {WriteError::Backend};
+        assert_eq!(add_prepared_records_scoped(&mut db,batch,write_timeout(),&no),Err(error));
+        assert!(completed.load(Ordering::Acquire));
+        assert_eq!(db.transaction_status(),if wrong_cleanup {None} else {Some(TransactionStatus::Idle)});
+    }
+}
+
+#[test]
+fn scoped_reset_sqlstate_strict_rollback_and_commit_unknown_are_distinct() {
+    let scope=StoreResetScope::from_trusted_user_id(88).unwrap();
+    let no=AtomicBool::new(false);
+    for wrong_cleanup in [false,true] {
+        let mut bytes=configured_writer();
+        state_error(&mut bytes,b"P0001",b'E');
+        if wrong_cleanup {
+            // Complete rollback CommandComplete but missing ReadyForQuery:
+            // no caller-visible result and no reuse or retransmission.
+            frame(&mut bytes,b'1',b"");frame(&mut bytes,b'2',b"");frame(&mut bytes,b'n',b"");
+            frame(&mut bytes,b'C',b"ROLLBACK\0");
+        } else {command(&mut bytes,b"ROLLBACK\0",b'I');}
+        let (mut db,completed)=observed_peer(bytes,reset_commands(b"ROLLBACK"));
+        let error=if wrong_cleanup {WriteError::Finish} else {WriteError::Backend};
+        assert_eq!(reset_store_scoped(&mut db,scope,write_timeout(),&no),Err(error));
+        assert!(completed.load(Ordering::Acquire));
+        assert_eq!(db.transaction_status(),if wrong_cleanup {None} else {Some(TransactionStatus::Idle)});
+    }
+
+    // A direct synchronized SQLSTATE/I after COMMIT remains unknown even
+    // though standalone driver retains Idle. Higher layer must discard.
+    let mut bytes=reset_prefix(b"DELETE 3\0");
+    state_error(&mut bytes,b"23503",b'I');
+    let (mut db,completed)=observed_peer(bytes,reset_commands(b"COMMIT"));
+    assert_eq!(reset_store_scoped(&mut db,scope,write_timeout(),&no),Err(WriteError::CommitUnknown));
+    assert!(completed.load(Ordering::Acquire));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    drop(db);
+}

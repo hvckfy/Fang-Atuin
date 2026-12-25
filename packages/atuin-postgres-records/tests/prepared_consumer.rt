@@ -1,0 +1,22 @@
+#![dialect(Rust)]
+
+// External package consumer. No database or UUID provider is required here.
+use atuin_postgres_records::{InternalUuidV7Source,PreparedRecordWrite,WriteScope,prepare_record_write};
+use atuin_record_codec::Record;
+use std::sync::atomic::AtomicBool;
+
+struct EmptySource;
+impl InternalUuidV7Source for EmptySource {
+    fn next_id(&mut self)->Option<[u8;16]> {panic!("empty batch must not call source")}
+}
+
+fn consume(batch:PreparedRecordWrite) {drop(batch);}
+
+fn main() {
+    let scope=WriteScope::from_trusted_user_id(11).unwrap();
+    let mut source=EmptySource;
+    let stopped=AtomicBool::new(false);
+    let records:Vec<Record>=Vec::new();
+    let batch=prepare_record_write(scope,records,&mut source,&stopped).unwrap();
+    consume(batch);
+}

@@ -64,3 +64,12 @@ pub(super) fn raw_fits(used:usize,offered:usize,limit:usize)->bool
 pub(super) fn scoped_timeout_millis(millis:u64)->bool
     ensures { result ≡ (leb 1 millis && leb millis 60000) }
 { 1 <= millis && millis <= 60000 }
+
+// A completed insert report must partition the same admitted finite batch.
+// Widen before addition so even arbitrary inconsistent input cannot wrap.
+#[total]
+pub(super) fn write_partition(count:usize, inserted:usize, duplicates:usize)->bool
+    ensures { result ≡ (leb count 128 && eqb (inserted + duplicates) count) }
+{
+    count <= 128 && (inserted as u128 + duplicates as u128) == count as u128
+}

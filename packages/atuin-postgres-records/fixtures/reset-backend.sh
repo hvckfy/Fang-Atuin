@@ -36,6 +36,8 @@ SQL
 check_before
 "$fixture" cancel
 check_before
+"${fixture}" scoped-cancel
+check_before
 
 sql <<'SQL'
 CREATE FUNCTION public.reset_fixture_failure() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -51,6 +53,8 @@ FOR EACH ROW EXECUTE FUNCTION public.reset_fixture_failure();
 SQL
 "$fixture" fault
 check_before
+"${fixture}" scoped-fault
+check_before
 sql <<'SQL'
 DROP TRIGGER reset_fixture_failure ON public.store;
 DROP FUNCTION public.reset_fixture_failure();
@@ -65,6 +69,8 @@ CREATE POLICY hide_reset ON public.store FOR ALL TO reset_operator USING (false)
 SQL
 "$fixture" rls
 check_before
+"${fixture}" scoped-rls
+check_before
 sql <<'SQL'
 DROP POLICY hide_reset ON public.store;
 ALTER TABLE public.store DISABLE ROW LEVEL SECURITY;
@@ -72,6 +78,22 @@ DROP OWNED BY reset_operator;
 DROP ROLE reset_operator;
 SQL
 "$fixture" exact
+test "$(sql -Atc 'SELECT count(*) FROM public.store WHERE user_id=88')" = 0
+test "$(sql -Atc 'SELECT count(*) FROM public.store WHERE user_id=99')" = 1
+check_untouched
+
+# Recreate only the same three disposable store rows after independently
+# witnessing the original reset. Do not touch the retained other tenant,
+# account, session or history rows.
+sql <<'SQL'
+INSERT INTO public.store(id,client_id,host,idx,timestamp,version,tag,data,cek,user_id)
+VALUES
+('90000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000009',0,0,'v1','history','reset fixture first','',88),
+('90000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000009',7,0,'v1','history','reset fixture second','',88),
+('90000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000008',2,0,'v1','kv','reset fixture third','',88);
+SQL
+check_before
+"$fixture" scoped-exact
 test "$(sql -Atc 'SELECT count(*) FROM public.store WHERE user_id=88')" = 0
 test "$(sql -Atc 'SELECT count(*) FROM public.store WHERE user_id=99')" = 1
 check_untouched

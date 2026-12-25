@@ -18,7 +18,7 @@ rattle_binary(
     name = "write_fixture",
     fallback = False,
     root = "tests/write_backend.rt",
-    srcs = ["tests/write_backend.rt"],
+    srcs = ["tests/write_backend.rt", "tests/scoped_observer.rt"],
     deps = [":atuin_postgres_records", "@fang_postgres//:fang_postgres", "@atuin_record_codec//:atuin_record_codec", "@rattle//library/std"],
 )
 
@@ -26,6 +26,16 @@ rattle_binary(
     name = "reset_fixture",
     fallback = False,
     root = "tests/reset_backend.rt",
-    srcs = ["tests/reset_backend.rt"],
+    srcs = ["tests/reset_backend.rt", "tests/scoped_observer.rt"],
     deps = [":atuin_postgres_records", "@fang_postgres//:fang_postgres", "@rattle//library/std"],
+)
+
+# Independent binary consumer of the public move-only owner; test only.
+rattle_binary(
+    name = "prepared_consumer",
+    fallback = False,
+    proofs = [],
+    root = "tests/prepared_consumer.rt",
+    srcs = ["tests/prepared_consumer.rt"],
+    deps = [":atuin_postgres_records", "@atuin_record_codec//:atuin_record_codec", "@rattle//library/std"],
 )

@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  records:
+  synthetic-graph:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -23,6 +23,41 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Reject all synthetic malformed record proof graphs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python3 -I packages/atuin-postgres-records/fixtures/check-scoped-proof.py --graph-fixtures
+          python3 -I packages/atuin-postgres-records/fixtures/check-driver-source.py --self-test
+          python3 -I packages/atuin-postgres-records/fixtures/check-native-publications.py --self-test
+  records:
+    needs: synthetic-graph
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Require complete synthetic graph controls
+        env:
+          GRAPH_RESULT: ${{ needs.synthetic-graph.result }}
+        run: test "$GRAPH_RESULT" = success
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: hvckfy/Rattle-Fang
+          ref: ba9374a4cc07d65de61f8b5d3fa1ba6a73e1d8b8
+          path: fang-records-reference
+          persist-credentials: false
+      - name: Verify the exact merged counted DML driver source
+        run: |
+          set -euo pipefail
+          test "$(git -C fang-records-reference rev-parse HEAD)" = ba9374a4cc07d65de61f8b5d3fa1ba6a73e1d8b8
+          test "$(git -C fang-records-reference rev-parse HEAD^{tree})" = 474640d90b3fd87a8463c6fb48fe722f437591c9
+          test "$(git -C fang-records-reference ls-tree -r --name-only HEAD -- packages/fang-postgres | wc -l)" = 32
       - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
         with:
           commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
@@ -44,12 +79,22 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(grep -Fc '    commit = "ce02a2768a4b208c9d12cc2560d5de4d9c35401e",' MODULE.bazel)" = 1
-          test "$(grep -Fc '    commit = "193127579895f396ef7e106dc21645934f370add",' MODULE.bazel)" = 1
-          python3 -I fixtures/check-scoped-proof.py --graph-fixtures
+          test "$(grep -Fc '    commit = "ba9374a4cc07d65de61f8b5d3fa1ba6a73e1d8b8",' MODULE.bazel)" = 1
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
-          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --execution_log_json_file="$RUNNER_TEMP/postgres-records-initial-spawns.json" --sandbox_default_allow_network=false //:atuin_postgres_records //:read_fixture //:write_fixture //:reset_fixture
+          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --execution_log_json_file="$RUNNER_TEMP/postgres-records-initial-spawns.json" --sandbox_default_allow_network=false //:atuin_postgres_records //:read_fixture //:write_fixture //:reset_fixture //:prepared_consumer
           bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --nocache_test_results --test_output=all //:read_test
+          # Tie the configured canonical Bzlmod source face to the separately
+          # checked out immutable Git tree rather than trusting a graph path alone.
+          # Bazel 9.3.1 git_override strip_prefix presents exact top-level
+          # symlinks into .tmp_git_root; verify that documented layout and
+          # the underlying regular blobs, rejecting any other symlink.
+          output_base="$(bazel info --override_module="rattle=$RATTLE_WORKSPACE" output_base)"
+          mkdir -p "$RUNNER_TEMP/scoped-record-evidence"
+          python3 -I fixtures/check-driver-source.py --output-base "$output_base" \
+            --reference "$GITHUB_WORKSPACE/fang-records-reference" \
+            --evidence "$RUNNER_TEMP/scoped-record-evidence/driver-source.txt"
+          echo "Pinned driver source gate passed; checking exact theorem and verdict graph"
           flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
           bazel aquery "${flags[@]}" --output=text 'mnemonic("RattleTheorem",outputs(".*/atuin_postgres_records[.]theorem",deps(//:atuin_postgres_records)))' > "$RUNNER_TEMP/atuin-postgres-records-theorem.txt"
           test "$(grep -Ec '^[[:space:]]*Target: ' "$RUNNER_TEMP/atuin-postgres-records-theorem.txt")" = 1
@@ -57,28 +102,36 @@ jobs:
           query_flags=(--output=jsonproto --include_commandline=true --include_artifacts=true --include_param_files=true)
           bazel aquery "${flags[@]}" "${query_flags[@]}" 'mnemonic("RattleVerdict",outputs(".*/read_test_harness[.]verdict",inputs(".*/atuin_postgres_records[.]tests[.]linked-theorem",deps(//:read_test))))' > "$RUNNER_TEMP/read_test_harness-verdict.json"
           python3 -I ../../fixtures/check-record-verdict.py read_test_harness "$RUNNER_TEMP/read_test_harness-verdict.json"
-          for target in read_fixture write_fixture reset_fixture; do
+          for target in read_fixture write_fixture reset_fixture prepared_consumer; do
             bazel aquery "${flags[@]}" "${query_flags[@]}" "mnemonic(\"RattleVerdict\",outputs(\".*/$target[.]verdict\",inputs(\".*/atuin_postgres_records[.]typing\",deps(//:$target))))" > "$RUNNER_TEMP/$target-verdict.json"
             python3 -I ../../fixtures/check-record-verdict.py "$target" "$RUNNER_TEMP/$target-verdict.json"
           done
           bazel aquery "${flags[@]}" "${query_flags[@]}" \
-            'deps(//:atuin_postgres_records + //:read_test_harness + //:read_fixture)' > "$RUNNER_TEMP/scoped-record-graph.json"
+            'deps(//:atuin_postgres_records + //:read_test_harness + //:read_fixture + //:write_fixture + //:reset_fixture + //:prepared_consumer)' > "$RUNNER_TEMP/scoped-record-graph.json"
           mkdir -p "$RUNNER_TEMP/scoped-record-evidence"
           python3 -I fixtures/check-scoped-proof.py --proof-graph "$RUNNER_TEMP/scoped-record-graph.json" \
             --proof-report "$RUNNER_TEMP/scoped-record-evidence/graph.json"
-          for target in read_test_harness read_fixture write_fixture reset_fixture; do
-            verdict="bazel-bin/$target.verdict.axioms"
-            if test -e "$verdict" || test -L "$verdict"; then
-              test -f "$verdict"
-              test ! -L "$verdict"
-              test ! -s "$verdict"
-            fi
-          done
+          # Internal .verdict outputs are not top-level DefaultInfo files.
+          # Force only the ten exact paths selected by the actual validated
+          # graph, even on Bazel 9.3.1 disk-cache reuse.
+          graph_report="$RUNNER_TEMP/scoped-record-evidence/graph.json"
+          download="$(python3 -I fixtures/check-native-publications.py --graph "$graph_report" --regex)"
+          bazel build "${flags[@]}" "$download" //:read_test_harness //:read_fixture //:write_fixture //:reset_fixture //:prepared_consumer
+          bazel test "${flags[@]}" "$download" --nocache_test_results --test_output=all //:read_test
+          python3 -I fixtures/check-native-publications.py --graph "$graph_report" \
+            --hashes "$RUNNER_TEMP/scoped-record-evidence/publications-initial.txt"
+          if ! ./bazel-bin/prepared_consumer; then
+            echo "::error::Initial verified prepared consumer returned failure"
+            exit 1
+          fi
       - name: Retain sanitized exact scoped record proof evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: scoped-record-proof-graph
-          path: ${{ runner.temp }}/scoped-record-evidence/graph.json
+          path: |
+            ${{ runner.temp }}/scoped-record-evidence/graph.json
+            ${{ runner.temp }}/scoped-record-evidence/driver-source.txt
+            ${{ runner.temp }}/scoped-record-evidence/publications-initial.txt
           if-no-files-found: error
       - name: Observe initial pinned proof-cache action reuse
         continue-on-error: true
@@ -186,6 +239,42 @@ jobs:
       - name: Reject planted bound defects
         working-directory: packages/atuin-postgres-records
         run: python3 -I fixtures/proof-mutations.py
+      - name: Reject external prepared owner misuse and restore exact sources
+        working-directory: packages/atuin-postgres-records
+        env:
+          RECORD_PROOF_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          RECORD_PROOF_BASE: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          set -euo pipefail
+          python3 -I fixtures/check-prepared-ownership.py
+          git diff --exit-code -- src/policy.rt tests/prepared_consumer.rt
+          flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
+          query_flags=(--output=jsonproto --include_commandline=true --include_artifacts=true --include_param_files=true)
+          # Revalidate the actual restored configured graph instead of
+          # trusting an earlier snapshot's artifact IDs or output files.
+          bazel aquery "${flags[@]}" "${query_flags[@]}" \
+            'deps(//:atuin_postgres_records + //:read_test_harness + //:read_fixture + //:write_fixture + //:reset_fixture + //:prepared_consumer)' > "$RUNNER_TEMP/scoped-record-restored-graph.json"
+          graph_report="$RUNNER_TEMP/scoped-record-evidence/graph-restored.json"
+          python3 -I fixtures/check-scoped-proof.py --proof-graph "$RUNNER_TEMP/scoped-record-restored-graph.json" \
+            --proof-report "$graph_report"
+          download="$(python3 -I fixtures/check-native-publications.py --graph "$graph_report" --regex)"
+          bazel build "${flags[@]}" "$download" //:read_test_harness //:read_fixture //:write_fixture //:reset_fixture //:prepared_consumer
+          bazel test "${flags[@]}" "$download" --nocache_test_results --test_output=all //:read_test
+          python3 -I fixtures/check-native-publications.py --graph "$graph_report" \
+            --initial "$RUNNER_TEMP/scoped-record-evidence/publications-initial.txt" \
+            --hashes "$RUNNER_TEMP/scoped-record-evidence/publications-restored.txt"
+          if ! ./bazel-bin/prepared_consumer; then
+            echo "::error::Restored verified prepared consumer returned failure"
+            exit 1
+          fi
+      - name: Retain exact restored native publication hashes
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: scoped-record-restored-publications
+          path: |
+            ${{ runner.temp }}/scoped-record-evidence/publications-restored.txt
+            ${{ runner.temp }}/scoped-record-evidence/graph-restored.json
+          if-no-files-found: error
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: atuinsh/atuin

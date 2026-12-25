@@ -93,3 +93,127 @@ The exact [store schema](https://github.com/atuinsh/atuin/blob/d57805f70157da858
 ## Hardened driver consumer controls
 
 The new scripted consumer fixtures admit ordinary synchronized ERROR plus exact rollback after the actual series-read and reset queries, and reject fatal or malformed responses even with a subsequent fake Idle. The actual INSERT or DELETE fatal response must return Finish with the driver closed. A lost/fatal COMMIT after the reset must return CommitUnknown, not successful deletion or rollback evidence. Follow-up attempts on the closed session must be rejected without additional SQL or UUID allocation. The scripted Parse SQL allowlist rejects extra writes; the test-only completion observer requires startup plus the complete expected command list, including the actual failing command (fatal INSERT: seven SQL writes plus startup, fatal read/DELETE: six plus startup, fatal COMMIT: seven plus startup; recoverable read/DELETE: seven SQL writes plus startup). This witnesses exact emitted Parse SQL, not the Bind bytes, which remain covered by actual typed disposable PG17.6 controls. The existing real integration and proof/mutation controls remain required; no production path, limits or default dependencies changed. This does not claim cryptographic transport or full driver/application correctness. No benchmark.
+
+
+## Scoped writes and resets (stage 3 candidate)
+
+The additive synchronous repository path consumes an owned, single-use
+`PreparedRecordWrite` constructed from caller-authorized scope, immutable
+typed records and a separately provided UUIDv7 source **before** checkout.
+Existing typed limits and batch-local ID shape/uniqueness checks apply; the
+owner is neither a body-byte budget nor a global uniqueness/entropy or
+authentication guarantee. No raw session or password is retained. The
+explicit `ScopedWriteTimeout` uses the existing proved 1–60000 ms
+per-operation predicate, not a checkout or whole-batch deadline.
+
+The scoped writer preserves the existing SQL and binds, including explicit
+series conflict DO NOTHING, before/after visible internal-ID collision
+checks and first-payload-wins behavior. The separately authorized reset
+executes only the fixed single-user DELETE. Both use the merged [Fang #522](https://github.com/hvckfy/Rattle-Fang/pull/522)
+strict counted DML method (genuine NoData, canonical selected row count,
+complete ReadyForQuery) and exact BEGIN/SET/ROLLBACK/COMMIT commands. No
+intermediate report is returned. The checked write partition relates the
+two result counters to the same admitted finite batch. Cancellation is
+cooperative at explicit checks; it does not interrupt an in-flight call
+or force an already-started COMMIT to roll back. Never automatically replay.
+Discard the owner on Finish or CommitUnknown even if a direct session
+reports Idle; a concrete pooled owner remains charged until disposed.
+
+Legacy direct write/reset and scoped read remain unchanged. The new
+candidate pins the merged Fang #522 commit
+`ba9374a4cc07d65de61f8b5d3fa1ba6a73e1d8b8` (tree `474640d90b3fd87a8463c6fb48fe722f437591c9`).
+The core Fang and UUID pins remain unchanged, as do the other optional
+consumer roots. The original source candidate and the final merged driver
+have byte-identical contents for all 32 tracked package files. Fresh hosted
+native, proof/mutation, exact graph, independent fixture and disposable
+PostgreSQL gates are still required; no result for this consumer is asserted. No new route, authentication,
+credential storage, UUID generator, database provider or performance claim.
+
+
+### Pending expanded evidence
+
+The private hosted-only fixture changes add a transparent test observer
+that forwards the concrete Session/SessionLease methods unchanged,
+recording only fixed operation stages, method kind, SQLSTATE, count and
+post-operation state. The synthetic CHECK gate must witness the first
+actual INSERT count1 and second actual INSERT SQLSTATE 23514, followed by
+exact ROLLBACK/Idle and independent no-row check. The RLS gate must fail at
+the actual collision SELECT (42501), and RESET must fail at the actual
+DELETE (42501 for RLS; P0001 for the synthetic trigger), never an earlier
+setup failure. No external sequence, persistent counter or production side
+effect is needed. Additional scripted peer cases distinguish ordinary
+synchronized error + exact rollback from malformed/truncated cleanup,
+and exact declared COMMIT error from acknowledged success.
+
+The concurrency fixture uses two independent concrete pooled sessions,
+prepared owners before checkout, each transaction reaching the same
+series INSERT before either is forwarded, a finite barrier, one count1
+and one count0, and an independent durable synthetic row check. This
+witnesses that selected controlled conflict, not general concurrency
+fairness/liveness, authentication or performance.
+
+The hosted graph is extended from the existing 10 local claims to 16,
+adding write/reset and external prepared-consumer theorem/verdict roles,
+their actual source/interface/contract and exact shared proof producers,
+and all five exact native publication links. The actual published regular
+files must byte-match their native verdicts; retain scrubbed graph plus
+initial/restored hashes. The independent consumer exercises the public
+move-only owner; six isolated source mutations target double consume,
+move-as-copy, private records/scope/IDs and the Clone bound with exact
+compiler diagnostics, source span, owned action, counted footer and
+terminal build failure. Positive, equivalent and pristine restored builds
+are required; no mutated executable is run. Existing read, legacy
+fixtures and scalar proof gates remain. These changes are pinned to merged Fang #522 and remain pending fresh hosted
+evidence.
+
+
+### Exact proof-graph closure and diagnostic envelopes (pending)
+
+The reviewed candidate additionally binds all 41/42 named pinned logic
+roots to all 1749/1759 source artifact IDs, the four exact ordered hash
+shell stages and both exact checked-logic compiler shells. Every selected
+local proof has a complete declared input/output and flag inventory; the
+five native verdicts bind the full ordered 13 theorem/body producer
+pairs, including the seven standard crates, PostgreSQL, Fang, UUID,
+record codec, exact repository face and program. The native source faces
+bind the exact pinned source and direct interface/codegen inputs. Existing
+external contract and theorem producers are tied to the same complete
+checked logical roots; this is declared pinned-artifact and selected
+producer evidence, not a recursive proof of the compiler, cryptography,
+kernel or all upstream dependency semantics. The checked publication
+producer and regular file byte comparisons are retained.
+
+The ownership and scalar mutation diagnostic parsers additionally reject
+unattributed fatal/error/count diagnostics with Bazel-style progress
+prefixes while permitting marked source excerpts. All new corruption
+cases require the actual hosted finite gate and fresh exact proof/native
+run; no execution or result is asserted here. CI independently checks the exact Fang commit and tree, then verifies each
+of the 32 tracked PostgreSQL package blobs in the actual configured Bazel
+external source directory against that Git tree. The retained source
+inventory contains only relative paths, modes and Git object IDs. This is
+source provenance, not a proof of the compiler or execution results.
+
+
+The external maker check is also fail-closed on proof selection. Only the
+pinned standard theorem's exact sliced flag and exact known unproved
+module list are admitted (not in contracts and not in optional packages).
+The four external unsliced optional packages additionally bind their
+actual own theorem producer, fixed own and dependency contract
+primaries/below/records, exact pinned local proof/source/direct interface
+inputs, and complete typing consumer inventory of own theorem plus
+dependency contract/layout pairs. Correlated loss or substitution of
+these bindings, and extra unproved/sliced flags, have targeted hosted
+negative controls. The compiler producer remains explicitly a checked
+identity and declared pinned source association, not a reconstruction or
+proof of its bootstrap or recursive dependency correctness. Fresh hosted
+execution is still required.
+
+
+The selected external production contract and theorem makers also refuse
+unexpected test selection, crate features/environment/edition, disabled
+debug assertions and processor conditions in both separated and equal
+flag spellings. The pinned standard theorem's checked exception list is
+unchanged. These conditions are absent from the actual pinned dependency
+BUILDs. The diagnostic controls preserve the exact declared contract
+producer and checked-logic association; they do not constitute a
+recursive contract-source or compiler-bootstrap audit.
