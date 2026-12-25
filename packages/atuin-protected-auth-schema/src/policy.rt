@@ -1,0 +1,11 @@
+#![dialect(Rattle)]
+
+#[total]
+pub(super) fn catalog_width(fields: usize) -> bool
+    ensures { result ≡ leb 9 fields && leb fields 9 }
+{ 9 <= fields && fields <= 9 }
+
+#[total]
+pub(super) fn marker_ok(singleton: bool, version: bool, width: bool, matching: bool, legacy_empty: bool) -> bool
+    ensures { result ≡ singleton && version && width && matching && legacy_empty }
+{ singleton && version && width && matching && legacy_empty }

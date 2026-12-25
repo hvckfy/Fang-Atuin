@@ -1,0 +1,72 @@
+#![dialect(Rust)]
+
+use fang_postgres::{Field, QueryResult, Session, TransactionStatus, Transport};
+use std::time::Duration;
+use super::{catalog, Error, Report};
+
+// Keep the fixed timeout in scalar form: the pinned compiler does not
+// admit a const-evaluated Duration without separate const_eval support.
+const TIMEOUT_SECONDS: u64 = 5;
+
+fn command<T: Transport>(db:&mut Session<T>,sql:&str,tag:&[u8],
+    expected:TransactionStatus)->Result<(),Error> {
+    db.query_command_with_timeout(sql,&[],tag,expected,Duration::from_secs(TIMEOUT_SECONDS)).map_err(|_|Error::Backend)?;
+    if db.transaction_status()!=Some(expected) {return Err(Error::Finish);}
+    Ok(())
+}
+
+fn read<T: Transport>(db:&mut Session<T>,sql:&str)->Result<QueryResult,Error> {
+    let result=db.query_with_timeout(sql,&[],Duration::from_secs(TIMEOUT_SECONDS)).map_err(|_|Error::Backend)?;
+    if db.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(Error::Finish);}
+    Ok(result)
+}
+
+fn finish<T: Transport>(db:&mut Session<T>)->Result<(),Error> {
+    match db.transaction_status() {
+        Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>(),
+        _=>return Err(Error::Finish),
+    }
+    command(db,"ROLLBACK",b"ROLLBACK",TransactionStatus::Idle).map_err(|_|Error::Finish)
+}
+
+fn snapshot<T: Transport>(db:&mut Session<T>)->Result<Report,Error> {
+    for sql in ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+        "SET LOCAL search_path TO pg_catalog","SET LOCAL row_security TO off"] {
+        command(db,sql,b"SET",TransactionStatus::InTransaction)?;
+    }
+    let settings=read(db,"SELECT pg_catalog.current_setting('transaction_isolation') AS isolation, pg_catalog.current_setting('transaction_read_only') AS readonly, pg_catalog.current_setting('search_path') AS path, pg_catalog.current_setting('row_security') AS row_security")?;
+    if !catalog::shape(&settings,&[(b"isolation",25),(b"readonly",25),(b"path",25),(b"row_security",25)]) {
+        return Err(Error::Finish);
+    }
+    match settings.rows[0].as_slice() {
+        [Field::Text(iso),Field::Text(readonly),Field::Text(path),Field::Text(rls)]
+            if iso.as_slice()==b"repeatable read" && readonly.as_slice()==b"on"
+                && path.as_slice()==b"pg_catalog" && rls.as_slice()==b"off"=>(),
+        _=>return Err(Error::Finish),
+    }
+    catalog::facts(&read(db,catalog::CATALOG_SQL)?)?;
+    let marker=read(db,catalog::MARKER_SQL)?;
+    let legacy=read(db,catalog::LEGACY_SQL)?;
+    catalog::marker(&marker,&legacy)?;
+    Ok(Report::ProtectedSidecarSlice)
+}
+
+pub(super) fn verify<T: Transport>(db:&mut Session<T>)->Result<Report,Error> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::SessionState);}
+    match command(db,"BEGIN",b"BEGIN",TransactionStatus::InTransaction) {
+        Ok(())=>(),
+        Err(error)=>{
+            match db.transaction_status() {
+                Some(TransactionStatus::Idle)=>return Err(error),
+                Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>{
+                    finish(db)?;
+                    return Err(error);
+                }
+                None=>return Err(Error::Finish),
+            }
+        }
+    }
+    let result=snapshot(db);
+    finish(db)?;
+    result
+}

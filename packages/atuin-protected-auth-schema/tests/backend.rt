@@ -1,0 +1,42 @@
+#![dialect(Rust)]
+
+// Hosted isolated trust transport ONLY; no production listener or adapter.
+use atuin_protected_auth_schema::{self as protected, Error, Profile, Report};
+use atuin_postgres_schema::{self as stock};
+use fang_postgres::{Connection, TransactionStatus};
+use std::time::Duration;
+
+fn main() {
+    let args:Vec<String>=std::env::args().collect();
+    assert_eq!(args.len(),2);
+    let mut db=Connection::connect_loopback_trust(15441,"fang_protected_owner","fang_protected_ci",Duration::from_secs(5)).unwrap();
+    db.query("SET search_path TO public, pg_catalog",&[]).unwrap();
+    db.query("SET default_transaction_isolation TO 'serializable'",&[]).unwrap();
+    let before=db.query("SHOW search_path",&[]).unwrap();
+    let iso=db.query("SHOW transaction_isolation",&[]).unwrap();
+    let rls=db.query("SHOW row_security",&[]).unwrap();
+    let readonly=db.query("SHOW transaction_read_only",&[]).unwrap();
+    let result=protected::verify(&mut db,Profile::FreshProtectedV1);
+    match args[1].as_str() {
+        "stock"=> {
+            assert_eq!(result,Err(Error::ProfileMismatch));
+            assert_eq!(stock::verify(&mut db,stock::Profile::PublicV1829),Ok(stock::Report::LedgerAndCatalogSlice));
+        },
+        "protected"=>{
+            assert_eq!(result,Ok(Report::ProtectedSidecarSlice));
+            assert_eq!(stock::verify(&mut db,stock::Profile::PublicV1829),Err(stock::Error::CatalogMismatch));
+        },
+        "drift"=>assert_eq!(result,Err(Error::ProfileMismatch)),
+        _=>panic!("invalid disposable profile case"),
+    }
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    assert_eq!(db.query("SHOW search_path",&[]).unwrap(),before);
+    assert_eq!(db.query("SHOW transaction_isolation",&[]).unwrap(),iso);
+    assert_eq!(db.query("SHOW row_security",&[]).unwrap(),rls);
+    assert_eq!(db.query("SHOW transaction_read_only",&[]).unwrap(),readonly);
+    db.begin().unwrap();
+    assert_eq!(protected::verify(&mut db,Profile::FreshProtectedV1),Err(Error::SessionState));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::InTransaction));
+    db.rollback().unwrap();
+    db.close().unwrap();
+}
