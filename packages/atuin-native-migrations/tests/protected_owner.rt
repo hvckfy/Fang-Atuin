@@ -1,0 +1,188 @@
+#![dialect(Rust)]
+
+//! Hosted disposable owner-only readiness witness; never a service or auth route.
+//! The diagnostic transport is adapted from this package's existing native
+//! migration fixture (Apache-2.0; LICENSE-FANG-FIXTURE).
+use atuin_native_migrations::{self as native, Error, ProtectedOwnerProfile};
+use fang_postgres::{AuthResponse, Authenticator, Connection, Field, Parameter, Session, Transport};
+use fang_sqlx_postgres::{self as adapter, ApplyProblem, Scope};
+use fang_sqlx_profile::database_lock_id;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr,TcpStream};
+use std::sync::{Arc,atomic::{AtomicBool,AtomicUsize,Ordering}};
+use std::time::Duration;
+
+const DB:&str="fang_protected_startup_ci";
+const OWNER:&str="fang_protected_startup_owner";
+const LOCK:&str="SELECT pg_catalog.pg_try_advisory_lock($1::pg_catalog.int8)";
+const UNLOCK:&str="SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)";
+const READ_ONLY:&[u8]=b"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY";
+const LEDGER_QUERY:&[u8]=b"SELECT version, description, success, checksum, execution_time FROM public._sqlx_migrations ORDER BY version LIMIT 65";
+const MARKER_QUERY:&[u8]=b"SELECT (SELECT pg_catalog.count(*) FROM fang_atuin_protected_auth.schema_version)=1\n  AND (SELECT pg_catalog.count(*) FROM fang_atuin_protected_auth.schema_version\n    WHERE singleton=1 AND version=1 AND source_sha256=pg_catalog.decode('1d0b9e4891d3ec8b8de41194fc55d935d40381cedcd35d2eb936a5c378dbfb1c','hex'))=1\n  AND NOT EXISTS(SELECT 1 FROM public.sessions)\n  AND NOT EXISTS(SELECT 1 FROM public.users u LEFT JOIN fang_atuin_protected_auth.account_epoch e\n    ON e.user_id=u.id WHERE e.user_id IS NULL)\n  AS admitted";
+const RELEASE_SQL:&[u8]=b"SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8) AS unlocked";
+
+struct FixtureTrust;
+impl Authenticator for FixtureTrust {
+    fn respond(&mut self,body:&[u8])->Result<AuthResponse,fang_postgres::Error> {
+        if body==b"\0\0\0\0" {Ok(AuthResponse::Complete)}
+        else {Err(fang_postgres::Error::AuthenticationRequired)}
+    }
+}
+struct Trace {
+    parsed:AtomicUsize, forbidden:AtomicUsize, readonly:AtomicUsize,
+    rollbacks:AtomicUsize, unlocks:AtomicUsize, cancelled:AtomicBool,
+}
+struct OwnerTransport { stream:TcpStream, left:usize, late_cancel:bool, trace:Arc<Trace> }
+
+fn parse_sql(bytes:&[u8])->Option<&[u8]> {
+    if bytes.len()<=6 || bytes[0]!=b'P' || bytes[5]!=0 {return None;}
+    let mut end=6usize;
+    while end<bytes.len() && bytes[end]!=0 {end+=1;}
+    if end==bytes.len() || end==6 {None} else {Some(&bytes[6..end])}
+}
+fn contains_bytes(haystack:&[u8],needle:&[u8])->bool {
+    if needle.len()>haystack.len() {return false;}
+    for index in 0..=haystack.len()-needle.len() {
+        if &haystack[index..index+needle.len()]==needle {return true;}
+    }
+    false
+}
+fn allowed(sql:&[u8])->bool {
+    if sql==b"BEGIN" || sql==b"ROLLBACK" || sql==READ_ONLY
+        || sql==b"SET LOCAL search_path TO pg_catalog" || sql==b"SET LOCAL row_security TO off"
+        || sql==LEDGER_QUERY || sql==MARKER_QUERY {return true;}
+    // Diagnostic only. The driver enforces the real read-only transaction;
+    // this finite witness additionally refuses simple Query or unexpected
+    // raw application-table projections. The two exact exceptions above
+    // are the fixed ledger and marker/presence queries (not credentials).
+    (sql.starts_with(b"SELECT ") || sql.starts_with(b"SELECT\n") || sql.starts_with(b"WITH "))
+        && contains_bytes(sql,b"pg_catalog.")
+        && !contains_bytes(sql,b"FROM public.") && !contains_bytes(sql,b"JOIN public.")
+        && !contains_bytes(sql,b"FROM fang_atuin_protected_auth.")
+        && !contains_bytes(sql,b"JOIN fang_atuin_protected_auth.")
+}
+impl Transport for OwnerTransport {
+    fn read_with_timeout(&mut self,buffer:&mut [u8],timeout:Duration)->io::Result<usize> {
+        self.stream.set_read_timeout(Some(timeout))?;
+        self.stream.read(buffer)
+    }
+    fn write_with_timeout(&mut self,bytes:&[u8],timeout:Duration)->io::Result<usize> {
+        if self.left==0 {
+            if bytes.first()==Some(&b'Q') {self.trace.forbidden.fetch_add(1,Ordering::SeqCst);}
+            if bytes.first()==Some(&b'P') {
+                self.trace.parsed.fetch_add(1,Ordering::SeqCst);
+                match parse_sql(bytes) {
+                    Some(sql) if allowed(sql)=>{
+                        if sql==READ_ONLY {self.trace.readonly.fetch_add(1,Ordering::SeqCst);}
+                        if sql==b"ROLLBACK" {self.trace.rollbacks.fetch_add(1,Ordering::SeqCst);}
+                        if sql==RELEASE_SQL {
+                            self.trace.unlocks.fetch_add(1,Ordering::SeqCst);
+                            if self.late_cancel {self.trace.cancelled.store(true,Ordering::SeqCst);}
+                        }
+                    },
+                    _=>{self.trace.forbidden.fetch_add(1,Ordering::SeqCst);}
+                }
+            }
+        }
+        self.stream.set_write_timeout(Some(timeout))?;
+        let sent=self.stream.write(bytes)?;
+        self.left=bytes.len()-sent;
+        Ok(sent)
+    }
+}
+fn observed_connection(pre_cancel:bool,late_cancel:bool)->(Session<OwnerTransport>,Arc<Trace>) {
+    let address:SocketAddr="127.0.0.1:15442".parse().unwrap();
+    let socket=TcpStream::connect_timeout(&address,Duration::from_secs(5)).unwrap();
+    socket.set_nodelay(true).unwrap();
+    let trace=Arc::new(Trace{parsed:AtomicUsize::new(0),forbidden:AtomicUsize::new(0),
+        readonly:AtomicUsize::new(0),rollbacks:AtomicUsize::new(0),unlocks:AtomicUsize::new(0),
+        cancelled:AtomicBool::new(pre_cancel)});
+    let transport=OwnerTransport{stream:socket,left:0,late_cancel,trace:trace.clone()};
+    let db=Session::authenticate(transport,OWNER,DB,&mut FixtureTrust,
+        Duration::from_secs(5),Duration::from_secs(5)).unwrap();
+    (db,trace)
+}
+fn observe(scope:&Scope<'_>,protected:bool,snapshot:bool,pre_cancel:bool,late_cancel:bool,timeout:Duration)
+    ->Result<(),Error> {
+    let (db,trace)=observed_connection(pre_cancel,late_cancel);
+    let result=if protected {
+        native::verify_final_protected_pinned(db,scope,ProtectedOwnerProfile::FreshProtectedV1,timeout,&trace.cancelled)
+    } else {
+        native::verify_final_pinned(db,scope,timeout,&trace.cancelled)
+    };
+    assert_eq!(trace.forbidden.load(Ordering::SeqCst),0);
+    let count=if snapshot {1} else {0};
+    assert_eq!(trace.readonly.load(Ordering::SeqCst),count);
+    assert_eq!(trace.rollbacks.load(Ordering::SeqCst),count);
+    assert_eq!(trace.unlocks.load(Ordering::SeqCst),count);
+    if pre_cancel || timeout==Duration::ZERO {
+        assert_eq!(trace.parsed.load(Ordering::SeqCst),0);
+    } else {assert!(trace.parsed.load(Ordering::SeqCst)>0);}
+    if late_cancel {assert!(trace.cancelled.load(Ordering::SeqCst));}
+    result
+}
+fn normal(scope:&Scope<'_>,protected:bool)->Result<(),Error> {
+    observe(scope,protected,true,false,false,Duration::from_secs(60))
+}
+fn refused(result:Result<(),Error>,problem:ApplyProblem,released:bool) {
+    match result {
+        Err(Error::Apply(failure))=>{
+            assert_eq!(failure.problem,problem);
+            assert!(!failure.created_ledger);
+            assert_eq!(failure.confirmed_prefix,None);
+            assert_eq!(failure.lock_released,released);
+        },
+        _=>panic!("wrong protected readiness refusal"),
+    }
+}
+fn flag(db:&mut Connection,sql:&str,params:&[Parameter<'_>])->bool {
+    db.query(sql,params).unwrap().rows==vec![vec![Field::Bool(true)]]
+}
+fn lock_free(db:&mut Connection,key:i64) {
+    let mut free=false;
+    for _ in 0..200 {
+        if flag(db,LOCK,&[Parameter::I64(key)]) {free=true;break;}
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(free);
+    assert!(flag(db,UNLOCK,&[Parameter::I64(key)]));
+}
+fn main() {
+    let args:Vec<String>=std::env::args().collect();
+    assert_eq!(args.len(),2);
+    let scope=Scope::from_trusted_identity(DB,OWNER).unwrap();
+    let key=database_lock_id(DB).unwrap();
+    let mut witness=Connection::connect_loopback_trust(15442,OWNER,DB,Duration::from_secs(5)).unwrap();
+    match args[1].as_str() {
+        "stock"=>{
+            normal(&scope,false).unwrap();
+            refused(normal(&scope,true),ApplyProblem::HistoricalSchemaRefused,true);
+        },
+        "protected"=>{
+            normal(&scope,true).unwrap();
+            refused(normal(&scope,false),ApplyProblem::HistoricalSchemaRefused,true);
+        },
+        "drift"=>refused(normal(&scope,true),ApplyProblem::HistoricalSchemaRefused,true),
+        "legacy-ledger"=>refused(normal(&scope,true),ApplyProblem::UnexpectedPrefix,true),
+        "cancel"=>refused(observe(&scope,true,false,true,false,Duration::from_secs(60)),
+            ApplyProblem::Operation(adapter::Error::Cancelled),false),
+        "late-cancel"=>assert_eq!(observe(&scope,true,true,false,true,Duration::from_secs(60)),
+            Err(Error::FinalObservationCancelled)),
+        "deadline"=>refused(observe(&scope,true,false,false,false,Duration::ZERO),
+            ApplyProblem::Operation(adapter::Error::Deadline),false),
+        "scope"=>{
+            let different=Scope::from_trusted_identity("different_protected_db",OWNER).unwrap();
+            refused(observe(&different,true,false,false,false,Duration::from_secs(60)),
+                ApplyProblem::Operation(adapter::Error::Identity),false);
+        },
+        "lock"=>{
+            assert!(flag(&mut witness,LOCK,&[Parameter::I64(key)]));
+            refused(observe(&scope,true,false,false,false,Duration::from_secs(60)),
+                ApplyProblem::Operation(adapter::Error::LockBusy),false);
+            assert!(flag(&mut witness,UNLOCK,&[Parameter::I64(key)]));
+        },
+        _=>panic!("unknown protected owner fixture case"),
+    }
+    lock_free(&mut witness,key);
+    witness.close().unwrap();
+}

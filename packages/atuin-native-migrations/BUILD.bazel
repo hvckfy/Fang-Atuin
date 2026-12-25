@@ -32,3 +32,19 @@ rattle_binary(
     ],
     fallback = False,
 )
+
+# Hosted-only independent owner-readiness consumer. No service startup,
+# provider, raw credentials or protocol route is selected by this target.
+rattle_binary(
+    name = "protected_owner_fixture",
+    root = "tests/protected_owner.rt",
+    srcs = ["tests/protected_owner.rt"],
+    deps = [
+        ":atuin_native_migrations",
+        "@fang_postgres//:fang_postgres",
+        "@fang_sqlx_profile//:fang_sqlx_profile",
+        "@fang_sqlx_postgres//:fang_sqlx_postgres",
+        "@rattle//library/std",
+    ],
+    fallback = False,
+)

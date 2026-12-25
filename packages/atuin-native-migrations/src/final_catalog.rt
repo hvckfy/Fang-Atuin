@@ -13,3 +13,14 @@ const DEFAULTS: &str = "WITH target AS (\n  SELECT c.oid,c.relname FROM pg_catal
 const EFFECTS: &str = "WITH target AS (\n  SELECT c.oid,c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace\n  WHERE n.nspname='public' AND c.relkind='r' AND c.relname<>'_sqlx_migrations'\n)\nSELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger tr JOIN target t ON t.oid=tr.tgrelid)\n  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint co WHERE co.contype='f'\n    AND (co.conrelid IN (SELECT oid FROM target) OR co.confrelid IN (SELECT oid FROM target)))\n  AS admitted";
 
 pub(super) const CHECKS: &[&str] = &[SHARED, ENUM_TYPE, RELATIONS, COLUMNS, INDEXES, DEFAULTS, EFFECTS];
+
+
+// A separately selected protected owner profile reuses every original
+// predicate except the effect-free scope, whose one precise relationship
+// is independently validated by the complete sidecar predicate in this
+// same snapshot. The original CHECKS remains exact and unchanged.
+pub(super) fn protected_checks() -> [&'static str; 10] {
+    [SHARED, ENUM_TYPE, RELATIONS, COLUMNS, INDEXES, DEFAULTS,
+        super::protected_catalog::PUBLIC_EFFECTS, super::protected_catalog::SIDECAR,
+        super::protected_catalog::STOCK_OWNER_ONLY, super::protected_catalog::MARKER_AND_SCOPE]
+}
