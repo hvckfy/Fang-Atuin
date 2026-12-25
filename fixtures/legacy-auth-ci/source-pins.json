@@ -1294,8 +1294,8 @@
   {
    "path": "packages/atuin-auth-codec/fixtures/proof-mutations.py",
    "mode": "100644",
-   "git_blob": "b52d764404b4e9bd55fb6e8180501e930a877f82",
-   "bytes": 26956
+   "git_blob": "ce6ae41271bae8fbf42e314d679cb5398c3f3297",
+   "bytes": 29810
   },
   {
    "path": "packages/atuin-auth-codec/MODULE.bazel",

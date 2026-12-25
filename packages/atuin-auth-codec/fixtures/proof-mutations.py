@@ -305,18 +305,29 @@ def check_flow_native_output(run):
     result = (r"//:auth_test +PASSED in [\d.]+s\n\nExecuted 1 out of 1 test: 1 test passes\.\n"
               r"(?:There were tests whose specified size is too big\. Use the --test_verbose_timeout_warnings "
               r"command line option to see which ones these are\.\n)?")
-    prefix = (r"INFO: Found 1 test target\.\.\.\nTarget //:auth_test up-to-date:\n  bazel-bin/auth_test\.sh\n"
+    # Actual Bazel 9.3.1 may report its final completed progress exactly
+    # here, between the Found and Target lines (run 51815023075). Admit
+    # one exact canonical positive N/N line for the one completed test,
+    # then bind N to the actual successful build-action count below.
+    prefix = (r"INFO: Found 1 test target\.\.\.\n"
+              r"(?:\[(?P<complete>[1-9][0-9]{0,19}) / (?P=complete)\] 1 / 1 tests; no actions running\n)?"
+              r"Target //:auth_test up-to-date:\n  bazel-bin/auth_test\.sh\n"
               r"INFO: Elapsed time: [\d.]+s, Critical Path: [\d.]+s\n")
     # Bazel 9.3.1 can emit a literal empty "INFO: " separator both
     # after its successful build count and after the test result/size note.
     # Admit only those two empty lines at their observed forward-order
     # locations, once each. No additional text or progress-prefixed line
-    # is permitted inside the terminal report.
+    # beyond the exact completion location above is permitted.
     empty_info = r"(?:INFO: \n)?"
     forward = counts + empty_info + result + empty_info
-    if not re.fullmatch(prefix + "(?:" + forward + "|" + result + counts + ")\n?",
-                        run.stdout[report.end():]):
+    terminal = run.stdout[report.end():]
+    matched = re.fullmatch(prefix + "(?:" + forward + "|" + result + counts + ")\n?", terminal)
+    if matched is None:
         raise AssertionError("wrong terminal native test summaries")
+    if (matched["complete"] is not None and
+            re.findall(r"(?m)^INFO: Build completed successfully, ([1-9][0-9]{0,19}) total actions?\n",
+                       terminal) != [matched["complete"]]):
+        raise AssertionError("wrong completed native test action count")
 
 
 def flow_native_log_controls():
@@ -339,6 +350,16 @@ def flow_native_log_controls():
     check_flow_native_output(SimpleNamespace(returncode=0, stdout=observed))
     check_flow_native_output(SimpleNamespace(returncode=0, stdout=report + lead + counts + empty_info + result))
     check_flow_native_output(SimpleNamespace(returncode=0, stdout=report + lead + counts + result + empty_info))
+    found = "INFO: Found 1 test target...\n"
+    complete = "[78 / 78] 1 / 1 tests; no actions running\n"
+    actual_counts = ("INFO: 78 processes: 49 disk cache hit, 6 internal, 24 processwrapper-sandbox.\n"
+                     "INFO: Build completed successfully, 78 total actions\n")
+    # Actual failed job's terminal shape after 20/20 success (only timing
+    # fields projected). The previous successful terminal without this
+    # progress row must remain accepted in both original orders.
+    observed_progress = (report + lead.replace(found, found + complete, 1)
+                         + actual_counts + empty_info + result + size_note + empty_info)
+    check_flow_native_output(SimpleNamespace(returncode=0, stdout=observed_progress))
     extra = "ok      atuin_auth_codec::tests::undeclared_fixture\n"
     bad = [
         good.replace(rows[0] + "\n", "", 1),
@@ -360,6 +381,22 @@ def flow_native_log_controls():
         observed.replace(empty_info, "[8 / 9] INFO: \n", 1),
         observed.replace(empty_info, "INFO:  \n", 1),
         report + empty_info + lead + counts + result,
+        observed_progress.replace("[78 / 78]", "[77 / 77]", 1),
+        observed_progress.replace("[78 / 78]", "[78 / 77]", 1),
+        observed_progress.replace("[78 / 78]", "[0 / 0]", 1),
+        observed_progress.replace("[78 / 78]", "[078 / 078]", 1),
+        observed_progress.replace("[78 / 78]", "[\u0667\u0668 / \u0667\u0668]", 1),
+        observed_progress.replace("1 / 1 tests; no actions running", "0 / 1 tests; no actions running", 1),
+        observed_progress.replace("1 / 1 tests; no actions running", "1 / 2 tests; no actions running", 1),
+        observed_progress.replace("no actions running", "1 action running", 1),
+        observed_progress.replace("no actions running", "fatal: unexpected failure", 1),
+        observed_progress.replace(complete, complete.rstrip("\n") + " \n", 1),
+        observed_progress.replace(complete, " " + complete, 1),
+        observed_progress.replace(complete, complete * 2, 1),
+        observed_progress.replace(found + complete, complete + found, 1),
+        good.replace("Target //:auth_test up-to-date:\n", "Target //:auth_test up-to-date:\n" + complete, 1),
+        observed_progress.replace("78 total actions", "77 total actions", 1),
+        observed_progress.replace("78 total actions", "078 total actions", 1),
     ]
     for corrupt in bad:
         try:
@@ -373,7 +410,9 @@ def flow_native_log_controls():
         pass
     else:
         raise AssertionError("wrong native flow exit accepted")
-    print("Flow parser rejected 20 corrupt native output/count/exit controls", flush=True)
+    if len(bad) + 1 != 36:
+        raise AssertionError("wrong exact native flow control inventory")
+    print("Flow parser rejected 36 corrupt native output/count/exit controls", flush=True)
 
 
 def require_flow_native(work):

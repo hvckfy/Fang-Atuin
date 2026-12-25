@@ -229,6 +229,16 @@ OPENSSL_SHA="809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
 OPENSSL_PRIMARY="B146647E45A7B33947AB226B2A2C87D161692D40"
 OPENSSL_SUBKEY="C46ED3F2CBEFDA1FDAADA44264ED7B1DCCE71CB2"
 OPENSSL_SIGNER="OpenSSL <openssl@openssl.org>"
+# The exact immutable OpenSSL 3.5.10 detached signature contains a binary
+# Sequoia salt notation. Two independent original hosted provenance artifacts
+# contain these exact adjacent records, including GnuPG's percent escapes:
+# runs 51411002771 / 51432139088, artifacts 17694759428 / 17705540824.
+# It is not a new general binary or unknown-status allowance.
+OPENSSL_NOTATION_NAME=b"[GNUPG:] NOTATION_NAME salt@notations.sequoia-pgp.org"
+OPENSSL_NOTATION_DATA=(b"[GNUPG:] NOTATION_DATA !\xc5%09\xe3\xf8@0\xf1O%0D5\xec*8G"
+                      b"\x92\xf6\x94\x88%20\xd2%00*\x8fjt\xce%03\xea\xae\xcbe")
+OPENSSL_NOTATION_PAIR=OPENSSL_NOTATION_NAME+b"\n"+OPENSSL_NOTATION_DATA+b"\n"
+OPENSSL_STATUS_SHA="f55515e231446334f7f624a25c977cafceb927ed3505fd97c22384afb469295e"
 OPENSSL_BAD_STATUS=frozenset((
     "BADSIG","ERRSIG","EXPSIG","EXPKEYSIG","REVKEYSIG","NO_PUBKEY","KEYEXPIRED","SIGEXPIRED",
     "NODATA","BADARMOR","FAILURE","ERROR","UNEXPECTED",
@@ -316,6 +326,20 @@ def source_file(root,name,limit,digest_only=False):
 
 
 def verify_signature_status(raw):
+    # GnuPG percent-escapes ASCII control bytes in the known notation but
+    # retains its high bytes. Validate that one exact pair as raw bytes,
+    # only between the actual GOODSIG and VALIDSIG rows, before decoding
+    # the remaining unchanged status grammar. Never log the notation.
+    source_require(raw.endswith(b"\n"),"signature-status")
+    rows=raw[:-1].split(b"\n")
+    source_require(rows.count(OPENSSL_NOTATION_NAME)==rows.count(OPENSSL_NOTATION_DATA)==1
+                   and sum(row.startswith(b"[GNUPG:] NOTATION_") for row in rows)==2,
+                   "signature-status")
+    index=rows.index(OPENSSL_NOTATION_NAME)
+    source_require(0<index and index+2<len(rows) and rows[index+1]==OPENSSL_NOTATION_DATA
+                   and rows[index-1].startswith(b"[GNUPG:] GOODSIG ")
+                   and rows[index+2].startswith(b"[GNUPG:] VALIDSIG "),"signature-status")
+    raw=b"\n".join(rows[:index]+rows[index+2:])+b"\n"
     try:
         text=raw.decode("ascii")
     except UnicodeError:
@@ -512,8 +536,15 @@ def source_transcript_controls(negative_rows,theorem,source):
 def source_metadata_controls():
     valid=("[GNUPG:] VALIDSIG "+OPENSSL_SUBKEY+
            " 2026-12-01 1796135136 0 4 0 1 10 00 "+OPENSSL_PRIMARY+"\n")
-    good=("[GNUPG:] NEWSIG\n[GNUPG:] GOODSIG "+OPENSSL_SUBKEY[-16:]+" "+OPENSSL_SIGNER+"\n"
-          +valid+"[GNUPG:] TRUST_UNDEFINED 0 pgp\n").encode("ascii")
+    considered=("[GNUPG:] KEY_CONSIDERED "+OPENSSL_PRIMARY+" 0\n").encode("ascii")
+    # Byte-for-byte original pinned-signature status, not a stand-in ASCII
+    # fixture. Both historical exact verifier artifacts have this SHA-256.
+    good=(b"[GNUPG:] NEWSIG\n"+considered+
+          b"[GNUPG:] SIG_ID 9U5Kdx9X9BocHiYQyl2bz0LXkTo 2026-12-01 1796135136\n"+
+          ("[GNUPG:] GOODSIG "+OPENSSL_SUBKEY[-16:]+" "+OPENSSL_SIGNER+"\n").encode("ascii")+
+          OPENSSL_NOTATION_PAIR+valid.encode("ascii")+considered+b"[GNUPG:] TRUST_UNDEFINED 0 pgp\n")
+    source_require(len(good)==567 and hashlib.sha256(good).hexdigest()==OPENSSL_STATUS_SHA,
+                   "signature-status")
     published=(OPENSSL_SHA+"  openssl-3.5.10.tar.gz\n").encode("ascii")
     provenance=("sha256="+OPENSSL_SHA+"\nprimary_fingerprint="+OPENSSL_PRIMARY+"\n").encode("ascii")
     build=b'exports_files(["source.tar.gz", "provenance.txt", "pgp-status.txt"])\n'
@@ -536,6 +567,23 @@ def source_metadata_controls():
         (replace(3,good.replace(b" 1796135136 ",b" 1796135137 ")),"signature-status"),
         (replace(3,good.replace(b"[GNUPG:] NEWSIG\n",b"unattributed output\n")),"signature-status"),
         (replace(3,good.replace(b"[GNUPG:] NEWSIG\n",b"[GNUPG:] NEWSIG\n[GNUPG:] NEWSIG\n")),"signature-status"),
+        # Only the complete, exact, single adjacent binary notation is exempt
+        # from ASCII decoding. Keep missing, repeated, misordered, wrong
+        # content, wrong location and unrelated-byte failures separate.
+        (replace(3,good.replace(OPENSSL_NOTATION_PAIR,b"")),"signature-status"),
+        (replace(3,good.replace(OPENSSL_NOTATION_NAME+b"\n",b"")),"signature-status"),
+        (replace(3,good.replace(OPENSSL_NOTATION_DATA+b"\n",b"")),"signature-status"),
+        (replace(3,good.replace(OPENSSL_NOTATION_PAIR,OPENSSL_NOTATION_PAIR*2)),"signature-status"),
+        (replace(3,good.replace(OPENSSL_NOTATION_NAME+b"\n",(OPENSSL_NOTATION_NAME+b"\n")*2)),"signature-status"),
+        (replace(3,good.replace(OPENSSL_NOTATION_DATA+b"\n",(OPENSSL_NOTATION_DATA+b"\n")*2)),"signature-status"),
+        (replace(3,good.replace(OPENSSL_NOTATION_PAIR,OPENSSL_NOTATION_DATA+b"\n"+OPENSSL_NOTATION_NAME+b"\n")),"signature-status"),
+        (replace(3,OPENSSL_NOTATION_PAIR+good.replace(OPENSSL_NOTATION_PAIR,b"")),"signature-status"),
+        (replace(3,good.replace(OPENSSL_NOTATION_PAIR,b"")+OPENSSL_NOTATION_PAIR),"signature-status"),
+        (replace(3,good.replace(OPENSSL_NOTATION_NAME,b"[GNUPG:] NOTATION_NAME foreign@example.invalid")),"signature-status"),
+        (replace(3,good.replace(OPENSSL_NOTATION_DATA,OPENSSL_NOTATION_DATA.replace(b"\xc5",b"\xc4",1))),"signature-status"),
+        (replace(3,good.replace(OPENSSL_NOTATION_PAIR,OPENSSL_NOTATION_PAIR+b"[GNUPG:] NOTATION_DATA extra\n")),"signature-status"),
+        (replace(3,good.replace(b"TRUST_UNDEFINED 0 pgp",b"TRUST_UNDEFINED 0 pgp\x80")),"signature-status"),
+        (replace(3,good.replace(OPENSSL_NOTATION_DATA,OPENSSL_NOTATION_DATA.replace(b"%09",b"%08",1))),"signature-status"),
     ]
     for bad in sorted(OPENSSL_BAD_STATUS):
         variants.append((replace(3,good+("[GNUPG:] "+bad+" synthetic\n").encode("ascii")),"signature-status"))
