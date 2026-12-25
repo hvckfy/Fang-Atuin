@@ -11,8 +11,9 @@ PORT = 8888
 NAME = b"FANG_ATUIN_PATH_PREFIX"
 ENV = {b"PATH": b"/usr/bin:/bin", b"LANG": b"C.UTF-8", b"LC_ALL": b"C.UTF-8"}
 HEALTH = b'{"status":"healthy"}'
-OUTER = {"content-type": "application/json", "atuin-version": "18.29.0",
+OUTER = {"atuin-version": "18.29.0",
          "x-clacks-overhead": "GNU Terry Pratchett, Kris Nova"}
+FALLBACK = b"404 not found"
 
 
 def require(condition, label):
@@ -58,18 +59,44 @@ def field(headers, name):
     return [value for key, value in headers if key.lower() == name]
 
 
+def verify_outer(headers):
+    for key, value in OUTER.items():
+        require(field(headers, key) == [value], "wrong or repeated outer metadata")
+    require(not field(headers, "x-atuin-capabilities-available"), "unexpected capability header")
+
+
 def verify_health(method, result):
     status, headers, body = result
-    require(status == 200 and not field(headers, "x-atuin-capabilities-available"),
-            "wrong health status or unexpected capability")
-    for key, value in OUTER.items():
-        require(field(headers, key) == [value], "wrong health metadata")
+    require(status == 200, "wrong health status")
+    verify_outer(headers)
+    require(field(headers, "content-type") == ["application/json"]
+            and not field(headers, "allow"), "wrong health response fields")
     if method == "GET":
         require(body == HEALTH and field(headers, "content-length") == ["20"], "wrong health GET body/length")
     else:
         # Preserve the existing known HEAD Content-Length difference
         # from stock; the Python HEAD reader is not a raw-wire body proof.
         require(body == b"" and field(headers, "content-length") == [], "changed HEAD metadata")
+
+
+def verify_miss(method, expected, result):
+    status, headers, body = result
+    require(status == expected, "wrong command route miss status")
+    verify_outer(headers)
+    if expected == 404:
+        require(field(headers, "content-type") == ["text/plain; charset=utf-8"]
+                and not field(headers, "allow"), "wrong path-miss metadata")
+        if method == "HEAD":
+            require(body == b"" and field(headers, "content-length") == [], "changed HEAD miss metadata")
+        else:
+            require(body == FALLBACK and field(headers, "content-length") == ["13"],
+                    "wrong path-miss body or length")
+    else:
+        # Preserve the actual pinned Fang method list, including its
+        # spacing. Stock Axum spells this list GET,HEAD.
+        require(expected == 405 and field(headers, "allow") == ["GET, HEAD"]
+                and not field(headers, "content-type") and body == b"",
+                "wrong method-miss body or metadata")
 
 
 def stop(proc):
@@ -108,10 +135,12 @@ def run_profile(prefix):
             else:
                 raise AssertionError("command health readiness expired")
             checks = [("GET", path, 200), ("HEAD", path, 200), ("GET", path + "?probe=1", 200),
-                      ("POST", path, 405), ("GET", path + "/", 404)]
+                      ("POST", path, 405), ("OPTIONS", path, 405), ("PUT", path, 405),
+                      ("GET", path + "/", 404), ("HEAD", path + "/", 404)]
             for route in ("/api/v0/capabilities", "/api/v0/record", "/login", "/register"):
                 checks.append(("GET", root + route, 404))
                 checks.append(("POST", root + route, 404))
+                checks.append(("HEAD", root + route, 404))
             if root:
                 checks.extend((("GET", "/healthz", 404), ("HEAD", "/healthz", 404),
                                ("GET", root + "//healthz", 404), ("GET", root + "X/healthz", 404),
@@ -122,6 +151,8 @@ def run_profile(prefix):
                 require(result[0] == expected, "wrong command route status")
                 if expected == 200:
                     verify_health(method, result)
+                else:
+                    verify_miss(method, expected, result)
             require(proc.poll() is None, "command stopped during fixture")
         finally:
             stop(proc)
@@ -150,7 +181,7 @@ def main():
                    b"/a\\b", b"/\xff", b"/" + b"a" * 33, b"/a/b/c/d/e/f/g/h/i",
                    (b"/" + b"a" * 31) * 4 + b"a"):
         invalid_profile(prefix)
-    print("Actual command prefix witnesses: four mounted profiles, eleven malformed settings rejected",
+    print("Actual command prefix and outer-response witnesses: four mounted profiles, eleven malformed settings rejected",
           flush=True)
 
 

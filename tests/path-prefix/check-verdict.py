@@ -373,10 +373,11 @@ def check_graph_data(graph):
                 if named != ["Lib.antt=" + proof]:
                     raise AssertionError("wrong mount prefix core proof file")
                 exact_final_root(argv, "src/lib.rt")
-                for path in (proof, "src/lib.rt", "src/path_policy.rt"):
+                for path in (proof, "src/lib.rt", "src/path_policy.rt", "src/http_response.rt"):
                     actual_inputs[path] = exact_input(action, path, source=True)
                 if tests:
-                    actual_inputs["src/path_tests.rt"] = exact_input(action, "src/path_tests.rt", source=True)
+                    for path in ("src/path_tests.rt", "src/http_response_tests.rt"):
+                        actual_inputs[path] = exact_input(action, path, source=True)
             else:
                 root = ("cmd/main.rt" if crate == "fang_atuin" else
                         "external/" + executable.parent.name + "/bazel/harness/plain.rt")
@@ -386,10 +387,11 @@ def check_graph_data(graph):
             # The pinned shared/test contracts action reads sources and specs.
             # Unlike the theorem, it need not name proofs/Lib.antt.
             exact_final_root(argv, "src/lib.rt")
-            for path in ("src/lib.rt", "src/path_policy.rt"):
+            for path in ("src/lib.rt", "src/path_policy.rt", "src/http_response.rt"):
                 actual_inputs[path] = exact_input(action, path, source=True)
             if tests:
-                actual_inputs["src/path_tests.rt"] = exact_input(action, "src/path_tests.rt", source=True)
+                for path in ("src/path_tests.rt", "src/http_response_tests.rt"):
+                    actual_inputs[path] = exact_input(action, path, source=True)
             contract_outputs[name] = dict(contract_output(name, suffix)
                                           for suffix in (".below", ".records", ".layouts"))
         specs = interface_specs(directory, executable.parent.name, crate, step)
@@ -620,9 +622,9 @@ def graph_fixture():
         if step == "theorem" and crate == "fang_atuin_core":
             args += ["--antt", "Lib.antt=proofs/Lib.antt",
                      "--untracked", "src/lib.rt"]
-            paths += ["proofs/Lib.antt", "src/lib.rt", "src/path_policy.rt"]
+            paths += ["proofs/Lib.antt", "src/lib.rt", "src/path_policy.rt", "src/http_response.rt"]
             if tests:
-                paths.append("src/path_tests.rt")
+                paths += ["src/path_tests.rt", "src/http_response_tests.rt"]
             if name in ("fang_atuin_core.theorem", "fang_atuin_core.tests.linked-theorem"):
                 owner_contract = (directory + "fang_atuin_core.contracts" if not tests else
                                   directory + "fang_atuin_core.tests.contracts")
@@ -630,9 +632,9 @@ def graph_fixture():
                 paths += [owner_contract, owner_contract + ".below", owner_contract + ".records"]
         elif step == "contracts":
             args += ["--untracked", "src/lib.rt"]
-            paths += ["src/lib.rt", "src/path_policy.rt"]
+            paths += ["src/lib.rt", "src/path_policy.rt", "src/http_response.rt"]
             if tests:
-                paths.append("src/path_tests.rt")
+                paths += ["src/path_tests.rt", "src/http_response_tests.rt"]
         elif step == "theorem":
             root = "cmd/main.rt" if crate == "fang_atuin" else "external/rattle+/bazel/harness/plain.rt"
             args += ["--untracked", root]
@@ -860,10 +862,11 @@ def check_graph_fixtures():
         else:
             refused(lambda bad, i=index: params(bad, i).append("--tests"))
     for index in (0, 1, 2):
-        for path in ("src/lib.rt", "proofs/Lib.antt", "src/path_policy.rt"):
+        for path in ("src/lib.rt", "proofs/Lib.antt", "src/path_policy.rt", "src/http_response.rt"):
             refused(lambda bad, i=index, p=path: remove_input(bad, i, p))
         if index != 0:
-            refused(lambda bad, i=index: remove_input(bad, i, "src/path_tests.rt"))
+            for path in ("src/path_tests.rt", "src/http_response_tests.rt"):
+                refused(lambda bad, i=index, p=path: remove_input(bad, i, p))
         refused(lambda bad, i=index: params(bad, i).__setitem__(
             params(bad, i).index("Lib.antt=proofs/Lib.antt"), "Lib.antt=detached/Lib.antt"))
     for index, path in ((3, "fang_atuin_core.theorem"), (5, "fang_atuin_core.tests.linked-theorem"),
@@ -901,9 +904,10 @@ def check_graph_fixtures():
     refused(lambda bad: params(bad, 1).extend(["--contracts", own]))
     refused(lambda bad: bad["depSetOfFiles"][2]["directArtifactIds"].append(paths[own]))
     for index in (6,9):
-        for path in ("src/lib.rt", "src/path_policy.rt"):
+        for path in ("src/lib.rt", "src/path_policy.rt", "src/http_response.rt"):
             refused(lambda bad, i=index, p=path: remove_input(bad, i, p))
-    refused(lambda bad: remove_input(bad, 6, "src/path_tests.rt"))
+    for path in ("src/path_tests.rt", "src/http_response_tests.rt"):
+        refused(lambda bad, p=path: remove_input(bad, 6, p))
     for suffix in (".below", ".records", ".layouts"):
         refused(lambda bad, p=own+suffix: bad["depSetOfFiles"][2]["directArtifactIds"].append(paths[p]))
     for index in (5, 8):
