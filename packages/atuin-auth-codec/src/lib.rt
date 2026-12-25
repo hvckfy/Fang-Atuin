@@ -5,6 +5,7 @@
 //! database, HTTP route, session issuance or credential storage is exposed.
 mod policy;
 pub mod http;
+pub mod flow;
 
 use fang::{JsonFieldError, JsonLimits, JsonText, JsonWriter};
 

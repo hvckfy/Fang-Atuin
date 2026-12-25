@@ -3,8 +3,13 @@
 Bazel 9.3.1 tools/build_defs/repo/git.bzl::_clone_or_update_repo clones
 a strip_prefix repository into .tmp_git_root and symlinks every top-level
 entry of the selected prefix into the canonical external repository.
-StarlarkRepositoryContext.symlink uses Path.createSymbolicLink(Path),
-which creates an absolute link. Only those exact aliases are admitted.
+StarlarkRepositoryContext.symlink uses Path.createSymbolicLink(Path) to
+create an absolute link. RepositoryFetchFunction then calls
+RepositoryUtils.replantSymlinks before caching a reproducible repository.
+For a top-level same-repo alias, that pinned implementation replants the
+link to its exact repository-relative target; LocalRepoContentsCache can
+move the repository and symlink the external root to the cached contents.
+Only these exact absolute or replanted relative aliases are admitted.
 The underlying tree must contain the exact independently pinned regular
 Git blobs. No graph, theorem, or native publication claim is made here.
 """
@@ -62,7 +67,7 @@ def strict_resolve(path, reason):
         raise SourceGateError(reason) from None
 
 
-def verify_source_face(driver_dir, rows):
+def verify_source_face(driver_dir, rows, report_alias_forms=False):
     require(driver_dir.is_absolute() and driver_dir.name == "fang_postgres+",
             "wrong canonical external Fang driver repository")
     root = strict_resolve(driver_dir, "canonical external Fang driver directory missing")
@@ -97,15 +102,33 @@ def verify_source_face(driver_dir, rows):
             actual.add(child.relative_to(tree).as_posix())
     require(actual == set(rows), "pinned strip-prefix tree has missing or extra leaves")
 
+    absolute_aliases = 0
+    replanted_aliases = 0
     for top in sorted({rel.split("/", 1)[0] for rel in rows}):
         alias = root / top
         original = tree / top
         require(alias.is_symlink(), "expected Bazel strip-prefix alias missing: " + top)
         target = os.readlink(alias)
-        # Exact absolute alias targets only; a chain through any other
-        # path, relative link or sibling checkout is not accepted.
-        require(target in (str(logical_tree / top), str(original)),
-                "wrong Bazel strip-prefix alias target: " + top)
+        # Bazel 9.3.1 RepositoryUtils.replantSymlinks uses the source
+        # target relative to repoDir, with ".." for each nesting depth.
+        # These aliases are top-level (depth zero), so the only admitted
+        # relative spelling is the exact direct same-repo suffix. No
+        # path normalization, chain, external target or traversal expands
+        # the allowlist. Both absolute spellings remain tied to this root.
+        replanted = original.relative_to(root).as_posix()
+        if target == replanted:
+            replanted_aliases += 1
+        elif target in (str(logical_tree / top), str(original)):
+            absolute_aliases += 1
+        else:
+            # Report only a classification, never the unexpected path or
+            # contents. Do not resolve an unadmitted target.
+            form = "absolute" if os.path.isabs(target) else "relative"
+            suffix = target.endswith("/" + replanted)
+            traversal = ".." in target.split("/")
+            raise SourceGateError("wrong Bazel strip-prefix alias target: " + top
+                                  + " (form=" + form + ", expected-suffix=" + str(suffix)
+                                  + ", traversal=" + str(traversal) + ")")
         require(strict_resolve(alias, "broken Bazel strip-prefix alias: " + top) == original,
                 "detached Bazel strip-prefix alias: " + top)
 
@@ -118,6 +141,9 @@ def verify_source_face(driver_dir, rows):
                 "configured driver source is not an original regular file: " + rel)
         require(git_blob(check.read_bytes()) == expected,
                 "configured driver source bytes differ: " + rel)
+    if report_alias_forms:
+        print("Exact top-level source aliases: absolute=%d replanted-relative=%d"
+              % (absolute_aliases, replanted_aliases), flush=True)
     return len(rows)
 
 
@@ -150,9 +176,34 @@ def fixture_controls():
         (root / ".bazelversion").unlink()
         (root / ".bazelversion").symlink_to(root / "extra-alias")
 
-    def relative_alias(root, tree):
+    def replant_aliases(root):
+        # Same-repo top-level targets after pinned Bazel replanting.
+        # Use literal relative spellings, not a path pre-resolved by Python.
+        for top in (".bazelversion", "src"):
+            (root / top).unlink()
+            os.symlink(".tmp_git_root/packages/fang-postgres/" + top, root / top)
+
+    def relative_escape(root, tree):
+        (root.parent / "other").write_bytes(data[".bazelversion"])
         (root / ".bazelversion").unlink()
-        (root / ".bazelversion").symlink_to(".tmp_git_root/packages/fang-postgres/.bazelversion")
+        os.symlink("../other", root / ".bazelversion")
+
+    def relative_chain(root, tree):
+        os.symlink(".tmp_git_root/packages/fang-postgres/.bazelversion", root / "extra-alias")
+        (root / ".bazelversion").unlink()
+        os.symlink("extra-alias", root / ".bazelversion")
+
+    def noncanonical_relative(root, tree):
+        # Resolves to the original bytes but traverses a parent; reject
+        # this spelling instead of normalizing a path to the allowlist.
+        (root / ".bazelversion").unlink()
+        os.symlink(".tmp_git_root/packages/../packages/fang-postgres/.bazelversion",
+                   root / ".bazelversion")
+
+    def noncanonical_absolute(root, tree):
+        (root / ".bazelversion").unlink()
+        os.symlink(str(tree.parent / ".." / "packages" / "fang-postgres" / ".bazelversion"),
+                   root / ".bazelversion")
 
     def linked_leaf(root, tree):
         other = root.parent / "other"
@@ -179,9 +230,18 @@ def fixture_controls():
 
     with tempfile.TemporaryDirectory(prefix="record-driver-strip-prefix-") as directory:
         root, _ = face(Path(directory))
-        require(verify_source_face(root, rows) == 2, "positive fixture source count")
-    bad = (replaced_alias, wrong_target, chained_alias, relative_alias, linked_leaf,
-           linked_directory, missing_leaf, extra_leaf, wrong_bytes, linked_checkout)
+        require(verify_source_face(root, rows) == 2, "positive absolute fixture source count")
+        replant_aliases(root)
+        require(verify_source_face(root, rows) == 2, "positive replanted fixture source count")
+        # Model LocalRepoContentsCache moving the entire repository and
+        # symlinking the unchanged external path to its cached contents.
+        cached = root.parent / "cache-entry"
+        root.rename(cached)
+        root.symlink_to(cached, target_is_directory=True)
+        require(verify_source_face(root, rows) == 2, "positive cached-relative fixture source count")
+    bad = (replaced_alias, wrong_target, chained_alias, relative_escape, relative_chain,
+           noncanonical_relative, noncanonical_absolute, linked_leaf, linked_directory,
+           missing_leaf, extra_leaf, wrong_bytes, linked_checkout)
     for mutate in bad:
         with tempfile.TemporaryDirectory(prefix="record-driver-strip-prefix-") as directory:
             root, tree = face(Path(directory))
@@ -209,7 +269,8 @@ def fixture_controls():
         except SourceGateError:
             continue
         raise SourceGateError("corrupt pinned manifest fixture accepted")
-    print("Source face fixture: exact Bazel aliases accepted, 10 filesystem and 6 manifest corruptions rejected", flush=True)
+    print("Source face fixture: exact absolute, replanted and cached-relative Bazel aliases accepted; "
+          "13 filesystem and 6 manifest corruptions rejected", flush=True)
 
 
 def git(reference, *args):
@@ -223,7 +284,8 @@ def actual(output_base, reference, evidence):
             "wrong independently checked out Fang driver tree")
     raw = git(reference, "ls-tree", "-r", "HEAD", "--", PREFIX.rstrip("/"))
     rows = manifest_rows(raw, LEAF_COUNT)
-    count = verify_source_face(output_base / "external" / "fang_postgres+", rows)
+    count = verify_source_face(output_base / "external" / "fang_postgres+", rows,
+                               report_alias_forms=True)
     # Preserve the same independently generated public Git source manifest
     # only after the actual configured source face has been verified.
     evidence.write_bytes(raw)

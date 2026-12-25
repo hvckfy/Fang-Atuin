@@ -1,0 +1,294 @@
+#![dialect(Rust)]
+
+//! Pure redacted sequencing policy only. These observations must eventually
+//! come from concrete checked providers and owners. They contain no secrets,
+//! user IDs, SQL, request, response, scheduler, lease or authorization grant.
+//! An eligible decision means sequencing predicates held, not authentication.
+use super::{policy, Error, Field, HeaderError, Kind, Reason};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Next {
+    RegisterShape, RegistrationPolicy, RegisterFields, Hash, Entropy,
+    UserWrite, SessionWrite, Commit,
+    LoginShape, LoginUser, LoginSession, Verify, FreshSnapshot,
+    SessionHeader, SessionLookup,
+}
+
+/// Caller reports its actual delivery owner, absolute deadline and exact
+/// attempt association. The pure reducer has no clock and no owner itself.
+pub struct Live {
+    pub connected: bool,
+    pub before_deadline: bool,
+    pub correlated: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LocalFailure {
+    Cancelled, Deadline, Stale, InvalidObservation, WrongPhase,
+    ProviderUnavailable, Busy, Backend, HeaderLimit, CommitUnknown,
+}
+
+/// A cleanup recommendation, not an executed rollback or permission to
+/// reuse a session. DiscardMayHaveCommitted never permits replay or rollback
+/// inference. RollbackIfSynchronized requires a matching correlated
+/// synchronized write and means the real owner must independently check
+/// open/failed state and exact rollback/Idle within a bounded cleanup
+/// budget; otherwise discard. Cancellation is not rollback authority.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cleanup { None, RollbackIfSynchronized, Discard, DiscardMayHaveCommitted }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Eligible { Registration, Login, SessionLookup }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Decision {
+    EligibleForAdapter(Eligible),
+    Stock(Reason),
+    Input(Error),
+    Local(LocalFailure),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Terminal {
+    pub decision: Decision,
+    pub cleanup: Cleanup,
+}
+
+/// Redacted provider category, never an actual hash or credential result.
+pub enum HashResult { Ready, Unavailable, Busy, Failed }
+pub enum EntropyResult { Generated, Unavailable, Failed }
+pub enum Verification { Match, Mismatch, MalformedStored, Unsupported, Unavailable, Busy, Failed }
+
+/// The adapter must independently confirm exact metadata, scope and row shape.
+/// An empty result has no positive identity. Positive IDs are never supplied
+/// to this reducer.
+pub enum Lookup {
+    Rows { count: u64, exact: bool, positive_identity: bool },
+    Backend,
+}
+
+/// One typed DML observation; exact covers command/row shape, and in_tx
+/// covers the expected synchronized transaction state. For a user insert
+/// positive_identity also requires exactly one returned positive ID.
+pub enum UserWrite {
+    Acknowledged { count: u64, exact: bool, in_tx: bool, positive_identity: bool },
+    RejectedSynchronized, Uncertain,
+}
+pub enum SessionWrite {
+    Acknowledged { count: u64, exact: bool, in_tx: bool },
+    RejectedSynchronized, Uncertain,
+}
+
+/// A strict acknowledgement of the one attempted COMMIT, not a proof of
+/// physical durability. Anything else is an unknown outcome; never replay.
+pub enum Commit {
+    Acknowledged { sent: bool, exact: bool, idle: bool },
+    Uncertain,
+}
+
+/// All are observations of a fresh validated snapshot after verification.
+/// same_binding covers the exact session wire identity in the CI-only
+/// fixture or an independently approved secure storage profile; no token
+/// material is passed to the reducer.
+pub struct Fresh {
+    pub exact: bool,
+    pub same_identity: bool,
+    pub same_session: bool,
+    pub same_verifier: bool,
+    pub same_binding: bool,
+}
+
+/// An observation is distinct by phase, even when it carries the same
+/// redacted result. No credentials or untrusted strings are represented.
+pub enum Observation {
+    RegisterShape(Result<(), Error>),
+    RegistrationOpen(bool),
+    RegisterFields(Result<(), Error>),
+    Hash(HashResult),
+    Entropy(EntropyResult),
+    UserWrite(UserWrite),
+    SessionWrite(SessionWrite),
+    Commit(Commit),
+    LoginShape(Result<(), Error>),
+    LoginUser(Lookup),
+    LoginSession(Lookup),
+    Verify(Verification),
+    FreshSnapshot(Fresh),
+    SessionHeader(Result<(), HeaderError>),
+    SessionLookup(Lookup),
+}
+
+/// A single-use pure forward plan. Not Clone or Copy. The adapter may
+/// create another plan, so its real owner must establish correlation; a
+/// completed plan is not a principal, capability, session or response.
+pub struct Flow { next: Next }
+
+pub enum Transition { Continue(Flow), Terminal(Terminal) }
+
+fn onward(next: Next) -> Transition { Transition::Continue(Flow { next }) }
+
+fn terminal(decision: Decision, cleanup: Cleanup) -> Transition {
+    Transition::Terminal(Terminal { decision, cleanup })
+}
+
+fn local(failure: LocalFailure, cleanup: Cleanup) -> Transition {
+    terminal(Decision::Local(failure), cleanup)
+}
+
+fn stock(reason: Reason, cleanup: Cleanup) -> Transition {
+    terminal(Decision::Stock(reason), cleanup)
+}
+
+// Liveness failure never lowers a cleanup obligation established by the
+// phase and correlation. A cancelled request does not authenticate a late
+// operation. A matching, correlated and synchronized write is only a
+// recommendation for independent bounded cleanup (not a rollback permit).
+fn interrupted_cleanup(next: Next, correlated: bool, event: Observation) -> Cleanup {
+    if next == Next::Commit {
+        // A commit intent was already returned. It may have been sent even
+        // if the observation is stale, wrong, absent or uncertain.
+        return Cleanup::DiscardMayHaveCommitted;
+    }
+    if !correlated {
+        return match next {
+            Next::UserWrite | Next::SessionWrite => Cleanup::Discard,
+            _ => Cleanup::None,
+        };
+    }
+    match (next, event) {
+        (Next::UserWrite, Observation::UserWrite(UserWrite::Acknowledged {
+            count, exact, in_tx, positive_identity })) =>
+            if policy::flow_user_write(count, exact, in_tx, positive_identity) {
+                Cleanup::RollbackIfSynchronized
+            } else { Cleanup::Discard },
+        (Next::SessionWrite, Observation::SessionWrite(SessionWrite::Acknowledged {
+            count, exact, in_tx })) =>
+            if policy::flow_write_one(count, exact, in_tx) {
+                Cleanup::RollbackIfSynchronized
+            } else { Cleanup::Discard },
+        (Next::UserWrite, Observation::UserWrite(UserWrite::RejectedSynchronized))
+            | (Next::SessionWrite, Observation::SessionWrite(SessionWrite::RejectedSynchronized)) =>
+            Cleanup::RollbackIfSynchronized,
+        // Wrong-tag, uncertain or malformed write observation cannot justify
+        // synchronized rollback, even when cancellation is the first outcome.
+        (Next::UserWrite, _) | (Next::SessionWrite, _) => Cleanup::Discard,
+        _ => Cleanup::None,
+    }
+}
+
+fn lookup(value: Lookup, missing: Reason, backend: Reason, next: Option<Next>) -> Transition {
+    match value {
+        Lookup::Backend => stock(backend, Cleanup::None),
+        Lookup::Rows { count, exact, positive_identity } => {
+            if policy::flow_unique(count, exact, positive_identity) {
+                match next {
+                    Some(step) => onward(step),
+                    None => terminal(Decision::EligibleForAdapter(Eligible::SessionLookup), Cleanup::None),
+                }
+            } else if policy::flow_absent(count, exact, positive_identity) {
+                stock(missing, Cleanup::None)
+            } else {
+                local(LocalFailure::InvalidObservation, Cleanup::None)
+            }
+        }
+    }
+}
+
+impl Flow {
+    pub fn registration() -> Self { Self { next: Next::RegisterShape } }
+    pub fn login() -> Self { Self { next: Next::LoginShape } }
+    pub fn session() -> Self { Self { next: Next::SessionHeader } }
+    pub fn next(&self) -> Next { self.next }
+
+    /// The observed event must be for the current phase and the real owner
+    /// must still be live. This consumes the current plan; only Continue
+    /// owns a later one. Never interpret a terminal decision as a principal.
+    pub fn advance(self, live: Live, event: Observation) -> Transition {
+        let next = self.next;
+        if !policy::flow_live(live.connected, live.before_deadline, live.correlated) {
+            let why = if !live.correlated { LocalFailure::Stale }
+                else if !live.connected { LocalFailure::Cancelled } else { LocalFailure::Deadline };
+            return local(why, interrupted_cleanup(next, live.correlated, event));
+        }
+        match (next, event) {
+            (Next::RegisterShape, Observation::RegisterShape(Ok(()))) => onward(Next::RegistrationPolicy),
+            (Next::RegisterShape, Observation::RegisterShape(Err(error))) =>
+                terminal(Decision::Input(error), Cleanup::None),
+            (Next::RegistrationPolicy, Observation::RegistrationOpen(true)) => onward(Next::RegisterFields),
+            (Next::RegistrationPolicy, Observation::RegistrationOpen(false)) =>
+                stock(Reason::RegistrationClosed, Cleanup::None),
+            (Next::RegisterFields, Observation::RegisterFields(Ok(()))) => onward(Next::Hash),
+            (Next::RegisterFields, Observation::RegisterFields(Err(Error::Field(Field::Username, Kind::Invalid)))) =>
+                stock(Reason::InvalidUsername, Cleanup::None),
+            (Next::RegisterFields, Observation::RegisterFields(Err(error))) =>
+                terminal(Decision::Input(error), Cleanup::None),
+            (Next::Hash, Observation::Hash(result)) => match result {
+                HashResult::Ready => onward(Next::Entropy),
+                HashResult::Unavailable => local(LocalFailure::ProviderUnavailable, Cleanup::None),
+                HashResult::Busy => local(LocalFailure::Busy, Cleanup::None),
+                HashResult::Failed => local(LocalFailure::Backend, Cleanup::None),
+            },
+            (Next::Entropy, Observation::Entropy(result)) => match result {
+                EntropyResult::Generated => onward(Next::UserWrite),
+                EntropyResult::Unavailable => local(LocalFailure::ProviderUnavailable, Cleanup::None),
+                EntropyResult::Failed => local(LocalFailure::Backend, Cleanup::None),
+            },
+            (Next::UserWrite, Observation::UserWrite(result)) => match result {
+                UserWrite::Acknowledged { count, exact, in_tx, positive_identity } =>
+                    if policy::flow_user_write(count, exact, in_tx, positive_identity) {
+                        onward(Next::SessionWrite)
+                    } else { local(LocalFailure::InvalidObservation, Cleanup::Discard) },
+                UserWrite::RejectedSynchronized => stock(Reason::RegisterFailed, Cleanup::RollbackIfSynchronized),
+                UserWrite::Uncertain => local(LocalFailure::InvalidObservation, Cleanup::Discard),
+            },
+            (Next::SessionWrite, Observation::SessionWrite(result)) => match result {
+                SessionWrite::Acknowledged { count, exact, in_tx } =>
+                    if policy::flow_write_one(count, exact, in_tx) { onward(Next::Commit) }
+                    else { local(LocalFailure::InvalidObservation, Cleanup::Discard) },
+                SessionWrite::RejectedSynchronized => stock(Reason::RegisterFailed, Cleanup::RollbackIfSynchronized),
+                SessionWrite::Uncertain => local(LocalFailure::InvalidObservation, Cleanup::Discard),
+            },
+            (Next::Commit, Observation::Commit(Commit::Acknowledged { sent, exact, idle })) =>
+                if policy::flow_commit(sent, exact, idle) {
+                    terminal(Decision::EligibleForAdapter(Eligible::Registration), Cleanup::None)
+                } else { local(LocalFailure::CommitUnknown, Cleanup::DiscardMayHaveCommitted) },
+            (Next::Commit, Observation::Commit(Commit::Uncertain)) =>
+                local(LocalFailure::CommitUnknown, Cleanup::DiscardMayHaveCommitted),
+            (Next::LoginShape, Observation::LoginShape(Ok(()))) => onward(Next::LoginUser),
+            (Next::LoginShape, Observation::LoginShape(Err(error))) =>
+                terminal(Decision::Input(error), Cleanup::None),
+            (Next::LoginUser, Observation::LoginUser(result)) =>
+                lookup(result, Reason::UserNotFound, Reason::DatabaseError, Some(Next::LoginSession)),
+            (Next::LoginSession, Observation::LoginSession(result)) =>
+                lookup(result, Reason::UserNotFound, Reason::DatabaseError, Some(Next::Verify)),
+            (Next::Verify, Observation::Verify(result)) => match result {
+                Verification::Match => onward(Next::FreshSnapshot),
+                Verification::Mismatch | Verification::MalformedStored => stock(Reason::PasswordIncorrect, Cleanup::None),
+                Verification::Unsupported | Verification::Unavailable =>
+                    local(LocalFailure::ProviderUnavailable, Cleanup::None),
+                Verification::Busy => local(LocalFailure::Busy, Cleanup::None),
+                Verification::Failed => local(LocalFailure::Backend, Cleanup::None),
+            },
+            (Next::FreshSnapshot, Observation::FreshSnapshot(fresh)) =>
+                if policy::flow_fresh(fresh.exact, fresh.same_identity, fresh.same_session,
+                                     fresh.same_verifier, fresh.same_binding) {
+                    terminal(Decision::EligibleForAdapter(Eligible::Login), Cleanup::None)
+                } else { local(LocalFailure::Stale, Cleanup::None) },
+            (Next::SessionHeader, Observation::SessionHeader(Ok(()))) => onward(Next::SessionLookup),
+            (Next::SessionHeader, Observation::SessionHeader(Err(HeaderError::Missing))) =>
+                stock(Reason::MissingAuthorization, Cleanup::None),
+            (Next::SessionHeader, Observation::SessionHeader(Err(HeaderError::Malformed)))
+                | (Next::SessionHeader, Observation::SessionHeader(Err(HeaderError::Duplicate))) =>
+                stock(Reason::InvalidAuthorization, Cleanup::None),
+            (Next::SessionHeader, Observation::SessionHeader(Err(HeaderError::Limit))) =>
+                local(LocalFailure::HeaderLimit, Cleanup::None),
+            (Next::SessionLookup, Observation::SessionLookup(result)) =>
+                lookup(result, Reason::SessionNotFound, Reason::SessionQueryFailed, None),
+            _ => local(LocalFailure::WrongPhase, match next {
+                Next::UserWrite | Next::SessionWrite => Cleanup::Discard,
+                Next::Commit => Cleanup::DiscardMayHaveCommitted,
+                _ => Cleanup::None,
+            }),
+        }
+    }
+}
