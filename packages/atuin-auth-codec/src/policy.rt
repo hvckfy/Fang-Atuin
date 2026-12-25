@@ -116,3 +116,41 @@ pub(super) fn utf8_lead(code: u32, width: usize) -> Option<u8>
     if width == 4 && code >= 65536 && code <= 1114111 { return Some((240 + code / 262144) as u8); }
     None
 }
+
+
+// Redacted coordinator observations, not proof of an actual provider, DB,
+// authentication, clock, durability or cancellation owner.
+#[total]
+pub(super) fn flow_live(connected: bool, before_deadline: bool, correlated: bool) -> bool
+    ensures { result ≡ (connected && before_deadline && correlated) }
+{ connected && before_deadline && correlated }
+
+#[total]
+pub(super) fn flow_unique(count: u64, exact: bool, positive: bool) -> bool
+    ensures { result ≡ (eqb count 1 && exact && positive) }
+{ count == 1 && exact && positive }
+
+#[total]
+pub(super) fn flow_absent(count: u64, exact: bool, positive: bool) -> bool
+    ensures { result ≡ (eqb count 0 && exact && not positive) }
+{ count == 0 && exact && !positive }
+
+#[total]
+pub(super) fn flow_user_write(count: u64, exact: bool, in_tx: bool, positive: bool) -> bool
+    ensures { result ≡ (eqb count 1 && exact && in_tx && positive) }
+{ count == 1 && exact && in_tx && positive }
+
+#[total]
+pub(super) fn flow_write_one(count: u64, exact: bool, in_tx: bool) -> bool
+    ensures { result ≡ (eqb count 1 && exact && in_tx) }
+{ count == 1 && exact && in_tx }
+
+#[total]
+pub(super) fn flow_commit(sent: bool, exact: bool, idle: bool) -> bool
+    ensures { result ≡ (sent && exact && idle) }
+{ sent && exact && idle }
+
+#[total]
+pub(super) fn flow_fresh(exact: bool, identity: bool, session: bool, verifier: bool, binding: bool) -> bool
+    ensures { result ≡ (exact && identity && session && verifier && binding) }
+{ exact && identity && session && verifier && binding }

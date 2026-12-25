@@ -49,5 +49,109 @@ fn main() -> io::Result<()> {
     }
     let mut extra = [0u8;1];
     if input.read(&mut extra)? != 0 { return Err(io::ErrorKind::InvalidData.into()); }
+    flow_witness(&mut out)?;
+    Ok(())
+}
+
+
+
+// Separate module consumer of the same pure flow API. Only fixed numeric
+// policy decisions and cleanup recommendations leave this fixture.
+use atuin_auth_codec::flow::{Cleanup, Commit, Decision, Eligible, EntropyResult, Flow, Fresh,
+    HashResult, Live, LocalFailure, Lookup, Observation, SessionWrite, Transition, UserWrite, Verification};
+
+fn live() -> Live { Live { connected: true, before_deadline: true, correlated: true } }
+fn row() -> Lookup { Lookup::Rows { count: 1, exact: true, positive_identity: true } }
+fn absent() -> Lookup { Lookup::Rows { count: 0, exact: true, positive_identity: false } }
+
+fn take(value: Flow, observation: Observation) -> io::Result<Flow> {
+    match value.advance(live(), observation) {
+        Transition::Continue(next) => Ok(next),
+        Transition::Terminal(_) => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+fn registration_user() -> io::Result<Flow> {
+    let a = take(Flow::registration(), Observation::RegisterShape(Ok(())))?;
+    let b = take(a, Observation::RegistrationOpen(true))?;
+    let c = take(b, Observation::RegisterFields(Ok(())))?;
+    let d = take(c, Observation::Hash(HashResult::Ready))?;
+    take(d, Observation::Entropy(EntropyResult::Generated))
+}
+
+fn registration_session() -> io::Result<Flow> {
+    take(registration_user()?, Observation::UserWrite(UserWrite::Acknowledged {
+        count: 1, exact: true, in_tx: true, positive_identity: true }))
+}
+
+fn registration_commit() -> io::Result<Flow> {
+    take(registration_session()?, Observation::SessionWrite(SessionWrite::Acknowledged {
+        count: 1, exact: true, in_tx: true }))
+}
+
+fn login_user() -> io::Result<Flow> { take(Flow::login(), Observation::LoginShape(Ok(()))) }
+fn login_verify() -> io::Result<Flow> {
+    let a = take(login_user()?, Observation::LoginUser(row()))?;
+    take(a, Observation::LoginSession(row()))
+}
+fn login_fresh() -> io::Result<Flow> { take(login_verify()?, Observation::Verify(Verification::Match)) }
+fn session_lookup() -> io::Result<Flow> { take(Flow::session(), Observation::SessionHeader(Ok(()))) }
+
+fn emit(out: &mut impl Write, flow: Flow, live: Live, event: Observation) -> io::Result<()> {
+    let Transition::Terminal(done) = flow.advance(live, event) else { return Err(io::ErrorKind::InvalidData.into()); };
+    let code: u16 = match done.decision {
+        Decision::Stock(reason) => reason.status(),
+        Decision::EligibleForAdapter(Eligible::Registration) => 1,
+        Decision::EligibleForAdapter(Eligible::Login) => 2,
+        Decision::EligibleForAdapter(Eligible::SessionLookup) => 3,
+        Decision::Local(LocalFailure::CommitUnknown) => 1001,
+        Decision::Local(LocalFailure::InvalidObservation) => 1002,
+        Decision::Local(LocalFailure::Stale) => 1003,
+        Decision::Local(LocalFailure::Cancelled) => 1004,
+        Decision::Local(LocalFailure::Deadline) => 1005,
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
+    let cleanup: u8 = match done.cleanup {
+        Cleanup::None => 0, Cleanup::RollbackIfSynchronized => 1,
+        Cleanup::Discard => 2, Cleanup::DiscardMayHaveCommitted => 3,
+    };
+    out.write_all(b"F ")?;
+    out.write_all(code.to_string().as_bytes())?;
+    out.write_all(b" ")?;
+    out.write_all(cleanup.to_string().as_bytes())?;
+    out.write_all(b"\n")
+}
+
+fn flow_witness(out: &mut impl Write) -> io::Result<()> {
+    let closed = take(Flow::registration(), Observation::RegisterShape(Ok(())))?;
+    emit(out, closed, live(), Observation::RegistrationOpen(false))?;
+    emit(out, registration_commit()?, live(), Observation::Commit(Commit::Acknowledged { sent: true, exact: true, idle: true }))?;
+    emit(out, registration_commit()?, live(), Observation::Commit(Commit::Uncertain))?;
+    emit(out, registration_session()?, live(), Observation::SessionWrite(SessionWrite::Acknowledged { count: 0, exact: true, in_tx: true }))?;
+    emit(out, login_user()?, live(), Observation::LoginUser(absent()))?;
+    emit(out, login_verify()?, live(), Observation::Verify(Verification::Mismatch))?;
+    emit(out, login_fresh()?, live(), Observation::FreshSnapshot(Fresh {
+        exact: true, same_identity: true, same_session: true, same_verifier: false, same_binding: true }))?;
+    emit(out, login_fresh()?, live(), Observation::FreshSnapshot(Fresh {
+        exact: true, same_identity: true, same_session: true, same_verifier: true, same_binding: true }))?;
+    emit(out, session_lookup()?, live(), Observation::SessionLookup(absent()))?;
+    emit(out, session_lookup()?, live(), Observation::SessionLookup(row()))?;
+    emit(out, registration_commit()?, Live { connected: false, before_deadline: true, correlated: true },
+        Observation::Commit(Commit::Acknowledged { sent: true, exact: true, idle: true }))?;
+    emit(out, Flow::session(), live(), Observation::SessionHeader(Err(atuin_auth_codec::HeaderError::Malformed)))?;
+    // Separate independent cleanup witnesses: matching synchronized and
+    // explicit uncertain/wrong/miscorrelated outcomes, plus commit intent.
+    emit(out, registration_user()?, Live { connected: false, before_deadline: true, correlated: true },
+        Observation::UserWrite(UserWrite::RejectedSynchronized))?;
+    emit(out, registration_user()?, Live { connected: false, before_deadline: true, correlated: true },
+        Observation::UserWrite(UserWrite::Uncertain))?;
+    emit(out, registration_session()?, Live { connected: true, before_deadline: false, correlated: true },
+        Observation::Commit(Commit::Acknowledged { sent: true, exact: true, idle: true }))?;
+    emit(out, registration_session()?, Live { connected: true, before_deadline: false, correlated: true },
+        Observation::SessionWrite(SessionWrite::Acknowledged { count: 1, exact: true, in_tx: true }))?;
+    emit(out, registration_session()?, Live { connected: false, before_deadline: true, correlated: false },
+        Observation::SessionWrite(SessionWrite::RejectedSynchronized))?;
+    emit(out, registration_commit()?, Live { connected: true, before_deadline: false, correlated: false },
+        Observation::SessionWrite(SessionWrite::RejectedSynchronized))?;
     Ok(())
 }
