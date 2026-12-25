@@ -129,6 +129,20 @@ def check_graph_data(graph):
             raise AssertionError("missing or competing declared input " + path)
         return next(iter(matched))
 
+    def exact_source(action, path):
+        # A checked source is an original file, not a generated output or
+        # a second artifact with the same spelling detached from the source.
+        identifier = exact_input(action, path)
+        same_path = {value for value in artifacts if artifact_path(value) == path}
+        produced = {int(value) for item in graph["actions"] for value in item.get("outputIds", [])}
+        if same_path != {identifier} or identifier in produced:
+            raise AssertionError("ambiguous or generated source input " + path)
+        return identifier
+
+    def codec_sources(tests):
+        shared = ("src/lib.rt", "src/policy.rt", "src/http.rt")
+        return shared + (("src/tests.rt", "src/http_tests.rt") if tests else ())
+
     def require_produced_input(consumer, producer, argv):
         action, _, _ = selected[consumer]
         _, identifier, path = selected[producer]
@@ -183,8 +197,8 @@ def check_graph_data(graph):
                          if value.split("=", 1)[0] == "Lib.antt"]
                 if named != ["Lib.antt=" + proof] or flag_value(argv, "--untracked") != "src/lib.rt":
                     raise AssertionError("wrong auth codec proof file or root source")
-                for path in (proof, "src/lib.rt", "src/policy.rt"):
-                    actual_inputs[path] = exact_input(action, path)
+                for path in (proof,) + codec_sources(tests):
+                    actual_inputs[path] = exact_source(action, path)
             else:
                 root = ("tests/oracle.rt" if crate == "auth_fixture" else
                         "external/" + executable.parent.name + "/bazel/harness/plain.rt")
@@ -196,8 +210,8 @@ def check_graph_data(graph):
             # Unlike the theorem, it need not name proofs/Lib.antt.
             if flag_value(argv, "--untracked") != "src/lib.rt":
                 raise AssertionError("wrong auth codec test contracts root source")
-            for path in ("src/lib.rt", "src/policy.rt"):
-                actual_inputs[path] = exact_input(action, path)
+            for path in codec_sources(tests):
+                actual_inputs[path] = exact_source(action, path)
         command_inputs[name] = actual_inputs
 
     for consumer, producer in (("atuin_auth_codec.typing", "atuin_auth_codec.theorem"),
@@ -295,13 +309,16 @@ def graph_fixture():
             args += ["--antt", "Lib.antt=proofs/Lib.antt",
                      "--untracked", "src/lib.rt"]
             paths += ["proofs/Lib.antt", "src/lib.rt",
-                      "src/policy.rt"]
+                      "src/policy.rt", "src/http.rt"]
+            if tests:
+                paths += ["src/tests.rt", "src/http_tests.rt"]
             if name == "atuin_auth_codec.tests.linked-theorem":
                 paths.append(directory + "atuin_auth_codec.tests.contracts")
                 args += ["--contracts", paths[-1]]
         elif step == "contracts":
             args += ["--untracked", "src/lib.rt"]
-            paths += ["src/lib.rt", "src/policy.rt"]
+            paths += ["src/lib.rt", "src/policy.rt", "src/http.rt",
+                      "src/tests.rt", "src/http_tests.rt"]
         elif step == "theorem":
             root = "tests/oracle.rt" if crate == "auth_fixture" else "external/rattle+/bazel/harness/plain.rt"
             args += ["--untracked", root]
@@ -386,8 +403,11 @@ def check_graph_fixtures():
         else:
             refused(lambda bad, i=index: params(bad, i).append("--tests"))
     for index in (0, 1, 2):
-        for path in ("src/lib.rt", "proofs/Lib.antt", "src/policy.rt"):
+        for path in ("src/lib.rt", "proofs/Lib.antt", "src/policy.rt", "src/http.rt"):
             refused(lambda bad, i=index, p=path: remove_input(bad, i, p))
+        if index != 0:
+            for path in ("src/tests.rt", "src/http_tests.rt"):
+                refused(lambda bad, i=index, p=path: remove_input(bad, i, p))
         refused(lambda bad, i=index: params(bad, i).__setitem__(
             params(bad, i).index("Lib.antt=proofs/Lib.antt"), "Lib.antt=detached/Lib.antt"))
     for index, path in ((3, "atuin_auth_codec.theorem"), (5, "atuin_auth_codec.tests.linked-theorem"),
@@ -400,8 +420,17 @@ def check_graph_fixtures():
     refused(lambda bad: params(bad, 2).extend(["--contracts", own]))
     refused(lambda bad: params(bad, 1).extend(["--contracts", own]))
     refused(lambda bad: bad["depSetOfFiles"][2]["directArtifactIds"].append(paths[own]))
-    for path in ("src/lib.rt", "src/policy.rt"):
+    for path in ("src/lib.rt", "src/policy.rt", "src/http.rt", "src/tests.rt", "src/http_tests.rt"):
         refused(lambda bad, p=path: remove_input(bad, 6, p))
+
+    def duplicate_source(bad, path):
+        original = next(row for row in bad["artifacts"] if row["id"] == paths[path])
+        bad["artifacts"].append({"id": max(row["id"] for row in bad["artifacts"]) + 1,
+                                 "pathFragmentId": original["pathFragmentId"]})
+
+    for path in ("src/http.rt", "src/http_tests.rt"):
+        refused(lambda bad, p=path: duplicate_source(bad, p))
+        refused(lambda bad, p=path: bad["actions"][-1]["outputIds"].append(paths[p]))
     for index in (5, 8):
         refused(lambda bad, i=index: params(bad, i).remove("--no-fallback"))
         refused(lambda bad, i=index: params(bad, i).append("--no-fallback"))

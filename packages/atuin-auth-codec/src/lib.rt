@@ -4,6 +4,7 @@
 //! Password and token fields remain borrowed. No provider, authorization,
 //! database, HTTP route, session issuance or credential storage is exposed.
 mod policy;
+pub mod http;
 
 use fang::{JsonFieldError, JsonLimits, JsonText, JsonWriter};
 
@@ -22,7 +23,7 @@ pub enum Field { Username, Email, Password, CurrentPassword, NewPassword, TotpCo
 pub enum Kind { Missing, Duplicate, WrongType, Limit, Invalid }
 
 /// Static error categories contain neither submitted keys nor values.
-/// Exact extractor status/content mapping remains an HTTP integration task.
+/// The raw codec does not select HTTP status or response content.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error { Document, DocumentLimit, Field(Field, Kind), Output }
 
@@ -287,7 +288,10 @@ fn check_totp(object: &JsonText<'_>) -> Result<(), Error> {
 }
 
 fn register_fields(raw: &[u8]) -> Result<RegisterFields<'_>, Error> {
-    let object = document(raw)?;
+    register_fields_document(document(raw)?)
+}
+
+fn register_fields_document<'a>(object: JsonText<'a>) -> Result<RegisterFields<'a>, Error> {
     let user = required(&object, "username", Field::Username)?;
     let email = required(&object, "email", Field::Email)?;
     let password = required(&object, "password", Field::Password)?;
@@ -298,7 +302,10 @@ fn register_fields(raw: &[u8]) -> Result<RegisterFields<'_>, Error> {
 /// strings, bounded document, but no semantic field caps or name grammar.
 /// The handler can reject closed registration here, before admit().
 pub fn register_shape(raw: &[u8]) -> Result<RegisterShape<'_>, Error> {
-    let fields = register_fields(raw)?;
+    register_shape_fields(register_fields(raw)?)
+}
+
+fn register_shape_fields<'a>(fields: RegisterFields<'a>) -> Result<RegisterShape<'a>, Error> {
     string_width(&fields.user, MAX_DOCUMENT_BYTES, Field::Username)?;
     string_width(&fields.email, MAX_DOCUMENT_BYTES, Field::Email)?;
     string_width(&fields.password, MAX_DOCUMENT_BYTES, Field::Password)?;
@@ -332,7 +339,10 @@ fn admit_registration<'a>(fields: RegisterFields<'a>) -> Result<Register<'a>, Er
 /// new-registration grammar or Unicode normalization. Unknown root fields
 /// are ignored within Fang's fixed document/member/depth bounds.
 pub fn login(raw: &[u8]) -> Result<Login<'_>, Error> {
-    let object = document(raw)?;
+    login_document(document(raw)?)
+}
+
+fn login_document<'a>(object: JsonText<'a>) -> Result<Login<'a>, Error> {
     let user = required(&object, "username", Field::Username)?;
     let pw = required(&object, "password", Field::Password)?;
     check_totp(&object)?;
@@ -437,3 +447,5 @@ impl Reason {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod http_tests;
