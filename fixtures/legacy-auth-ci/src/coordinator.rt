@@ -1,0 +1,977 @@
+#![dialect(Rust)]
+
+// Private disposable synthetic CI coordinator only. No listener, public
+// library, production credential input, request worker or deployment switch.
+use atuin_auth_codec::{self as codec, Error as InputError, PasswordField, Reason};
+use atuin_auth_codec::flow::{Cleanup, Commit, Decision, Eligible, EntropyResult, Flow, Fresh,
+    HashResult, Live, LocalFailure, Lookup, Next, Observation, SessionWrite, Terminal,
+    Transition, UserWrite, Verification};
+use fang_api_auth::LegacyCliToken;
+use fang_password::{self, PasswordCompletion, PasswordHash, PasswordTicket, PasswordWorkers,
+    QueueError, WorkerConfig, MAX_CREDENTIAL_BYTES, MEMORY_KIB, PHC_BYTES};
+use fang_postgres::{AuthResponse, Authenticator, DmlPolicy, Error as PgError, Field, Parameter,
+    QueryResult, Session, SessionOperations, TransactionStatus, Transport};
+use fang_tls_openssl::constant_time_eq;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+use super::{column_shape, command, configure, counts, query, rollback, synthetic_password,
+    Db, Failure, Fixture, Secret, SensitiveResult, TIMEOUT};
+
+const ATTEMPT_BUDGET: Duration = Duration::from_secs(20);
+
+/// The private executable handles one synthetic attempt at a time. This
+/// owner is neither a real HTTP slot nor an authorization capability. The
+/// exact consuming wait, synchronous DB ownership and phase correlation
+/// belong to that single stack. Its deadline never licenses replay.
+struct Attempt { start: Instant, cancelled: bool }
+
+impl Attempt {
+    fn new() -> Self { Self { start: Instant::now(), cancelled: false } }
+    fn remaining(&self) -> Option<Duration> {
+        let spent = self.start.elapsed();
+        if spent >= ATTEMPT_BUDGET { None } else { Some(ATTEMPT_BUDGET - spent) }
+    }
+    fn live(&self) -> Live {
+        Live { connected: !self.cancelled, before_deadline: self.remaining().is_some(), correlated: true }
+    }
+    fn check(&self) -> Result<(), Refusal> {
+        if self.cancelled { Err(local(LocalFailure::Cancelled, Cleanup::None)) }
+        else if self.remaining().is_some() { Ok(()) }
+        else { Err(local(LocalFailure::Deadline, Cleanup::None)) }
+    }
+}
+
+struct Refusal { terminal: Terminal, duplicate: Option<Next> }
+
+fn local(reason: LocalFailure, cleanup: Cleanup) -> Refusal {
+    Refusal { terminal: Terminal { decision: Decision::Local(reason), cleanup }, duplicate: None }
+}
+fn from_terminal(terminal: Terminal) -> Refusal { Refusal { terminal, duplicate: None } }
+fn unexpected() -> Refusal { local(LocalFailure::WrongPhase, Cleanup::None) }
+
+fn step(attempt: &Attempt, flow: Flow, observation: Observation) -> Result<Flow, Refusal> {
+    match flow.advance(attempt.live(), observation) {
+        Transition::Continue(next) => Ok(next),
+        Transition::Terminal(terminal) => Err(from_terminal(terminal)),
+    }
+}
+fn finish(attempt: &Attempt, flow: Flow, observation: Observation, want: Eligible)
+    -> Result<(), Refusal> {
+    match flow.advance(attempt.live(), observation) {
+        Transition::Terminal(terminal) if terminal.decision == Decision::EligibleForAdapter(want)
+            && terminal.cleanup == Cleanup::None => attempt.check(),
+        Transition::Terminal(terminal) => Err(from_terminal(terminal)),
+        Transition::Continue(_) => Err(unexpected()),
+    }
+}
+
+// This is the single bounded *fixture* coordinator. The parent stack parks,
+// not polls the KDF. One scoped wait child owns the consumed ticket; a wake
+// can only prompt rechecking its flag and absolute deadline. There is never
+// a DB session/lease in scope here. A timeout consumes the exact paired
+// cancellation, but is not a provider abort or early charge release.
+// This is NOT a thread-per-request implementation for a future HTTP server.
+fn wait(attempt: &Attempt, ticket: PasswordTicket) -> Result<Option<PasswordCompletion>, QueueError> {
+    let (waiting, cancellation) = ticket.into_wait();
+    let done = AtomicBool::new(false);
+    let wake = thread::current();
+    thread::scope(|scope| {
+        let flag = &done;
+        let child = scope.spawn(move || {
+            let completion = waiting.wait();
+            flag.store(true, Ordering::Release);
+            wake.unpark();
+            completion
+        });
+        let mut cancel = Some(cancellation);
+        while !done.load(Ordering::Acquire) {
+            match attempt.remaining() {
+                Some(remaining) => thread::park_timeout(remaining),
+                None => {
+                    if let Some(owner) = cancel.take() { owner.cancel(); }
+                    break;
+                }
+            }
+        }
+        // Scope joins the one waiter. A cancelled wait can exit while the
+        // real provider work remains charged in the fixed worker owner.
+        child.join().unwrap()
+    })
+}
+
+// A tiny bounded bootstrap/admission retry is confined to this deterministic
+// fixture (the worker's startup/short mutex can return Busy). It never waits
+// on KDF completion, and stops forever on the first successful commit.
+// No DB operation is in scope. A production adapter must report overload.
+fn prepare(workers: &PasswordWorkers, attempt: &Attempt, password: &PasswordField<'_>,
+    stored: Option<&[u8]>) -> Result<PasswordTicket, QueueError> {
+    if let Some(bytes) = stored {
+        if bytes.len() != PHC_BYTES { return Err(QueueError::InvalidHash); }
+    }
+    for _ in 0..32 {
+        if attempt.remaining().is_none() { return Err(QueueError::Closed); }
+        let admitted = if stored.is_some() {
+            workers.prepare_verify(password.decoded_bytes())
+        } else { workers.prepare_hash(password.decoded_bytes()) };
+        let mut grant = match admitted {
+            Ok(grant) => grant,
+            Err(QueueError::Busy) => { thread::sleep(Duration::from_millis(1)); continue; }
+            Err(error) => return Err(error),
+        };
+        if password.decode_into(grant.password_mut()).is_err() { return Err(QueueError::InvalidConfig); }
+        if let Some(bytes) = stored {
+            let target = grant.stored_mut().ok_or(QueueError::InvalidHash)?;
+            if target.len() != bytes.len() { return Err(QueueError::InvalidHash); }
+            target.copy_from_slice(bytes);
+        }
+        if attempt.remaining().is_none() { return Err(QueueError::Closed); }
+        match grant.commit() {
+            Ok(ticket) => return Ok(ticket),
+            Err(QueueError::Busy) => thread::sleep(Duration::from_millis(1)),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(QueueError::Busy)
+}
+
+fn hash_failure(result: Result<Option<PasswordCompletion>, QueueError>) -> HashResult {
+    match result {
+        Ok(Some(PasswordCompletion::Hash(Err(fang_password::Error::Unavailable)))) => HashResult::Unavailable,
+        Ok(Some(PasswordCompletion::Hash(Err(fang_password::Error::Busy)))) | Err(QueueError::Busy) => HashResult::Busy,
+        _ => HashResult::Failed,
+    }
+}
+fn verify_result(result: Result<Option<PasswordCompletion>, QueueError>) -> Verification {
+    match result {
+        Ok(Some(PasswordCompletion::Verify(Ok(true)))) => Verification::Match,
+        Ok(Some(PasswordCompletion::Verify(Ok(false)))) => Verification::Mismatch,
+        Ok(Some(PasswordCompletion::Verify(Err(fang_password::Error::InvalidHash))))
+            | Err(QueueError::InvalidHash) => Verification::MalformedStored,
+        Ok(Some(PasswordCompletion::Verify(Err(fang_password::Error::Unavailable)))) => Verification::Unavailable,
+        Ok(Some(PasswordCompletion::Verify(Err(fang_password::Error::Busy)))) | Err(QueueError::Busy) => Verification::Busy,
+        _ => Verification::Failed,
+    }
+}
+
+struct Issued { user_id: i64, token: LegacyCliToken }
+struct LoggedIn { user_id: i64, token: Secret }
+struct Me { user_id: i64, username: Vec<u8> }
+struct UserRow { id: i64, verifier: Secret }
+struct SessionRow { id: i64, user_id: i64, token: Secret }
+struct Snapshot { user: UserRow, session: SessionRow }
+
+/// Only fixed synthetic fault witnesses use the second choice. It can never
+/// inject arbitrary raw bytes or be exposed by a request/configuration.
+enum Entropy<'a> {
+    Generate,
+    DuplicateUserFixture(&'a [u8]),
+    DuplicateSessionFixture(&'a LegacyCliToken, &'a [u8]),
+}
+
+fn register(fixture: &Fixture, workers: &PasswordWorkers, raw: &[u8], open: bool,
+    choice: Entropy<'_>) -> Result<Issued, Refusal> {
+    register_fault(fixture,workers,raw,open,choice,Fault::None)
+}
+
+fn register_fault(fixture: &Fixture, workers: &PasswordWorkers, raw: &[u8], open: bool,
+    choice: Entropy<'_>, fault: Fault) -> Result<Issued, Refusal> {
+    let mut attempt = Attempt::new();
+    let flow = Flow::registration();
+    let (flow, shape) = match codec::register_shape(raw) {
+        Ok(shape) => (step(&attempt, flow, Observation::RegisterShape(Ok(())))?, shape),
+        Err(error) => { step(&attempt, flow, Observation::RegisterShape(Err(error)))?; return Err(unexpected()); }
+    };
+    let flow = step(&attempt, flow, Observation::RegistrationOpen(open))?;
+    let (flow, request) = match shape.admit() {
+        Ok(value) => (step(&attempt, flow, Observation::RegisterFields(Ok(())))?, value),
+        Err(error) => { step(&attempt, flow, Observation::RegisterFields(Err(error)))?; return Err(unexpected()); }
+    };
+    let username = std::str::from_utf8(request.username()).map_err(|_| unexpected())?;
+    let email = std::str::from_utf8(request.email()).map_err(|_| unexpected())?;
+
+    // No DB connection has been opened. Reserve owned charge before the
+    // codec decodes any secret. Move the result through its exact ticket.
+    let result = match prepare(workers, &attempt, request.password(), None) {
+        Ok(ticket) if fault == Fault::CancelDelivery => {
+            let (waiting,cancellation)=ticket.into_wait();
+            cancellation.cancel();
+            if !matches!(waiting.wait(),Ok(None)) {
+                return Err(local(LocalFailure::InvalidObservation,Cleanup::None));
+            }
+            attempt.cancelled=true;
+            Ok(None)
+        }
+        Ok(ticket) => wait(&attempt, ticket),
+        Err(error) => Err(error),
+    };
+    let (flow, hash) = match result {
+        Ok(Some(PasswordCompletion::Hash(Ok(hash)))) =>
+            (step(&attempt, flow, Observation::Hash(HashResult::Ready))?, hash),
+        other => { step(&attempt, flow, Observation::Hash(hash_failure(other)))?; return Err(unexpected()); }
+    };
+    // The historical duplicate tests require a genuinely different verifier;
+    // otherwise a coincidentally repeated PHC could hide the wrong unique-key
+    // failure. These comparisons exist only on the private synthetic choices.
+    let candidate = match choice {
+        Entropy::Generate => LegacyCliToken::generate(),
+        Entropy::DuplicateUserFixture(previous) => {
+            if constant_time_eq(hash.as_bytes(),previous) { return Err(unexpected()); }
+            LegacyCliToken::generate()
+        }
+        Entropy::DuplicateSessionFixture(existing, previous) => {
+            if constant_time_eq(hash.as_bytes(),previous) { return Err(unexpected()); }
+            LegacyCliToken::parse_generated(existing.as_bytes())
+        }
+    };
+    let (flow, token) = match candidate {
+        Ok(token) => (step(&attempt, flow, Observation::Entropy(EntropyResult::Generated))?, token),
+        Err(_) => { step(&attempt, flow, Observation::Entropy(EntropyResult::Failed))?; return Err(unexpected()); }
+    };
+    insert_transaction(fixture, &attempt, flow, username, email, hash, token, fault)
+}
+
+fn synchronized_error(db: &Db, error: PgError) -> bool {
+    matches!(error, PgError::Database(_)) &&
+        matches!(db.transaction_status(), Some(TransactionStatus::InTransaction) | Some(TransactionStatus::Failed))
+}
+
+// Actual owner interprets cleanup only after revalidating its concrete
+// synchronized state through the existing strict rollback helper. A discard
+// or unknown COMMIT is never converted into permission to issue rollback,
+// reuse or retry. This direct session is never returned to a pool.
+fn settle(mut db: Db, mut refusal: Refusal) -> Refusal {
+    if refusal.terminal.cleanup == Cleanup::RollbackIfSynchronized && rollback(&mut db).is_err() {
+        refusal = local(LocalFailure::Backend, Cleanup::Discard);
+    }
+    drop(db);
+    refusal
+}
+
+fn insert_user(db: &mut Db, username: &str, email: &str, hash: &PasswordHash)
+    -> (UserWrite, Option<i64>, bool) {
+    let Ok(verifier) = std::str::from_utf8(hash.as_bytes()) else {
+        return (UserWrite::Uncertain, None, false);
+    };
+    let result = match db.query_with_timeout(
+        "INSERT INTO public.users (username,email,password) VALUES ($1,$2,$3) RETURNING id",
+        &[Parameter::Text(username), Parameter::Text(email), Parameter::Text(verifier)], TIMEOUT) {
+        Ok(value) => SensitiveResult(value),
+        Err(error) if synchronized_error(db, error) =>
+            return (UserWrite::RejectedSynchronized, None, error == PgError::Database(*b"23505")),
+        Err(_) => return (UserWrite::Uncertain, None, false),
+    };
+    let exact = result.0.command.as_slice() == b"INSERT 0 1"
+        && column_shape(&result.0, &[(b"id", 20)]);
+    let id = match result.0.rows.as_slice() {
+        [row] => match row.as_slice() { [Field::I64(id)] if *id > 0 => Some(*id), _ => None },
+        _ => None,
+    };
+    let observation = UserWrite::Acknowledged { count: result.0.rows.len() as u64, exact,
+        in_tx: db.transaction_status() == Some(TransactionStatus::InTransaction),
+        positive_identity: id.is_some() };
+    (observation, id, false)
+}
+
+fn insert_session(db: &mut Db, id: i64, token: &LegacyCliToken) -> (SessionWrite, bool) {
+    let Ok(wire) = std::str::from_utf8(token.as_bytes()) else { return (SessionWrite::Uncertain, false); };
+    match db.query_dml_with_timeout("INSERT INTO public.sessions (user_id,token) VALUES ($1,$2)",
+        &[Parameter::I64(id), Parameter::Text(wire)], DmlPolicy::InsertOne,
+        TransactionStatus::InTransaction, TIMEOUT) {
+        Ok(ack) => (SessionWrite::Acknowledged { count: ack.affected_rows, exact: true,
+            in_tx: ack.status == TransactionStatus::InTransaction
+                && db.transaction_status() == Some(TransactionStatus::InTransaction) }, false),
+        Err(error) if synchronized_error(db, error) =>
+            (SessionWrite::RejectedSynchronized, error == PgError::Database(*b"23505")),
+        Err(_) => (SessionWrite::Uncertain, false),
+    }
+}
+
+fn observe_commit<S: SessionOperations>(db: &mut S) -> Commit {
+    match db.query_command_with_timeout("COMMIT",&[],b"COMMIT",TransactionStatus::Idle,TIMEOUT) {
+        Ok(ack) => Commit::Acknowledged {sent:true,exact:ack.command.as_slice()==b"COMMIT"
+            && ack.status==TransactionStatus::Idle,idle:db.transaction_status()==Some(TransactionStatus::Idle)},
+        Err(_) => Commit::Uncertain,
+    }
+}
+
+fn insert_transaction(fixture: &Fixture, attempt: &Attempt, flow: Flow, username: &str,
+    email: &str, hash: PasswordHash, token: LegacyCliToken, fault: Fault) -> Result<Issued, Refusal> {
+    attempt.check()?;
+    let mut db = fixture.connect().map_err(|_| local(LocalFailure::Backend, Cleanup::Discard))?;
+    if attempt.remaining().is_none() {
+        return Err(settle(db, local(LocalFailure::Deadline, Cleanup::Discard)));
+    }
+    if command(&mut db, "BEGIN", &[], b"BEGIN", TransactionStatus::InTransaction).is_err()
+        || configure(&mut db).is_err() {
+        return Err(settle(db, local(LocalFailure::Backend, Cleanup::Discard)));
+    }
+    if attempt.remaining().is_none() {
+        return Err(settle(db, local(LocalFailure::Deadline, Cleanup::Discard)));
+    }
+    let (observed, id, duplicate) = insert_user(&mut db, username, email, &hash);
+    drop(hash);
+    let flow = match step(attempt, flow, Observation::UserWrite(observed)) {
+        Ok(next) => next,
+        Err(mut refusal) => {
+            if duplicate { refusal.duplicate = Some(Next::UserWrite); }
+            return Err(settle(db, refusal));
+        }
+    };
+    let Some(id) = id else { return Err(settle(db, local(LocalFailure::InvalidObservation, Cleanup::Discard))); };
+    if attempt.remaining().is_none() {
+        return Err(settle(db, local(LocalFailure::Deadline, Cleanup::Discard)));
+    }
+    let (observed, duplicate) = insert_session(&mut db, id, &token);
+    let flow = match step(attempt, flow, Observation::SessionWrite(observed)) {
+        Ok(next) => next,
+        Err(mut refusal) => {
+            if duplicate { refusal.duplicate = Some(Next::SessionWrite); }
+            return Err(settle(db, refusal));
+        }
+    };
+    // A prior intent means even cancellation must not permit rollback/replay.
+    if attempt.remaining().is_none() {
+        return Err(settle(db, local(LocalFailure::Deadline, Cleanup::DiscardMayHaveCommitted)));
+    }
+    if fault == Fault::CommitDisconnect {
+        if fault_barrier(fixture,attempt).is_err() {
+            return Err(settle(db,local(LocalFailure::Backend,Cleanup::DiscardMayHaveCommitted)));
+        }
+    }
+    let observed=observe_commit(&mut db);
+    if fault == Fault::LateCommit {
+        if !matches!(&observed,Commit::Acknowledged {sent:true,exact:true,idle:true}) {
+            return Err(settle(db,local(LocalFailure::InvalidObservation,Cleanup::DiscardMayHaveCommitted)));
+        }
+        // Real COMMIT ACK has arrived. Drop the direct DB owner, then the
+        // still private synthetic delivery owner expires. Never call
+        // this a lost wire ACK or return a secret even if the gate fails.
+        drop(db);
+        while let Some(remaining)=attempt.remaining() { thread::park_timeout(remaining); }
+        return match finish(attempt,flow,Observation::Commit(observed),Eligible::Registration) {
+            Err(refusal)=>Err(refusal),
+            Ok(())=>Err(local(LocalFailure::InvalidObservation,Cleanup::DiscardMayHaveCommitted)),
+        };
+    }
+    match finish(attempt, flow, Observation::Commit(observed), Eligible::Registration) {
+        Ok(()) => {
+            drop(db);
+            // No secret crosses this function on error or unknown COMMIT.
+            attempt.check()?;
+            Ok(Issued { user_id: id, token })
+        }
+        Err(refusal) => Err(settle(db, refusal)),
+    }
+}
+
+fn parse_user(result: &QueryResult) -> Result<Option<UserRow>, Failure> {
+    if !column_shape(result, &[(b"user_id",20), (b"verifier",25)]) { return Err(Failure::ResultShape); }
+    match result.rows.as_slice() {
+        [] if result.command.as_slice() == b"SELECT 0" => Ok(None),
+        [row] if result.command.as_slice() == b"SELECT 1" => match row.as_slice() {
+            [Field::I64(id), Field::Text(verifier)] if *id > 0 && verifier.len() <= 512 =>
+                Ok(Some(UserRow { id:*id, verifier:Secret::copy(verifier) })),
+            _ => Err(Failure::ResultShape),
+        },
+        _ => Err(Failure::ResultShape),
+    }
+}
+
+fn parse_session(result: &QueryResult, user: i64) -> Result<Option<SessionRow>, Failure> {
+    if !column_shape(result, &[(b"session_id",20), (b"user_id",20), (b"token",25)]) {
+        return Err(Failure::ResultShape);
+    }
+    match result.rows.as_slice() {
+        [] if result.command.as_slice() == b"SELECT 0" => Ok(None),
+        [row] if result.command.as_slice() == b"SELECT 1" => match row.as_slice() {
+            [Field::I64(id), Field::I64(bound), Field::Text(token)]
+                if *id > 0 && *bound == user && user > 0 && token.len() == 32 => {
+                // In this fixture, all stored tokens are generated canonical
+                // values; there is no support for imported historical rows.
+                if LegacyCliToken::parse_generated(token).is_err() { return Err(Failure::ResultShape); }
+                Ok(Some(SessionRow { id:*id, user_id:*bound, token:Secret::copy(token) }))
+            }
+            _ => Err(Failure::ResultShape),
+        },
+        _ => Err(Failure::ResultShape),
+    }
+}
+
+fn user_row(db: &mut Db, name: &str) -> Result<Option<UserRow>, Failure> {
+    let result = query(db,
+        "SELECT id AS user_id,password::pg_catalog.text AS verifier FROM public.users WHERE username::pg_catalog.text OPERATOR(pg_catalog.=) $1::pg_catalog.text LIMIT 2",
+        &[Parameter::Text(name)], TransactionStatus::InTransaction)?;
+    parse_user(&result.0)
+}
+fn session_row(db: &mut Db, user: i64) -> Result<Option<SessionRow>, Failure> {
+    let result = query(db,
+        "SELECT id AS session_id,user_id,token::pg_catalog.text AS token FROM public.sessions WHERE user_id OPERATOR(pg_catalog.=) $1 LIMIT 2",
+        &[Parameter::I64(user)], TransactionStatus::InTransaction)?;
+    parse_session(&result.0, user)
+}
+
+// Each observation is derived from the exact selected typed rows. Invalid
+// command/shape/identity/ambiguity cannot be reclassified as missing.
+fn lookup<T>(outcome: &Result<Option<T>, Failure>) -> Lookup {
+    match outcome {
+        Ok(Some(_)) => Lookup::Rows { count:1, exact:true, positive_identity:true },
+        Ok(None) => Lookup::Rows { count:0, exact:true, positive_identity:false },
+        Err(Failure::Query) => Lookup::Backend,
+        Err(_) => Lookup::Rows { count:0, exact:false, positive_identity:false },
+    }
+}
+
+// Both initial reads use one read-only coherent snapshot. The direct session
+// and exact read transaction are gone before any password admission or wait.
+fn initial(fixture: &Fixture, attempt: &Attempt, mut flow: Flow, name: &str)
+    -> Result<(Flow,Snapshot), Refusal> {
+    attempt.check()?;
+    let mut db = fixture.connect().map_err(|_| local(LocalFailure::Backend, Cleanup::Discard))?;
+    attempt.check()?;
+    command(&mut db, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", &[],
+        b"BEGIN", TransactionStatus::InTransaction)
+        .map_err(|_| local(LocalFailure::Backend, Cleanup::Discard))?;
+    configure(&mut db).map_err(|_| local(LocalFailure::Backend, Cleanup::Discard))?;
+    attempt.check()?;
+    let response = user_row(&mut db, name);
+    flow = step(attempt, flow, Observation::LoginUser(lookup(&response)))?;
+    let user = response.map_err(|_| unexpected())?.ok_or(unexpected())?;
+    attempt.check()?;
+    let response = session_row(&mut db, user.id);
+    flow = step(attempt, flow, Observation::LoginSession(lookup(&response)))?;
+    let session = response.map_err(|_| unexpected())?.ok_or(unexpected())?;
+    attempt.check()?;
+    command(&mut db, "COMMIT", &[], b"COMMIT", TransactionStatus::Idle)
+        .map_err(|_| local(LocalFailure::Backend, Cleanup::Discard))?;
+    drop(db);
+    attempt.check()?;
+    Ok((flow,Snapshot {user,session}))
+}
+
+// Fresh observation is a single actual MVCC statement after verification,
+// carrying both stable row IDs and exact verified bytes. No prior lease and
+// no stale initial row can grant late success. The fixture service has only
+// SELECT/INSERT grants; this is not production revocation serialization.
+fn fresh(fixture: &Fixture, attempt: &Attempt, name: &str) -> Result<Option<Snapshot>, Failure> {
+    if attempt.remaining().is_none() { return Err(Failure::Finish); }
+    let mut db = fixture.connect()?;
+    if attempt.remaining().is_none() { return Err(Failure::Finish); }
+    let result = query(&mut db,
+        "SELECT u.id AS user_id,u.password::pg_catalog.text AS verifier,s.id AS session_id,s.user_id AS session_user,s.token::pg_catalog.text AS token FROM public.users u INNER JOIN public.sessions s ON u.id OPERATOR(pg_catalog.=) s.user_id WHERE u.username::pg_catalog.text OPERATOR(pg_catalog.=) $1::pg_catalog.text LIMIT 2",
+        &[Parameter::Text(name)], TransactionStatus::Idle)?;
+    drop(db);
+    if !column_shape(&result.0, &[(b"user_id",20),(b"verifier",25),(b"session_id",20),
+        (b"session_user",20),(b"token",25)]) { return Err(Failure::ResultShape); }
+    match result.0.rows.as_slice() {
+        [] if result.0.command.as_slice() == b"SELECT 0" => Ok(None),
+        [row] if result.0.command.as_slice() == b"SELECT 1" => match row.as_slice() {
+            [Field::I64(user),Field::Text(verifier),Field::I64(session),Field::I64(bound),Field::Text(token)]
+                if *user > 0 && *session > 0 && *user == *bound
+                    && verifier.len() <= 512 && token.len() == 32 => {
+                if LegacyCliToken::parse_generated(token).is_err() { return Err(Failure::ResultShape); }
+                Ok(Some(Snapshot {user:UserRow {id:*user,verifier:Secret::copy(verifier)},
+                    session:SessionRow {id:*session,user_id:*bound,token:Secret::copy(token)}}))
+            }
+            _ => Err(Failure::ResultShape),
+        },
+        _ => Err(Failure::ResultShape),
+    }
+}
+
+fn login(fixture: &Fixture, workers: &PasswordWorkers, raw: &[u8]) -> Result<LoggedIn, Refusal> {
+    login_fault(fixture,workers,raw,Fault::None)
+}
+
+fn login_fault(fixture: &Fixture, workers: &PasswordWorkers, raw: &[u8], fault: Fault)
+    -> Result<LoggedIn, Refusal> {
+    let attempt = Attempt::new();
+    let flow = Flow::login();
+    let (flow, request) = match codec::login(raw) {
+        Ok(request) => (step(&attempt, flow, Observation::LoginShape(Ok(())))?,request),
+        Err(error) => { step(&attempt, flow, Observation::LoginShape(Err(error)))?; return Err(unexpected()); }
+    };
+    let username = std::str::from_utf8(request.username()).map_err(|_| unexpected())?;
+    let (flow, first) = initial(fixture, &attempt, flow, username)?;
+    // The initial() stack owns and has already dropped the database. Only
+    // bounded copied observations and one exact prepared job survive.
+    let result = match prepare(workers, &attempt, request.password(), Some(first.user.verifier.value())) {
+        Ok(ticket) => wait(&attempt, ticket),
+        Err(error) => Err(error),
+    };
+    let flow = step(&attempt, flow, Observation::Verify(verify_result(result)))?;
+    if matches!(fault,Fault::StaleVerifier|Fault::StaleSession|Fault::StaleToken|Fault::StaleBinding) {
+        fault_barrier(fixture,&attempt).map_err(|_| local(LocalFailure::Backend,Cleanup::None))?;
+    }
+    let second = fresh(fixture, &attempt, username).ok().flatten();
+    let observed = match &second {
+        Some(current) => Fresh { exact:true, same_identity:current.user.id == first.user.id
+            && current.session.user_id == first.session.user_id,
+            same_session:current.session.id == first.session.id,
+            same_verifier:constant_time_eq(current.user.verifier.value(),first.user.verifier.value()),
+            same_binding:constant_time_eq(current.session.token.value(),first.session.token.value()) },
+        None => Fresh {exact:false,same_identity:false,same_session:false,same_verifier:false,same_binding:false},
+    };
+    finish(&attempt, flow, Observation::FreshSnapshot(observed), Eligible::Login)?;
+    let second = second.ok_or(unexpected())?;
+    // The prior verifier and token remain scoped in owned cleansing wrappers.
+    Ok(LoggedIn {user_id:second.user.id,token:second.session.token})
+}
+
+fn lookup_me(fixture: &Fixture, attempt: &Attempt, token: &[u8]) -> Result<Option<Me>, Failure> {
+    if attempt.remaining().is_none() { return Err(Failure::Finish); }
+    let wire = std::str::from_utf8(token).map_err(|_| Failure::ResultShape)?;
+    let mut db = fixture.connect()?;
+    if attempt.remaining().is_none() { return Err(Failure::Finish); }
+    let result = query(&mut db,
+        "SELECT u.id AS user_id,u.username::pg_catalog.text AS username,s.id AS session_id,s.user_id AS session_user FROM public.users u INNER JOIN public.sessions s ON u.id OPERATOR(pg_catalog.=) s.user_id WHERE s.token::pg_catalog.text OPERATOR(pg_catalog.=) $1::pg_catalog.text LIMIT 2",
+        &[Parameter::Text(wire)], TransactionStatus::Idle)?;
+    drop(db);
+    if !column_shape(&result.0, &[(b"user_id",20),(b"username",25),(b"session_id",20),
+        (b"session_user",20)]) { return Err(Failure::ResultShape); }
+    match result.0.rows.as_slice() {
+        [] if result.0.command.as_slice() == b"SELECT 0" => Ok(None),
+        [row] if result.0.command.as_slice() == b"SELECT 1" => match row.as_slice() {
+            [Field::I64(id),Field::Text(name),Field::I64(session),Field::I64(bound)]
+                if *id > 0 && *session > 0 && *bound == *id && !name.is_empty()
+                    && name.len() <= codec::MAX_LOOKUP_USERNAME_BYTES => {
+                if std::str::from_utf8(name).is_err() { return Err(Failure::ResultShape); }
+                Ok(Some(Me {user_id:*id,username:name.to_vec()}))
+            }
+            _ => Err(Failure::ResultShape),
+        },
+        _ => Err(Failure::ResultShape),
+    }
+}
+
+fn me(fixture: &Fixture, values: &[&[u8]]) -> Result<Me, Refusal> {
+    let attempt = Attempt::new();
+    let flow = Flow::session();
+    let (flow, header) = match codec::authorization(values) {
+        Ok(header) => (step(&attempt, flow, Observation::SessionHeader(Ok(())))?,header),
+        Err(error) => { step(&attempt, flow, Observation::SessionHeader(Err(error)))?; return Err(unexpected()); }
+    };
+    let result = lookup_me(fixture, &attempt, header.as_bytes());
+    finish(&attempt, flow, Observation::SessionLookup(lookup(&result)), Eligible::SessionLookup)?;
+    result.map_err(|_| unexpected())?.ok_or(unexpected())
+}
+
+// Input bytes come only from the fixed synthetic ASCII names/emails and
+// internally generated 64-hex password. Reserve sufficient capacity
+// before inserting secret bytes; the owner cleanses the initialized length.
+// Never format a secret into a separate String or accept real user/request data.
+fn request(name: &[u8], email: Option<&[u8]>, password: &Secret) -> Result<Secret, Failure> {
+    if name.len() > 32 || !name.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b'_')
+        || password.value().len() != 64 || !password.value().iter().all(|byte| super::policy::fixed_hex_byte(*byte)) {
+        return Err(Failure::Fixture);
+    }
+    if let Some(mail) = email {
+        if mail.len() > 64 || !mail.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b'@') {
+            return Err(Failure::Fixture);
+        }
+    }
+    let mut bytes = Vec::with_capacity(1024);
+    bytes.extend_from_slice(b"{\"username\":\"");
+    bytes.extend_from_slice(name);
+    if let Some(email) = email {
+        bytes.extend_from_slice(b"\",\"email\":\"");
+        bytes.extend_from_slice(email);
+    }
+    bytes.extend_from_slice(b"\",\"password\":\"");
+    bytes.extend_from_slice(password.value());
+    bytes.extend_from_slice(b"\"}");
+    let used = bytes.len();
+    Ok(Secret { bytes, used })
+}
+
+fn header(token: &[u8]) -> Secret {
+    let mut bytes = Vec::with_capacity(64);
+    bytes.extend_from_slice(b"Token ");
+    bytes.extend_from_slice(token);
+    let used = bytes.len();
+    Secret { bytes, used }
+}
+
+// Stock v18.29.0 success includes the canonical session and auth=cli; user_id
+// is omitted. This bounded in-memory envelope is never printed or retained as
+// an artifact. Its use by a late network response owner remains future work.
+fn success_envelope(token: &[u8]) -> Result<Secret, Failure> {
+    if LegacyCliToken::parse_generated(token).is_err() { return Err(Failure::Fixture); }
+    let mut bytes = Vec::with_capacity(80);
+    bytes.extend_from_slice(b"{\"session\":\"");
+    bytes.extend_from_slice(token);
+    bytes.extend_from_slice(b"\",\"auth\":\"cli\"}");
+    let used = bytes.len();
+    Ok(Secret {bytes,used})
+}
+
+fn check_envelope(token: &[u8]) -> Result<(), Failure> {
+    let body = success_envelope(token)?;
+    let prefix = b"{\"session\":\"";
+    let suffix = b"\",\"auth\":\"cli\"}";
+    if body.value().len() != prefix.len()+32+suffix.len()
+        || !body.value().starts_with(prefix) || !body.value().ends_with(suffix)
+        || !constant_time_eq(&body.value()[prefix.len()..prefix.len()+32],token) {
+        return Err(Failure::Fixture);
+    }
+    Ok(())
+}
+
+fn stock<T>(result: Result<T, Refusal>, reason: Reason, status: u16, body: &[u8],
+    duplicate: Option<Next>) -> Result<(), Failure> {
+    match result {
+        Err(refusal) => {
+            if refusal.terminal.decision == Decision::Stock(reason)
+                && reason.status() == status && refusal.duplicate == duplicate
+                && reason.body().map_err(|_| Failure::Fixture)?.as_slice() == body {
+                Ok(())
+            } else { Err(Failure::Fixture) }
+        }
+        Ok(_) => Err(Failure::Fixture),
+    }
+}
+
+fn input<T>(result: Result<T, Refusal>) -> Result<(), Failure> {
+    match result {
+        Err(refusal) if refusal.terminal.decision == Decision::Input(InputError::Field(codec::Field::Email,codec::Kind::Missing)) => Ok(()),
+        _ => Err(Failure::Fixture),
+    }
+}
+
+fn exercise_normal(fixture: &Fixture) -> Result<(), Failure> {
+    if counts(fixture)? != (0,0) { return Err(Failure::Dirty); }
+    let workers = PasswordWorkers::new(WorkerConfig {workers:1, queue_capacity:1,
+        memory_budget_kib:MEMORY_KIB, credential_budget_bytes:MAX_CREDENTIAL_BYTES})
+        .map_err(|_| Failure::Provider)?;
+    let password = synthetic_password()?;
+    let invalid_name = request(b"invalid_name",Some(b"ci-closed@invalid"),&password)?;
+    stock(register(fixture,&workers,invalid_name.value(),false,Entropy::Generate),
+        Reason::RegistrationClosed,400,b"{\"reason\":\"this server is not open for registrations\"}",None)?;
+    stock(register(fixture,&workers,invalid_name.value(),true,Entropy::Generate),
+        Reason::InvalidUsername,400,b"{\"reason\":\"Only alphanumeric and hyphens (-) are allowed in usernames\"}",None)?;
+    input(register(fixture,&workers,b"{\"username\":\"ci-alpha\",\"password\":\"irrelevant\"}",false,Entropy::Generate))?;
+    if counts(fixture)? != (0,0) { return Err(Failure::Fixture); }
+
+    let registration = request(b"ci-alpha",Some(b"ci-alpha@invalid"),&password)?;
+    let issued = match register(fixture,&workers,registration.value(),true,Entropy::Generate) {
+        Ok(issued) if fixture.isolated => issued,
+        Err(refusal) if !fixture.isolated && refusal.terminal.decision ==
+            Decision::Local(LocalFailure::ProviderUnavailable) => {
+            if counts(fixture)? != (0,0) { return Err(Failure::Fixture); }
+            workers.shutdown();
+            println!("system Argon2id unavailable; synthetic database unchanged");
+            return Ok(());
+        }
+        _ => return Err(Failure::Provider),
+    };
+    if issued.user_id <= 0 || counts(fixture)? != (1,1) { return Err(Failure::Fixture); }
+    check_envelope(issued.token.as_bytes())?;
+
+    let mut wrong = Secret::copy(password.value());
+    wrong.bytes[0] = if wrong.bytes[0] == b'0' { b'1' } else { b'0' };
+    let wrong_login = request(b"ci-alpha",None,&wrong)?;
+    stock(login(fixture,&workers,wrong_login.value()),Reason::PasswordIncorrect,401,
+        b"{\"reason\":\"password is not correct\"}",None)?;
+    let absent = request(b"ci-absent",None,&password)?;
+    stock(login(fixture,&workers,absent.value()),Reason::UserNotFound,404,
+        b"{\"reason\":\"user not found\"}",None)?;
+    let login_request = request(b"ci-alpha",None,&password)?;
+    for _ in 0..2 {
+        let returned = login(fixture,&workers,login_request.value()).map_err(|_| Failure::Auth)?;
+        if returned.user_id != issued.user_id || !constant_time_eq(returned.token.value(),issued.token.as_bytes()) {
+            return Err(Failure::Fixture);
+        }
+        check_envelope(returned.token.value())?;
+    }
+
+    // Preserve both historical synchronized unique-violation witnesses:
+    // exact user stage for case-insensitive uniqueness; exact session stage
+    // after a distinct user insert, whose transaction must roll back.
+    let previous = fresh(fixture,&Attempt::new(),"ci-alpha")?.ok_or(Failure::Auth)?;
+    if previous.user.id != issued.user_id || !constant_time_eq(previous.session.token.value(),issued.token.as_bytes()) {
+        return Err(Failure::Fixture);
+    }
+    let duplicate = request(b"CI-ALPHA",Some(b"ci-beta@invalid"),&password)?;
+    stock(register(fixture,&workers,duplicate.value(),true,Entropy::DuplicateUserFixture(previous.user.verifier.value())),Reason::RegisterFailed,400,
+        b"{\"reason\":\"failed to register user\"}",Some(Next::UserWrite))?;
+    if counts(fixture)? != (1,1) { return Err(Failure::Fixture); }
+    let second = request(b"ci-beta",Some(b"ci-beta@invalid"),&password)?;
+    stock(register(fixture,&workers,second.value(),true,Entropy::DuplicateSessionFixture(&issued.token,previous.user.verifier.value())),Reason::RegisterFailed,400,
+        b"{\"reason\":\"failed to register user\"}",Some(Next::SessionWrite))?;
+    if counts(fixture)? != (1,1) { return Err(Failure::Fixture); }
+    let beta_login = request(b"ci-beta",None,&password)?;
+    stock(login(fixture,&workers,beta_login.value()),Reason::UserNotFound,404,
+        b"{\"reason\":\"user not found\"}",None)?;
+
+    stock(me(fixture,&[]),Reason::MissingAuthorization,400,
+        b"{\"reason\":\"missing authorization header\"}",None)?;
+    stock(me(fixture,&[b"Bearer invalid"]),Reason::InvalidAuthorization,400,
+        b"{\"reason\":\"invalid authorization header encoding\"}",None)?;
+    stock(me(fixture,&[b"Token invalid",b"Token invalid"]),Reason::InvalidAuthorization,400,
+        b"{\"reason\":\"invalid authorization header encoding\"}",None)?;
+    stock(me(fixture,&[b"Token "]),Reason::SessionNotFound,403,
+        b"{\"reason\":\"session not found\"}",None)?;
+    let mut unrecognized = header(issued.token.as_bytes());
+    unrecognized.bytes[6] = if unrecognized.bytes[6] == b'A' {b'B'} else {b'A'};
+    stock(me(fixture,&[unrecognized.value()]),Reason::SessionNotFound,403,
+        b"{\"reason\":\"session not found\"}",None)?;
+    let valid = header(issued.token.as_bytes());
+    let me_result = me(fixture,&[valid.value()]).map_err(|_| Failure::Auth)?;
+    if me_result.user_id != issued.user_id || codec::identity_body(me_result.username.as_slice())
+        .map_err(|_| Failure::Fixture)?.as_slice() != b"{\"username\":\"ci-alpha\"}" {
+        return Err(Failure::Fixture);
+    }
+
+    let returned = login(fixture,&workers,login_request.value()).map_err(|_| Failure::Auth)?;
+    if returned.user_id != issued.user_id || !constant_time_eq(returned.token.value(),issued.token.as_bytes()) {
+        return Err(Failure::Fixture);
+    }
+    check_envelope(returned.token.value())?;
+    workers.shutdown();
+    println!("synthetic typed stock registration, same-token login, wrong password, duplicate rollback and session lookup passed");
+    Ok(())
+}
+
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None, CancelDelivery, CommitDisconnect, LateCommit,
+    StaleVerifier, StaleSession, StaleToken, StaleBinding,
+    MissingSession, AmbiguousSession, MalformedVerifier, MalformedToken, TwoTenants,
+}
+
+impl Fault {
+    fn from_environment() -> Result<Self,Failure> {
+        let Some(value)=std::env::var_bytes(b"FANG_ATUIN_LEGACY_AUTH_FAULT") else {return Ok(Self::None);};
+        match value {
+            b"cancel-delivery" => Ok(Self::CancelDelivery),
+            b"commit-disconnect" => Ok(Self::CommitDisconnect),
+            b"late-commit" => Ok(Self::LateCommit),
+            b"stale-verifier" => Ok(Self::StaleVerifier),
+            b"stale-session" => Ok(Self::StaleSession),
+            b"stale-token" => Ok(Self::StaleToken),
+            b"stale-binding" => Ok(Self::StaleBinding),
+            b"missing-session" => Ok(Self::MissingSession),
+            b"ambiguous-session" => Ok(Self::AmbiguousSession),
+            b"malformed-verifier" => Ok(Self::MalformedVerifier),
+            b"malformed-token" => Ok(Self::MalformedToken),
+            b"two-tenants" => Ok(Self::TwoTenants),
+            _ => Err(Failure::Configuration),
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::None=>"normal",Self::CancelDelivery=>"cancel-delivery",
+            Self::CommitDisconnect=>"commit-disconnect",Self::LateCommit=>"late-commit",
+            Self::StaleVerifier=>"stale-verifier",Self::StaleSession=>"stale-session",
+            Self::StaleToken=>"stale-token",Self::StaleBinding=>"stale-binding",
+            Self::MissingSession=>"missing-session",Self::AmbiguousSession=>"ambiguous-session",
+            Self::MalformedVerifier=>"malformed-verifier",Self::MalformedToken=>"malformed-token",
+            Self::TwoTenants=>"two-tenants",
+        }
+    }
+}
+
+// One authorized disposable admin rendezvous, never a production hook or
+// network callback. The existing per-run private nonce is the only file
+// content. Neither credentials/row identities nor request data are emitted.
+// The driver waits for exact ready bytes before changing the one disposable
+// database; the attempt will fail closed without an exact go nonce.
+fn fault_barrier(fixture:&Fixture,attempt:&Attempt) -> Result<(),Failure> {
+    if !fixture.isolated || attempt.remaining().is_none() { return Err(Failure::Configuration); }
+    let marker=fixture.read_fixed("marker")?;
+    let ready_path=fixture.path("fault-ready");
+    let mut file=OpenOptions::new().write(true).create_new(true).mode(0o600)
+        .custom_flags(super::O_NOFOLLOW|super::O_NONBLOCK)
+        .open(ready_path.as_str()).map_err(|_| Failure::Fixture)?;
+    file.write_all(marker.value()).map_err(|_| Failure::Fixture)?;
+    drop(file);
+    let go_path=fixture.path("fault-go");
+    while attempt.remaining().is_some() {
+        match fs::symlink_metadata(go_path.as_str()) {
+            Ok(_) => {
+                let observed=fixture.read_fixed("fault-go")?;
+                if !constant_time_eq(marker.value(),observed.value()) { return Err(Failure::Fixture); }
+                if attempt.remaining().is_none() { return Err(Failure::Finish); }
+                return Ok(());
+            }
+            Err(error) if error.kind()==io::ErrorKind::NotFound =>
+                thread::sleep(Duration::from_millis(5)),
+            Err(_) => return Err(Failure::Fixture),
+        }
+    }
+    Err(Failure::Finish)
+}
+
+// Actual strict driver wire negative/positive control using a bounded
+// in-memory scripted transport. No socket, TLS substitute, stock user or
+// durable DB state is implied. This invokes the same observe_commit helper
+// as real guarded PostgreSQL and checks actual outbound COMMIT only once.
+struct CommitWire {
+    input:Vec<u8>, offset:usize, output:Arc<Mutex<Vec<u8>>>,
+}
+impl Transport for CommitWire {
+    fn read_with_timeout(&mut self,buffer:&mut [u8],_:Duration)->io::Result<usize> {
+        let n=buffer.len().min(self.input.len()-self.offset);
+        buffer[..n].copy_from_slice(&self.input[self.offset..self.offset+n]);
+        self.offset+=n;Ok(n)
+    }
+    fn write_with_timeout(&mut self,bytes:&[u8],_:Duration)->io::Result<usize> {
+        let mut output=self.output.lock().unwrap();
+        if bytes.len()>4096-output.len() { return Err(io::Error::new(io::ErrorKind::Other,"synthetic wire bound")); }
+        output.extend_from_slice(bytes);Ok(bytes.len())
+    }
+}
+struct ScriptedStartup;
+impl Authenticator for ScriptedStartup {
+    fn respond(&mut self,body:&[u8])->Result<AuthResponse,PgError> {
+        if body==b"\0\0\0\0" {Ok(AuthResponse::Complete)}
+        else {Err(PgError::AuthenticationFailed)}
+    }
+}
+
+fn commit_flow(attempt:&Attempt)->Result<Flow,Refusal> {
+    let flow=step(attempt,Flow::registration(),Observation::RegisterShape(Ok(())))?;
+    let flow=step(attempt,flow,Observation::RegistrationOpen(true))?;
+    let flow=step(attempt,flow,Observation::RegisterFields(Ok(())))?;
+    let flow=step(attempt,flow,Observation::Hash(HashResult::Ready))?;
+    let flow=step(attempt,flow,Observation::Entropy(EntropyResult::Generated))?;
+    let flow=step(attempt,flow,Observation::UserWrite(UserWrite::Acknowledged {
+        count:1,exact:true,in_tx:true,positive_identity:true}))?;
+    step(attempt,flow,Observation::SessionWrite(SessionWrite::Acknowledged {
+        count:1,exact:true,in_tx:true}))
+}
+
+fn wire_controls()->Result<(),Failure> {
+    // Successful BEGIN wire reply followed by COMMIT cases: exact
+    // acknowledgement, EOF before ReadyForQuery, wrong tag, wrong state,
+    // and truncated CommandComplete. No fake durability claim.
+    let replies:[(&[u8],bool);5]=[
+        (b"1\0\0\0\x042\0\0\0\x04n\0\0\0\x04C\0\0\0\x0bCOMMIT\0Z\0\0\0\x05I",true),
+        (b"1\0\0\0\x042\0\0\0\x04n\0\0\0\x04C\0\0\0\x0bCOMMIT\0",false),
+        (b"1\0\0\0\x042\0\0\0\x04n\0\0\0\x04C\0\0\0\x0dROLLBACK\0Z\0\0\0\x05I",false),
+        (b"1\0\0\0\x042\0\0\0\x04n\0\0\0\x04C\0\0\0\x0bCOMMIT\0Z\0\0\0\x05T",false),
+        (b"1\0\0\0\x042\0\0\0\x04n\0\0\0\x04C\0\0\0\x0bCOM",false),
+    ];
+    for &(reply,accepted) in &replies {
+        let mut input=b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I1\0\0\0\x042\0\0\0\x04n\0\0\0\x04C\0\0\0\x0aBEGIN\0Z\0\0\0\x05T".to_vec();
+        input.extend_from_slice(reply);
+        let output=Arc::new(Mutex::new(Vec::new()));
+        let peer=CommitWire {input,offset:0,output:output.clone()};
+        let mut db=Session::authenticate(peer,"synthetic","synthetic",&mut ScriptedStartup,
+            TIMEOUT,TIMEOUT).map_err(|_|Failure::Fixture)?;
+        db.begin().map_err(|_|Failure::Fixture)?;
+        let attempt=Attempt::new();
+        let flow=commit_flow(&attempt).map_err(|_|Failure::Fixture)?;
+        let observed=observe_commit(&mut db);
+        let decision=finish(&attempt,flow,Observation::Commit(observed),Eligible::Registration);
+        if accepted {
+            if decision.is_err() || db.transaction_status()!=Some(TransactionStatus::Idle) { return Err(Failure::Fixture); }
+        } else {
+            match decision {
+                Err(refusal) if refusal.terminal.decision==Decision::Local(LocalFailure::CommitUnknown)
+                    && refusal.terminal.cleanup==Cleanup::DiscardMayHaveCommitted
+                    && db.transaction_status().is_none() => (),
+                _=>return Err(Failure::Fixture),
+            }
+        }
+        let bytes=output.lock().unwrap();
+        if bytes.windows(6).filter(|word| *word==b"COMMIT").count()!=1 {return Err(Failure::Fixture);}
+    }
+    println!("synthetic strict commit wire controls: 5 exact cases");
+    Ok(())
+}
+
+fn expected_local<T>(result:Result<T,Refusal>,why:LocalFailure,cleanup:Cleanup)->Result<(),Failure> {
+    match result {
+        Err(refusal) if refusal.terminal.decision==Decision::Local(why) &&
+            refusal.terminal.cleanup==cleanup && refusal.duplicate.is_none()=>Ok(()),
+        _=>Err(Failure::Fixture),
+    }
+}
+
+fn exercise_fault(fixture:&Fixture,fault:Fault)->Result<(),Failure> {
+    if !fixture.isolated || counts(fixture)?!=(0,0) {return Err(Failure::Dirty);}
+    let workers=PasswordWorkers::new(WorkerConfig {workers:1,queue_capacity:1,
+        memory_budget_kib:MEMORY_KIB,credential_budget_bytes:MAX_CREDENTIAL_BYTES})
+        .map_err(|_|Failure::Provider)?;
+    let password=synthetic_password()?;
+    let registration=request(b"ci-alpha",Some(b"ci-alpha@invalid"),&password)?;
+    if fault==Fault::CancelDelivery {
+        expected_local(register_fault(fixture,&workers,registration.value(),true,Entropy::Generate,fault),
+            LocalFailure::Cancelled,Cleanup::None)?;
+        if counts(fixture)?!=(0,0) {return Err(Failure::Fixture);}
+    } else if fault==Fault::CommitDisconnect {
+        expected_local(register_fault(fixture,&workers,registration.value(),true,Entropy::Generate,fault),
+            LocalFailure::CommitUnknown,Cleanup::DiscardMayHaveCommitted)?;
+        if counts(fixture)?!=(0,0) {return Err(Failure::Fixture);}
+    } else if fault==Fault::LateCommit {
+        expected_local(register_fault(fixture,&workers,registration.value(),true,Entropy::Generate,fault),
+            LocalFailure::Deadline,Cleanup::DiscardMayHaveCommitted)?;
+        // Real commit acknowledged but late reply suppressed. Separate
+        // actual DB state, not a claim of a lost wire ACK.
+        if counts(fixture)?!=(1,1) {return Err(Failure::Fixture);}
+    } else {
+        let issued=register(fixture,&workers,registration.value(),true,Entropy::Generate)
+            .map_err(|_|Failure::Fixture)?;
+        if counts(fixture)?!=(1,1) {return Err(Failure::Fixture);}
+        let login_request=request(b"ci-alpha",None,&password)?;
+        match fault {
+            Fault::StaleVerifier|Fault::StaleSession|Fault::StaleToken|Fault::StaleBinding => {
+                expected_local(login_fault(fixture,&workers,login_request.value(),fault),
+                    LocalFailure::Stale,Cleanup::None)?;
+                if counts(fixture)?!=(1,1) {return Err(Failure::Fixture);}
+            }
+            Fault::MissingSession|Fault::AmbiguousSession|Fault::MalformedVerifier|Fault::MalformedToken => {
+                fault_barrier(fixture,&Attempt::new())?;
+                match fault {
+                    Fault::MissingSession => stock(login(fixture,&workers,login_request.value()),
+                        Reason::UserNotFound,404,b"{\"reason\":\"user not found\"}",None)?,
+                    Fault::MalformedVerifier => stock(login(fixture,&workers,login_request.value()),
+                        Reason::PasswordIncorrect,401,b"{\"reason\":\"password is not correct\"}",None)?,
+                    _=>expected_local(login(fixture,&workers,login_request.value()),
+                        LocalFailure::InvalidObservation,Cleanup::None)?,
+                }
+            }
+            Fault::TwoTenants=>{
+                let second_password=synthetic_password()?;
+                let second=request(b"ci-beta",Some(b"ci-beta@invalid"),&second_password)?;
+                let beta=register(fixture,&workers,second.value(),true,Entropy::Generate)
+                    .map_err(|_|Failure::Fixture)?;
+                if counts(fixture)?!=(2,2) || beta.user_id==issued.user_id ||
+                    constant_time_eq(beta.token.as_bytes(),issued.token.as_bytes()) {return Err(Failure::Fixture);}
+                let alpha_header=header(issued.token.as_bytes());
+                let beta_header=header(beta.token.as_bytes());
+                let alpha=me(fixture,&[alpha_header.value()]).map_err(|_|Failure::Fixture)?;
+                let beta_me=me(fixture,&[beta_header.value()]).map_err(|_|Failure::Fixture)?;
+                if alpha.user_id!=issued.user_id || beta_me.user_id!=beta.user_id
+                    || alpha.username.as_slice()!=b"ci-alpha" || beta_me.username.as_slice()!=b"ci-beta" {
+                    return Err(Failure::Fixture);
+                }
+                let beta_login=request(b"ci-beta",None,&second_password)?;
+                let beta_result=login(fixture,&workers,beta_login.value()).map_err(|_|Failure::Fixture)?;
+                if beta_result.user_id!=beta.user_id ||
+                    !constant_time_eq(beta_result.token.value(),beta.token.as_bytes()) {return Err(Failure::Fixture);}
+            }
+            _=>return Err(Failure::Fixture),
+        }
+    }
+    workers.shutdown();
+    println!("synthetic typed auth fault passed: {}", fault.name());
+    Ok(())
+}
+
+pub(super) fn exercise(fixture:&Fixture)->Result<(),Failure> {
+    // The existing guard/count check precedes even the in-memory wire
+    // controls; no real user input/connection is accepted for these modes.
+    if counts(fixture)?!=(0,0) {return Err(Failure::Dirty);}
+    let fault=Fault::from_environment()?;
+    if fault==Fault::None {
+        wire_controls()?;
+        exercise_normal(fixture)
+    } else { exercise_fault(fixture,fault) }
+}

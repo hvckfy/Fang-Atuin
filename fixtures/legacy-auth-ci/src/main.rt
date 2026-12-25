@@ -4,12 +4,11 @@
 //! library/export, production server route or configuration switch. Every
 //! secure connection must match the fixed synthetic database/role/marker.
 mod policy;
+mod coordinator;
 
-use fang_api_auth::LegacyCliToken;
-use fang_password::{self, PasswordGate, PasswordHash, MEMORY_KIB};
 use fang_postgres::{Error as PgError, Field, Parameter, QueryResult, Session, TransactionStatus};
 use fang_postgres_secure::{self as secure, Config, SecureTransport};
-use fang_tls_openssl::{cleanse, constant_time_eq, random_fill};
+use fang_tls_openssl::{cleanse, random_fill};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -24,7 +23,7 @@ const O_NONBLOCK: i32 = 0o4000;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Failure {
     Configuration, Credential, Transport, Guard, Dirty, Provider, Query,
-    UserWrite, DuplicateUser, SessionWrite, DuplicateSession, Finish, CommitUnknown,
+    Finish,
     ResultShape, Auth, Fixture,
 }
 
@@ -38,10 +37,7 @@ impl Failure {
             Self::Dirty => "legacy auth CI database not empty",
             Self::Provider => "legacy auth CI provider unavailable or failed",
             Self::Query => "legacy auth CI query failed",
-            Self::UserWrite | Self::DuplicateUser => "legacy auth CI user insert refused",
-            Self::SessionWrite | Self::DuplicateSession => "legacy auth CI session insert refused",
             Self::Finish => "legacy auth CI transaction finish refused",
-            Self::CommitUnknown => "legacy auth CI commit not acknowledged",
             Self::ResultShape => "legacy auth CI result shape refused",
             Self::Auth => "legacy auth CI password or repeated session refused",
             Self::Fixture => "legacy auth CI synthetic assertion refused",
@@ -256,108 +252,6 @@ fn configure(db: &mut Db) -> Result<(), Failure> {
         .map_err(|_| Failure::Query)
 }
 
-// This seam is private to the fixture; the deliberate duplicate token test
-// is the only caller that reuses a token for a second synthetic registration.
-fn insert_pair(db: &mut Db, username: &str, email: &str, hash: &PasswordHash, token: &LegacyCliToken)
-    -> Result<i64, Failure> {
-    let verifier = std::str::from_utf8(hash.as_bytes()).map_err(|_| Failure::Credential)?;
-    let wire = std::str::from_utf8(token.as_bytes()).map_err(|_| Failure::Credential)?;
-    let inserted = SensitiveResult(db.query_with_timeout(
-        "INSERT INTO public.users (username,email,password) VALUES ($1,$2,$3) RETURNING id",
-        &[Parameter::Text(username), Parameter::Text(email), Parameter::Text(verifier)], TIMEOUT)
-        .map_err(|error| {
-            if error == PgError::Database(*b"23505") { Failure::DuplicateUser } else { Failure::UserWrite }
-        })?);
-    if db.transaction_status() != Some(TransactionStatus::InTransaction)
-        || inserted.0.command.as_slice() != b"INSERT 0 1"
-        || !column_shape(&inserted.0, &[(b"id", 20)]) {
-        return Err(Failure::ResultShape);
-    }
-    let id = match inserted.0.rows.as_slice() {
-        [row] => match row.as_slice() {
-            [Field::I64(id)] if *id > 0 => *id,
-            _ => return Err(Failure::ResultShape),
-        },
-        _ => return Err(Failure::ResultShape),
-    };
-    drop(inserted);
-    command(db, "INSERT INTO public.sessions (user_id,token) VALUES ($1,$2)",
-        &[Parameter::I64(id), Parameter::Text(wire)], b"INSERT 0 1", TransactionStatus::InTransaction)
-        .map_err(|error| {
-            if error == PgError::Database(*b"23505") { Failure::DuplicateSession } else { Failure::SessionWrite }
-        })?;
-    Ok(id)
-}
-
-fn register(fixture: &Fixture, username: &str, email: &str, hash: &PasswordHash, token: &LegacyCliToken)
-    -> Result<i64, Failure> {
-    let mut db = fixture.connect()?;
-    command(&mut db, "BEGIN", &[], b"BEGIN", TransactionStatus::InTransaction)
-        .map_err(|_| Failure::Finish)?;
-    let outcome = match configure(&mut db) {
-        Ok(()) => insert_pair(&mut db, username, email, hash, token),
-        Err(error) => Err(error),
-    };
-    match outcome {
-        Ok(id) => {
-            // Strict acknowledgement required. An error after sending COMMIT
-            // has an unknown outcome; drop the connection and never replay.
-            command(&mut db, "COMMIT", &[], b"COMMIT", TransactionStatus::Idle)
-                .map_err(|_| Failure::CommitUnknown)?;
-            drop(db);
-            Ok(id)
-        }
-        Err(error) => {
-            rollback(&mut db)?;
-            drop(db);
-            Err(error)
-        }
-    }
-}
-
-struct Snapshot { user_id: i64, verifier: Secret, token: Secret }
-
-fn snapshot(fixture: &Fixture, username: &str) -> Result<Option<Snapshot>, Failure> {
-    let mut db = fixture.connect()?;
-    // Only the fresh synthetic single-session profile. LIMIT 2 detects
-    // ambiguity instead of emulating nondeterministic upstream fetch_one.
-    let result = query(&mut db, "SELECT u.id AS user_id,u.password::pg_catalog.text AS verifier,s.token::pg_catalog.text AS token FROM public.users u INNER JOIN public.sessions s ON u.id OPERATOR(pg_catalog.=) s.user_id WHERE u.username::pg_catalog.text OPERATOR(pg_catalog.=) $1::pg_catalog.text LIMIT 2",
-        &[Parameter::Text(username)], TransactionStatus::Idle)?;
-    drop(db);
-    if !column_shape(&result.0, &[(b"user_id",20), (b"verifier",25), (b"token",25)]) {
-        return Err(Failure::ResultShape);
-    }
-    match result.0.rows.as_slice() {
-        [] if result.0.command.as_slice() == b"SELECT 0" => Ok(None),
-        [row] if result.0.command.as_slice() == b"SELECT 1" => match row.as_slice() {
-            [Field::I64(id),Field::Text(verifier),Field::Text(token)]
-                if *id > 0 && verifier.len() <= 512 && token.len() <= 512 => {
-                    Ok(Some(Snapshot { user_id:*id, verifier:Secret::copy(verifier), token:Secret::copy(token) }))
-                }
-            _ => Err(Failure::ResultShape),
-        },
-        _ => Err(Failure::ResultShape),
-    }
-}
-
-/// Synthetic fixture analogue of stock same-token login. No DB connection
-/// or pooled lease is live while the actual blocking verifier runs. A
-/// coherent reread must retain the exact ID/verifier/token before disclosure.
-fn login(fixture: &Fixture, gate: &PasswordGate, username: &str, password: &Secret)
-    -> Result<Option<Secret>, Failure> {
-    let Some(initial) = snapshot(fixture, username)? else { return Ok(None); };
-    if !gate.verify(password.value(), initial.verifier.value()).map_err(|_| Failure::Auth)? {
-        return Ok(None);
-    }
-    let fresh = snapshot(fixture, username)?.ok_or(Failure::Auth)?;
-    if fresh.user_id != initial.user_id
-        || !constant_time_eq(fresh.verifier.value(), initial.verifier.value())
-        || !constant_time_eq(fresh.token.value(), initial.token.value()) {
-        return Err(Failure::Auth);
-    }
-    Ok(Some(fresh.token))
-}
-
 fn synthetic_password() -> Result<Secret, Failure> {
     let mut raw = Secret {bytes:vec![0u8;32], used:32};
     random_fill(raw.bytes.as_mut_slice()).map_err(|_| Failure::Provider)?;
@@ -370,65 +264,9 @@ fn synthetic_password() -> Result<Secret, Failure> {
     Ok(out)
 }
 
-fn exercise(fixture: &Fixture) -> Result<(), Failure> {
-    if counts(fixture)? != (0,0) { return Err(Failure::Dirty); }
-    let gate = PasswordGate::new(1, MEMORY_KIB).map_err(|_| Failure::Provider)?;
-    let password = synthetic_password()?;
-    let hash = match gate.hash(password.value()) {
-        Ok(hash) if fixture.isolated => hash,
-        Err(fang_password::Error::Unavailable) if !fixture.isolated => {
-            if counts(fixture)? != (0,0) { return Err(Failure::Fixture); }
-            println!("system Argon2id unavailable; synthetic database unchanged");
-            return Ok(());
-        }
-        _ => return Err(Failure::Provider),
-    };
-    let token = LegacyCliToken::generate().map_err(|_| Failure::Provider)?;
-    register(fixture, "ci-alpha", "ci-alpha@invalid", &hash, &token)?;
-    if counts(fixture)? != (1,1) { return Err(Failure::Fixture); }
-
-    let mut wrong = Secret::copy(password.value());
-    wrong.bytes[0] = if wrong.bytes[0] == b'0' { b'1' } else { b'0' };
-    if login(fixture, &gate, "ci-alpha", &wrong)?.is_some()
-        || login(fixture, &gate, "ci-absent", &password)?.is_some() {
-        return Err(Failure::Fixture);
-    }
-
-    for _ in 0..2 {
-        let returned = login(fixture, &gate, "ci-alpha", &password)?.ok_or(Failure::Auth)?;
-        if !constant_time_eq(returned.value(), token.as_bytes()) {
-            return Err(Failure::Fixture);
-        }
-    }
-
-    let second_hash = gate.hash(password.value()).map_err(|_| Failure::Provider)?;
-    if constant_time_eq(second_hash.as_bytes(), hash.as_bytes()) { return Err(Failure::Fixture); }
-    let second_token = LegacyCliToken::generate().map_err(|_| Failure::Provider)?;
-    if !matches!(register(fixture, "CI-ALPHA", "ci-beta@invalid", &second_hash, &second_token),
-        Err(Failure::DuplicateUser)) {
-        return Err(Failure::Fixture);
-    }
-    if counts(fixture)? != (1,1) { return Err(Failure::Fixture); }
-
-    // Inserting the original token for a distinct user must fail at the
-    // actual session insert; exact rollback removes that new user.
-    if !matches!(register(fixture, "ci-beta", "ci-beta@invalid", &second_hash, &token),
-        Err(Failure::DuplicateSession)) {
-        return Err(Failure::Fixture);
-    }
-    if counts(fixture)? != (1,1)
-        || login(fixture, &gate, "ci-beta", &password)?.is_some() {
-        return Err(Failure::Fixture);
-    }
-    let returned = login(fixture, &gate, "ci-alpha", &password)?.ok_or(Failure::Auth)?;
-    if !constant_time_eq(returned.value(), token.as_bytes()) { return Err(Failure::Fixture); }
-    println!("synthetic stock registration, same-token login, wrong password, duplicate and atomic rollback passed");
-    Ok(())
-}
-
 fn main() -> io::Result<()> {
     let result = match Fixture::from_environment() {
-        Ok(fixture) => exercise(&fixture),
+        Ok(fixture) => coordinator::exercise(&fixture),
         Err(error) => Err(error),
     };
     result.map_err(|error| io::Error::new(io::ErrorKind::Other, error.message()))

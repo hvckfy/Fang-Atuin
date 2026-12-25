@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'fixtures/legacy-auth-ci/**'
+      - 'packages/atuin-auth-codec/**'
       - 'packages/atuin-postgres-schema/fixtures/seed.py'
       - 'packages/atuin-postgres-schema/fixtures/upstream-ledger.json'
       - 'fixtures/sqlx-oracle/verify-source-alignment.py'
@@ -12,6 +13,7 @@ on:
     branches: [main]
     paths:
       - 'fixtures/legacy-auth-ci/**'
+      - 'packages/atuin-auth-codec/**'
       - 'packages/atuin-postgres-schema/fixtures/seed.py'
       - 'packages/atuin-postgres-schema/fixtures/upstream-ledger.json'
       - 'fixtures/sqlx-oracle/verify-source-alignment.py'
@@ -44,8 +46,14 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: hvckfy/Rattle-Fang
-          ref: 7c9f351ddcfc525f38c8ea375373880c0fd544c7
+          ref: 7581a2dce5c1f11293f734afa012fd4e1dd25a6d
           path: fang-secure-reference
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: hvckfy/Rattle-Fang
+          ref: ce02a2768a4b208c9d12cc2560d5de4d9c35401e
+          path: fang-codec-reference
           persist-credentials: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -59,9 +67,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git -C fang-secure-reference rev-parse HEAD)" = 7c9f351ddcfc525f38c8ea375373880c0fd544c7
-          test "$(git -C fang-secure-reference rev-parse HEAD^{tree})" = c1c876e34ca0252a5e6a8c4bd55fd16b84215a75
-          test "$(grep -Fc '    commit = "7c9f351ddcfc525f38c8ea375373880c0fd544c7",' fixtures/legacy-auth-ci/MODULE.bazel)" = 7
+          test "$(git -C fang-secure-reference rev-parse HEAD)" = 7581a2dce5c1f11293f734afa012fd4e1dd25a6d
+          test "$(git -C fang-secure-reference rev-parse HEAD^{tree})" = ede3198bf5d114ac1bd71d9ccd613b04df9e08e4
+          test "$(grep -Fc '    commit = "7581a2dce5c1f11293f734afa012fd4e1dd25a6d",' fixtures/legacy-auth-ci/MODULE.bazel)" = 7
+          test "$(git -C fang-codec-reference rev-parse HEAD)" = ce02a2768a4b208c9d12cc2560d5de4d9c35401e
+          test "$(git -C fang-codec-reference rev-parse HEAD^{tree})" = 53d819d115b8f32be233858dabf2361902082f3d
+          test "$(grep -Fc '    commit = "ce02a2768a4b208c9d12cc2560d5de4d9c35401e",' fixtures/legacy-auth-ci/MODULE.bazel)" = 1
+          test "$(grep -Fc '    commit = "ce02a2768a4b208c9d12cc2560d5de4d9c35401e",' packages/atuin-auth-codec/MODULE.bazel)" = 1
           test "$(git -C atuin-reference rev-parse HEAD)" = d57805f70157da858c3d7fb6644315cc7720f1dc
           test "$(git -C atuin-reference hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
           python3 -I fixtures/sqlx-oracle/verify-source-alignment.py atuin-reference . "$EXPECTED_HEAD"
@@ -79,8 +91,11 @@ jobs:
         run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
       - name: Install existing approved OpenSSL provider
         run: bash fang-secure-reference/packages/fang-tls-openssl/ci/install-openssl.sh
-      - name: Build exact isolated fixture and verify conditional graph before credentials
+      - name: Verify exact configured source, conditional proofs and native publication before credentials
         working-directory: fixtures/legacy-auth-ci
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha || '-' }}
         run: |
           set -euo pipefail
           cmp ../../.bazelversion .bazelversion
@@ -90,10 +105,45 @@ jobs:
           flags=(--override_module="rattle=$RATTLE_WORKSPACE" "--@fang_openssl_backend//:mode=$MODE" --sandbox_default_allow_network=false)
           evidence="$RUNNER_TEMP/fang-legacy-auth-proof-evidence"
           install -d -m 700 "$evidence"
-          bazel build "${flags[@]}" //:legacy_auth_fixture
-          bazel aquery "${flags[@]}" --output=jsonproto --include_commandline=true --include_artifacts=true --include_param_files=true \
-            'outputs("(^|.*/)(legacy_auth_fixture[.]verdict|legacy_auth_fixture[.]crate[.](typing|theorem)|legacy_auth_fixture_image|fang_(postgres|postgres_secure|password|api_auth|tls_openssl|crypto)[.](typing|theorem)|checked_linux_logic|linux_logic[.]hashes|checked_logic|logic[.]hashes)$", deps(//:legacy_auth_fixture))' > "$RUNNER_TEMP/legacy-auth-graph.json"
-          python3 -I check-verdict.py "$RUNNER_TEMP/legacy-auth-graph.json" bazel-bin/legacy_auth_fixture.verdict.axioms "$evidence/verdict.json"
+          python3 -I check-source-faces.py --self-test
+          python3 -I check-native-publications.py self-test
+          query='outputs("(^|.*/)((core|os|access|global|alloc|heap|std|fang|atuin_auth_codec|fang_postgres|fang_postgres_secure|fang_password|fang_api_auth|fang_tls_openssl|fang_crypto|legacy_auth_fixture[.]crate)[.](rti|rtb|contracts|theorem|typing)|legacy_auth_fixture([.]verdict|_image)?|rattle|(compiler_logic|stated_logic|logic|linux_logic)[.]hashes|checked_logic|checked_linux_logic)$", deps(//:legacy_auth_fixture))'
+          capture() {
+            local phase="$1" raw plan graph_report source_report publication_report regex output_base execroot bin
+            raw="$RUNNER_TEMP/legacy-auth-$phase-graph.json"
+            plan="$RUNNER_TEMP/legacy-auth-$phase-plan.json"
+            graph_report="$evidence/graph-$phase.json"
+            source_report="$evidence/source-$phase.json"
+            publication_report="$evidence/publication-$phase.json"
+            bazel aquery "${flags[@]}" --output=jsonproto --include_commandline=true --include_artifacts=true --include_param_files=true \
+              "$query" > "$raw"
+            output_base="$(bazel info "${flags[@]}" output_base)"
+            execroot="$(bazel info "${flags[@]}" execution_root)"
+            bin="$PWD/bazel-bin"
+            python3 -I check-source-faces.py --output-base "$output_base" \
+              --reference "$GITHUB_WORKSPACE/fang-secure-reference" --codec-reference "$GITHUB_WORKSPACE/fang-codec-reference" \
+              --workspace "$GITHUB_WORKSPACE" --rattle "$RATTLE_WORKSPACE" --head "$EXPECTED_HEAD" --evidence "$source_report"
+            python3 -I check-verdict.py plan "$raw" - "$plan" "$EXPECTED_HEAD" "$EXPECTED_BASE" "$MODE"
+            regex="$(python3 -I check-native-publications.py regex --report "$plan" --head "$EXPECTED_HEAD" --base "$EXPECTED_BASE" --mode "$MODE")"
+            bazel build "${flags[@]}" "$regex" //:legacy_auth_fixture
+            python3 -I check-verdict.py verify "$raw" "$bin/legacy_auth_fixture.verdict.axioms" "$graph_report" "$EXPECTED_HEAD" "$EXPECTED_BASE" "$MODE"
+            python3 -I check-native-publications.py actual --report "$graph_report" --head "$EXPECTED_HEAD" --base "$EXPECTED_BASE" --mode "$MODE" \
+              --execroot "$execroot" --bazel-bin "$bin" --rattle "$RATTLE_WORKSPACE" --receipt "$publication_report"
+          }
+          capture initial
+          python3 -I proof-mutations.py
+          capture restored
+          python3 -I - "$evidence/publication-initial.json" "$evidence/publication-restored.json" "$evidence/source-initial.json" "$evidence/source-restored.json" <<'PY'
+          import json,sys
+          from pathlib import Path
+          old,new,source_old,source_new=[json.loads(Path(path).read_text(encoding="ascii")) for path in sys.argv[1:]]
+          for role in ("head","base","provider","compiler","image","verdict_and_publication","ledger"):
+              if old[role]!=new[role]:
+                  raise SystemExit("Restored synthetic conditional bytes differ")
+          if source_old!=source_new:
+              raise SystemExit("Restored synthetic source faces differ")
+          PY
+          mv "$evidence/graph-restored.json" "$evidence/verdict.json"
           cp bazel-bin/legacy_auth_fixture.verdict.axioms "$evidence/verdict.axioms"
           bazel cquery "${flags[@]}" --output=starlark --starlark:expr='str(target.label)' 'deps(//:legacy_auth_fixture)' > "$evidence/provider-labels.txt"
           python3 -I "$GITHUB_WORKSPACE/fang-secure-reference/packages/fang-openssl-backend/ci/check_graph.py" "$MODE" "$evidence/provider-labels.txt"
@@ -106,11 +156,14 @@ jobs:
             test "$(grep -Ec '\(NEEDED\).*\[libcrypto[.]so[.]3]' "$evidence/dynamic.txt")" = 1
           fi
           sha256sum bazel-bin/legacy_auth_fixture > "$evidence/binary-sha256.txt"
-          printf 'head=%s\nprovider=%s\nfang=%s\nupstream=%s\nrattle=%s\nrun=%s\nattempt=%s\n' "$(git rev-parse HEAD)" "$MODE" "$(git -C "$GITHUB_WORKSPACE/fang-secure-reference" rev-parse HEAD)" "$(git -C "$GITHUB_WORKSPACE/atuin-reference" rev-parse HEAD)" "$RATTLE_COMMIT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$evidence/provenance.txt"
-          for file in verdict.json verdict.axioms provider-labels.txt dynamic.txt binary-sha256.txt provenance.txt; do test -s "$evidence/$file"; done
-          test "$(find "$evidence" -maxdepth 1 -type f | wc -l)" = 6
-      - name: Require actual fixture theorem negatives and restoration
-        run: python3 -I fixtures/legacy-auth-ci/proof-mutations.py
+          printf 'head=%s\nbase=%s\nprovider=%s\nfang=%s\nroot_codec=%s\nupstream=%s\nrattle=%s\nrun=%s\nattempt=%s\n' \
+            "$EXPECTED_HEAD" "$EXPECTED_BASE" "$MODE" "$(git -C "$GITHUB_WORKSPACE/fang-secure-reference" rev-parse HEAD)" \
+            "$(git -C "$GITHUB_WORKSPACE/fang-codec-reference" rev-parse HEAD)" "$(git -C "$GITHUB_WORKSPACE/atuin-reference" rev-parse HEAD)" \
+            "$RATTLE_COMMIT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$evidence/provenance.txt"
+          for file in verdict.json verdict.axioms provider-labels.txt dynamic.txt binary-sha256.txt provenance.txt graph-initial.json source-initial.json source-restored.json publication-initial.json publication-restored.json; do
+            test -s "$evidence/$file"
+          done
+          test "$(find "$evidence" -maxdepth 1 -type f | wc -l)" = 11
       - name: Retain exact proof evidence before synthetic credentials exist
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -122,6 +175,11 @@ jobs:
             ${{ runner.temp }}/fang-legacy-auth-proof-evidence/dynamic.txt
             ${{ runner.temp }}/fang-legacy-auth-proof-evidence/binary-sha256.txt
             ${{ runner.temp }}/fang-legacy-auth-proof-evidence/provenance.txt
+            ${{ runner.temp }}/fang-legacy-auth-proof-evidence/graph-initial.json
+            ${{ runner.temp }}/fang-legacy-auth-proof-evidence/source-initial.json
+            ${{ runner.temp }}/fang-legacy-auth-proof-evidence/source-restored.json
+            ${{ runner.temp }}/fang-legacy-auth-proof-evidence/publication-initial.json
+            ${{ runner.temp }}/fang-legacy-auth-proof-evidence/publication-restored.json
           if-no-files-found: error
           retention-days: 7
       - name: Start exact disposable PG17.6 and generate private synthetic inputs
@@ -161,7 +219,7 @@ jobs:
             sleep 1
           done
           exit 1
-      - name: Exercise actual same-token registration and login in the disposable schema only
+      - name: Exercise typed actual registration, login and session lookup in the disposable schema only
         run: |
           set -euo pipefail
           export FANG_ATUIN_DISPOSABLE_LEGACY_AUTH=yes
