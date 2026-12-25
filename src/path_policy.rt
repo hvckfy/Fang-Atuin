@@ -1,0 +1,35 @@
+#![dialect(Rattle)]
+
+// Scalar admission relations used before mounting the actual health routes.
+// These contracts do not prove the byte loop, the compiled router or HTTP.
+
+#[total]
+pub(super) fn prefix_size(size: usize) -> bool
+    ensures { result ≡ (eqb size 0 || (leb 2 size && leb size 128)) }
+{ size == 0 || (2 <= size && size <= 128) }
+
+#[total]
+pub(super) fn separator(byte: u8) -> bool
+    ensures { result ≡ eqb byte 47 }
+{ byte == 47 }
+
+#[total]
+pub(super) fn literal_byte(byte: u8) -> bool
+    ensures {
+        result ≡ ((leb 65 byte && leb byte 90) || (leb 97 byte && leb byte 122)
+            || (leb 48 byte && leb byte 57) || eqb byte 45 || eqb byte 95)
+    }
+{
+    (65 <= byte && byte <= 90) || (97 <= byte && byte <= 122)
+        || (48 <= byte && byte <= 57) || byte == 45 || byte == 95
+}
+
+#[total]
+pub(super) fn segment_size(size: usize) -> bool
+    ensures { result ≡ (leb 1 size && leb size 32) }
+{ 1 <= size && size <= 32 }
+
+#[total]
+pub(super) fn segment_count(count: usize) -> bool
+    ensures { result ≡ (leb 1 count && leb count 8) }
+{ 1 <= count && count <= 8 }

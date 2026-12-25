@@ -1,0 +1,125 @@
+#![dialect(Rust)]
+
+use super::{application, application_with_prefix, validate_prefix};
+use fang::testing::exchange;
+use fang::Router;
+use std::io::ErrorKind;
+
+fn invalid(prefix: &[u8]) {
+    assert_eq!(validate_prefix(prefix).unwrap_err().kind(), ErrorKind::InvalidInput);
+    // App itself has no Debug contract; inspect only the actual error.
+    match application_with_prefix(prefix) {
+        Ok(_) => panic!("invalid prefix mounted"),
+        Err(error) => assert_eq!(error.kind(), ErrorKind::InvalidInput),
+    }
+}
+
+fn mounted(prefix: &[u8]) -> Router {
+    application_with_prefix(prefix).unwrap().into_router().unwrap()
+}
+
+fn reply(router: &Router, method: &str, path: &str) -> Vec<u8> {
+    let request = format!("{} {} HTTP/1.1\r\nHost:x\r\nX-Atuin-Capabilities-Known: stale\r\nX-Atuin-Capabilities-Enforce: 1\r\n\r\n", method, path);
+    exchange(router, request.as_bytes()).unwrap()
+}
+
+fn health_response(router: &Router, path: &str) {
+    for method in ["GET", "HEAD"] {
+        let wire = reply(router, method, path);
+        let text = std::str::from_utf8(&wire).unwrap();
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(text.contains("Content-Type: application/json\r\n"));
+        assert!(text.contains("Atuin-Version: 18.29.0\r\n"));
+        assert!(text.contains("X-Clacks-Overhead: GNU Terry Pratchett, Kris Nova\r\n"));
+        assert!(!text.contains("Capabilities-Available"));
+        if method == "GET" {
+            assert!(text.contains("Content-Length: 20\r\n"));
+            assert!(text.ends_with("\r\n\r\n{\"status\":\"healthy\"}"));
+        } else {
+            // Retain the pinned Fang HEAD metadata limitation. This is
+            // not a claim of full stock metadata parity.
+            assert!(!text.contains("Content-Length:"));
+            assert!(text.ends_with("\r\n\r\n"));
+        }
+    }
+}
+
+#[test]
+fn literal_prefix_profile_boundaries() {
+    assert!(application().unwrap().into_router().is_ok());
+    assert!(application_with_prefix(b"").unwrap().into_router().is_ok());
+    for path in [b"/sync-ci".as_slice(), b"/v1/team-A_2", b"/a/b/c/d/e/f/g/h"] {
+        assert!(application_with_prefix(path).unwrap().into_router().is_ok());
+    }
+    for path in [
+        b"/".as_slice(), b"relative", b"//a", b"/a//b", b"/a/", b"/a/b/c/d/e/f/g/h/i",
+        b"/a.b", b"/.", b"/..", b"/a/../b", b"/a%2fb", b"/a?b", b"/a#b", b"/a\\b",
+        b"/a:b", b"/a*b", b"/a b", b"/a\tb", b"/a\r", b"/a\n", b"/a\0b", b"/\xff",
+    ] { invalid(path); }
+    let mut max_segment = vec![b'/'];
+    max_segment.extend_from_slice(&[b'a'; 32]);
+    assert!(application_with_prefix(&max_segment).unwrap().into_router().is_ok());
+    max_segment.push(b'a');
+    invalid(&max_segment);
+
+    // Four 31-byte segments plus four slashes = 128. Adding a byte
+    // remains within the last segment cap but violates the total cap.
+    let mut max_document = Vec::new();
+    for _ in 0..4 {
+        max_document.push(b'/');
+        max_document.extend_from_slice(&[b'a'; 31]);
+    }
+    assert_eq!(max_document.len(), 128);
+    assert!(application_with_prefix(&max_document).unwrap().into_router().is_ok());
+    max_document.push(b'a');
+    invalid(&max_document);
+}
+
+#[test]
+fn every_single_literal_byte_reaches_actual_mount_gate() {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+    for value in 0u16..=255 {
+        let byte = value as u8;
+        let path = [b'/', byte];
+        let accepted = alphabet.contains(&byte);
+        match application_with_prefix(&path) {
+            Ok(app) => {
+                assert!(accepted);
+                assert!(app.into_router().is_ok());
+            }
+            Err(error) => {
+                assert!(!accepted);
+                assert_eq!(error.kind(), ErrorKind::InvalidInput);
+            }
+        }
+    }
+}
+
+#[test]
+fn actual_default_and_nested_health_routes_no_alias_or_sync() {
+    let root = mounted(b"");
+    health_response(&root, "/healthz");
+    assert!(reply(&root, "GET", "/sync-ci/healthz").starts_with(b"HTTP/1.1 404"));
+    let nested = mounted(b"/sync-ci");
+    health_response(&nested, "/sync-ci/healthz");
+    health_response(&nested, "/sync-ci/healthz?probe=1");
+    assert!(reply(&nested, "POST", "/sync-ci/healthz").starts_with(b"HTTP/1.1 405"));
+    assert!(reply(&root, "POST", "/healthz").starts_with(b"HTTP/1.1 405"));
+    for path in ["/", "/healthz", "/sync-ci", "/sync-ci/", "/sync-ci/healthz/",
+                 "/sync-ci//healthz", "/sync-ciX/healthz", "/sync-ci/%68ealthz",
+                 "/api/v0/capabilities", "/sync-ci/api/v0/capabilities",
+                 "/api/v0/record", "/sync-ci/api/v0/record"] {
+        let wire = reply(&nested, "GET", path);
+        assert!(wire.starts_with(b"HTTP/1.1 404"));
+    }
+    for path in ["/login", "/sync-ci/login", "/register", "/sync-ci/register",
+                 "/api/v0/record", "/sync-ci/api/v0/record"] {
+        assert!(reply(&nested, "POST", path).starts_with(b"HTTP/1.1 404"));
+    }
+
+    let multi = mounted(b"/v1/team-A_2");
+    health_response(&multi, "/v1/team-A_2/healthz");
+    for path in ["/healthz", "/v1/healthz", "/v1/team-a_2/healthz"] {
+        assert!(reply(&multi, "GET", path).starts_with(b"HTTP/1.1 404"));
+    }
+}

@@ -1,0 +1,8 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as path_policy-prefix_size-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as path_policy-separator-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as path_policy-literal_byte-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as path_policy-segment_size-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as path_policy-segment_count-default_tactic
