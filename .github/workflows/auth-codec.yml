@@ -50,7 +50,7 @@ jobs:
           python3 -I fixtures/check-verdict.py --graph-fixtures
           flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
           bazel build "${flags[@]}" //:atuin_auth_codec //:auth_fixture
-          bazel test "${flags[@]}" --test_output=all //:auth_test
+          bazel test "${flags[@]}" --nocache_test_results --test_output=all //:auth_test
           bazel aquery "${flags[@]}" --output=jsonproto --include_commandline=true \
             --include_artifacts=true --include_param_files=true \
             'deps(//:atuin_auth_codec + //:auth_test_harness + //:auth_fixture)' > "$RUNNER_TEMP/auth-codec-graph.json"
@@ -64,7 +64,7 @@ jobs:
       - name: Reject each named scalar defect and restore positive control
         working-directory: packages/atuin-auth-codec
         run: python3 -I fixtures/proof-mutations.py
-      - name: Independent synthetic JSON and UTF-8 width and exact-byte comparison
+      - name: Independent JSON/UTF-8 bytes and redacted flow decision comparison
         working-directory: packages/atuin-auth-codec
         run: python3 -I fixtures/oracle.py
       - name: Retain the scrubbed exact proof graph record
@@ -75,3 +75,35 @@ jobs:
           path: ${{ runner.temp }}/auth-codec-evidence/graph.json
           if-no-files-found: error
           retention-days: 30
+
+  flow-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('packages/atuin-auth-codec/.bazelversion') }}
+      - run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
+      - name: Exact redacted flow semantic controls and restored native tests
+        working-directory: packages/atuin-auth-codec
+        env:
+          AUTH_PROOF_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$AUTH_PROOF_HEAD"
+          test "$(grep -Fc '    commit = "ce02a2768a4b208c9d12cc2560d5de4d9c35401e",' MODULE.bazel)" = 1
+          test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+          test "$(cat .bazelversion)" = 9.3.1
+          test "$(bazel --version)" = "bazel 9.3.1"
+          python3 -I fixtures/proof-mutations.py --flow-only

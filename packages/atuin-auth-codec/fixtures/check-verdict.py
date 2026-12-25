@@ -140,7 +140,7 @@ def check_graph_data(graph):
         return identifier
 
     def codec_sources(tests):
-        shared = ("src/lib.rt", "src/policy.rt", "src/http.rt")
+        shared = ("src/lib.rt", "src/policy.rt", "src/http.rt", "src/flow.rt")
         return shared + (("src/tests.rt", "src/http_tests.rt") if tests else ())
 
     def require_produced_input(consumer, producer, argv):
@@ -213,6 +213,16 @@ def check_graph_data(graph):
             for path in codec_sources(tests):
                 actual_inputs[path] = exact_source(action, path)
         command_inputs[name] = actual_inputs
+
+    # These four named actions must share the same single original flow
+    # source artifact ID, not merely a matching basename in one theorem.
+    # This is scoped proof-source association, not a full native publish
+    # graph or executable byte provenance assertion.
+    flow_roles = ("atuin_auth_codec.theorem", "atuin_auth_codec.tests.theorem",
+                  "atuin_auth_codec.tests.linked-theorem", "atuin_auth_codec.tests.contracts")
+    flow_ids = {command_inputs[name]["src/flow.rt"] for name in flow_roles}
+    if len(flow_ids) != 1:
+        raise AssertionError("detached flow source association across proof roles")
 
     for consumer, producer in (("atuin_auth_codec.typing", "atuin_auth_codec.theorem"),
                                ("auth_test_harness.verdict", "atuin_auth_codec.tests.linked-theorem"),
@@ -309,7 +319,7 @@ def graph_fixture():
             args += ["--antt", "Lib.antt=proofs/Lib.antt",
                      "--untracked", "src/lib.rt"]
             paths += ["proofs/Lib.antt", "src/lib.rt",
-                      "src/policy.rt", "src/http.rt"]
+                      "src/policy.rt", "src/http.rt", "src/flow.rt"]
             if tests:
                 paths += ["src/tests.rt", "src/http_tests.rt"]
             if name == "atuin_auth_codec.tests.linked-theorem":
@@ -317,7 +327,7 @@ def graph_fixture():
                 args += ["--contracts", paths[-1]]
         elif step == "contracts":
             args += ["--untracked", "src/lib.rt"]
-            paths += ["src/lib.rt", "src/policy.rt", "src/http.rt",
+            paths += ["src/lib.rt", "src/policy.rt", "src/http.rt", "src/flow.rt",
                       "src/tests.rt", "src/http_tests.rt"]
         elif step == "theorem":
             root = "tests/oracle.rt" if crate == "auth_fixture" else "external/rattle+/bazel/harness/plain.rt"
@@ -403,7 +413,7 @@ def check_graph_fixtures():
         else:
             refused(lambda bad, i=index: params(bad, i).append("--tests"))
     for index in (0, 1, 2):
-        for path in ("src/lib.rt", "proofs/Lib.antt", "src/policy.rt", "src/http.rt"):
+        for path in ("src/lib.rt", "proofs/Lib.antt", "src/policy.rt", "src/http.rt", "src/flow.rt"):
             refused(lambda bad, i=index, p=path: remove_input(bad, i, p))
         if index != 0:
             for path in ("src/tests.rt", "src/http_tests.rt"):
@@ -420,7 +430,7 @@ def check_graph_fixtures():
     refused(lambda bad: params(bad, 2).extend(["--contracts", own]))
     refused(lambda bad: params(bad, 1).extend(["--contracts", own]))
     refused(lambda bad: bad["depSetOfFiles"][2]["directArtifactIds"].append(paths[own]))
-    for path in ("src/lib.rt", "src/policy.rt", "src/http.rt", "src/tests.rt", "src/http_tests.rt"):
+    for path in ("src/lib.rt", "src/policy.rt", "src/http.rt", "src/flow.rt", "src/tests.rt", "src/http_tests.rt"):
         refused(lambda bad, p=path: remove_input(bad, 6, p))
 
     def duplicate_source(bad, path):
@@ -428,9 +438,19 @@ def check_graph_fixtures():
         bad["artifacts"].append({"id": max(row["id"] for row in bad["artifacts"]) + 1,
                                  "pathFragmentId": original["pathFragmentId"]})
 
-    for path in ("src/http.rt", "src/http_tests.rt"):
+    for path in ("src/http.rt", "src/flow.rt", "src/http_tests.rt"):
         refused(lambda bad, p=path: duplicate_source(bad, p))
         refused(lambda bad, p=path: bad["actions"][-1]["outputIds"].append(paths[p]))
+
+    def rebind_flow_source(bad, index):
+        duplicate_source(bad, "src/flow.rt")
+        remove_input(bad, index, "src/flow.rt")
+        bad["depSetOfFiles"][index * 2]["directArtifactIds"].append(bad["artifacts"][-1]["id"])
+
+    # Each production/test/linked theorem or test contracts role must not
+    # substitute another artifact with the original file's spelling.
+    for index in (0, 1, 2, 6):
+        refused(lambda bad, i=index: rebind_flow_source(bad, i))
     for index in (5, 8):
         refused(lambda bad, i=index: params(bad, i).remove("--no-fallback"))
         refused(lambda bad, i=index: params(bad, i).append("--no-fallback"))

@@ -340,3 +340,332 @@ fn caller_decode_exact_maximum_and_unicode_boundaries() {
     assert_eq!(policy::utf8_lead(1114112,4),None);
     assert_eq!(policy::utf8_lead(127,2),None);
 }
+
+
+// Storage-free flow witnesses are redacted; they do not carry credentials,
+// a database result, an actual owner, or a principal.
+use super::flow::{Cleanup, Commit, Decision, Eligible, EntropyResult, Flow, Fresh,
+    HashResult, Live, LocalFailure, Lookup, Next, Observation, SessionWrite, Terminal, Transition,
+    UserWrite, Verification};
+
+fn flow_live() -> Live { Live { connected: true, before_deadline: true, correlated: true } }
+fn flow_row() -> Lookup { Lookup::Rows { count: 1, exact: true, positive_identity: true } }
+fn flow_absent() -> Lookup { Lookup::Rows { count: 0, exact: true, positive_identity: false } }
+fn flow_fresh() -> Fresh {
+    Fresh { exact: true, same_identity: true, same_session: true, same_verifier: true, same_binding: true }
+}
+fn flow_next(value: Flow, observation: Observation, next: Next) -> Flow {
+    match value.advance(flow_live(), observation) {
+        Transition::Continue(f) => { assert_eq!(f.next(), next); f }
+        Transition::Terminal(_) => panic!("unexpected terminal policy decision"),
+    }
+}
+fn flow_terminal(value: Flow, live: Live, observation: Observation, decision: Decision, cleanup: Cleanup) {
+    match value.advance(live, observation) {
+        Transition::Terminal(t) => {
+            assert_eq!(t, Terminal { decision, cleanup });
+        }
+        Transition::Continue(_) => panic!("unexpected continuation of policy plan"),
+    }
+}
+fn flow_end(value: Flow, observation: Observation, decision: Decision, cleanup: Cleanup) {
+    flow_terminal(value, flow_live(), observation, decision, cleanup);
+}
+fn flow_reg_fields() -> Flow {
+    flow_next(flow_next(Flow::registration(), Observation::RegisterShape(Ok(())), Next::RegistrationPolicy),
+        Observation::RegistrationOpen(true), Next::RegisterFields)
+}
+fn flow_reg_hash() -> Flow {
+    flow_next(flow_reg_fields(), Observation::RegisterFields(Ok(())), Next::Hash)
+}
+fn flow_reg_entropy() -> Flow {
+    flow_next(flow_reg_hash(), Observation::Hash(HashResult::Ready), Next::Entropy)
+}
+fn flow_reg_user() -> Flow {
+    flow_next(flow_reg_entropy(), Observation::Entropy(EntropyResult::Generated), Next::UserWrite)
+}
+fn flow_reg_session() -> Flow {
+    flow_next(flow_reg_user(), Observation::UserWrite(UserWrite::Acknowledged {
+        count: 1, exact: true, in_tx: true, positive_identity: true }), Next::SessionWrite)
+}
+fn flow_reg_commit() -> Flow {
+    flow_next(flow_reg_session(), Observation::SessionWrite(SessionWrite::Acknowledged {
+        count: 1, exact: true, in_tx: true }), Next::Commit)
+}
+fn flow_login_user() -> Flow {
+    flow_next(Flow::login(), Observation::LoginShape(Ok(())), Next::LoginUser)
+}
+fn flow_login_session() -> Flow {
+    flow_next(flow_login_user(), Observation::LoginUser(flow_row()), Next::LoginSession)
+}
+fn flow_login_verify() -> Flow {
+    flow_next(flow_login_session(), Observation::LoginSession(flow_row()), Next::Verify)
+}
+fn flow_login_fresh() -> Flow {
+    flow_next(flow_login_verify(), Observation::Verify(Verification::Match), Next::FreshSnapshot)
+}
+fn flow_session_lookup() -> Flow {
+    flow_next(Flow::session(), Observation::SessionHeader(Ok(())), Next::SessionLookup)
+}
+
+#[test]
+fn pure_flow_register_shape_closed_precedence_and_exact_commit() {
+    flow_end(Flow::registration(), Observation::RegisterShape(Err(Error::Document)),
+        Decision::Input(Error::Document), Cleanup::None);
+    let open = flow_next(Flow::registration(), Observation::RegisterShape(Ok(())), Next::RegistrationPolicy);
+    flow_end(open, Observation::RegistrationOpen(false), Decision::Stock(Reason::RegistrationClosed), Cleanup::None);
+    flow_end(flow_reg_fields(), Observation::RegisterFields(Err(Error::Field(Field::Username, Kind::Invalid))),
+        Decision::Stock(Reason::InvalidUsername), Cleanup::None);
+    let limit = Error::Field(Field::Password, Kind::Limit);
+    flow_end(flow_reg_fields(), Observation::RegisterFields(Err(limit)), Decision::Input(limit), Cleanup::None);
+    flow_end(flow_reg_hash(), Observation::Hash(HashResult::Unavailable),
+        Decision::Local(LocalFailure::ProviderUnavailable), Cleanup::None);
+    flow_end(flow_reg_hash(), Observation::Hash(HashResult::Busy),
+        Decision::Local(LocalFailure::Busy), Cleanup::None);
+    flow_end(flow_reg_hash(), Observation::Hash(HashResult::Failed),
+        Decision::Local(LocalFailure::Backend), Cleanup::None);
+    flow_end(flow_reg_entropy(), Observation::Entropy(EntropyResult::Failed),
+        Decision::Local(LocalFailure::Backend), Cleanup::None);
+    flow_end(flow_reg_entropy(), Observation::Entropy(EntropyResult::Unavailable),
+        Decision::Local(LocalFailure::ProviderUnavailable), Cleanup::None);
+    flow_end(flow_reg_commit(), Observation::Commit(Commit::Acknowledged { sent: true, exact: true, idle: true }),
+        Decision::EligibleForAdapter(Eligible::Registration), Cleanup::None);
+    // A fake acknowledgement at any earlier phase never yields eligibility.
+    flow_end(flow_reg_user(), Observation::Commit(Commit::Acknowledged { sent: true, exact: true, idle: true }),
+        Decision::Local(LocalFailure::WrongPhase), Cleanup::Discard);
+    flow_end(flow_reg_session(), Observation::Commit(Commit::Acknowledged { sent: true, exact: true, idle: true }),
+        Decision::Local(LocalFailure::WrongPhase), Cleanup::Discard);
+}
+
+#[test]
+fn pure_flow_register_counts_metadata_and_commit_uncertainty() {
+    for count in [0u64, 1, 2, u64::MAX] {
+        for exact in [false, true] {
+            for in_tx in [false, true] {
+                for positive in [false, true] {
+                    let event = Observation::UserWrite(UserWrite::Acknowledged {
+                        count, exact, in_tx, positive_identity: positive });
+                    if count == 1 && exact && in_tx && positive {
+                        let _ = flow_next(flow_reg_user(), event, Next::SessionWrite);
+                    } else {
+                        flow_end(flow_reg_user(), event, Decision::Local(LocalFailure::InvalidObservation), Cleanup::Discard);
+                    }
+                }
+                let event = Observation::SessionWrite(SessionWrite::Acknowledged { count, exact, in_tx });
+                if count == 1 && exact && in_tx {
+                    let _ = flow_next(flow_reg_session(), event, Next::Commit);
+                } else {
+                    flow_end(flow_reg_session(), event, Decision::Local(LocalFailure::InvalidObservation), Cleanup::Discard);
+                }
+            }
+        }
+    }
+    flow_end(flow_reg_user(), Observation::UserWrite(UserWrite::RejectedSynchronized),
+        Decision::Stock(Reason::RegisterFailed), Cleanup::RollbackIfSynchronized);
+    flow_end(flow_reg_session(), Observation::SessionWrite(SessionWrite::RejectedSynchronized),
+        Decision::Stock(Reason::RegisterFailed), Cleanup::RollbackIfSynchronized);
+    flow_end(flow_reg_user(), Observation::UserWrite(UserWrite::Uncertain),
+        Decision::Local(LocalFailure::InvalidObservation), Cleanup::Discard);
+    flow_end(flow_reg_session(), Observation::SessionWrite(SessionWrite::Uncertain),
+        Decision::Local(LocalFailure::InvalidObservation), Cleanup::Discard);
+    for sent in [false, true] {
+        for exact in [false, true] {
+            for idle in [false, true] {
+                let event = Observation::Commit(Commit::Acknowledged { sent, exact, idle });
+                if sent && exact && idle {
+                    flow_end(flow_reg_commit(), event, Decision::EligibleForAdapter(Eligible::Registration), Cleanup::None);
+                } else {
+                    flow_end(flow_reg_commit(), event, Decision::Local(LocalFailure::CommitUnknown), Cleanup::DiscardMayHaveCommitted);
+                }
+            }
+        }
+    }
+    flow_end(flow_reg_commit(), Observation::Commit(Commit::Uncertain),
+        Decision::Local(LocalFailure::CommitUnknown), Cleanup::DiscardMayHaveCommitted);
+}
+
+#[test]
+fn pure_flow_login_order_and_no_stale_verification_publication() {
+    flow_end(Flow::login(), Observation::LoginShape(Err(Error::DocumentLimit)),
+        Decision::Input(Error::DocumentLimit), Cleanup::None);
+    flow_end(flow_login_user(), Observation::LoginUser(flow_absent()),
+        Decision::Stock(Reason::UserNotFound), Cleanup::None);
+    flow_end(flow_login_session(), Observation::LoginSession(flow_absent()),
+        Decision::Stock(Reason::UserNotFound), Cleanup::None);
+    flow_end(flow_login_user(), Observation::LoginUser(Lookup::Backend),
+        Decision::Stock(Reason::DatabaseError), Cleanup::None);
+    flow_end(flow_login_session(), Observation::LoginSession(Lookup::Backend),
+        Decision::Stock(Reason::DatabaseError), Cleanup::None);
+    flow_end(flow_login_user(), Observation::Verify(Verification::Match),
+        Decision::Local(LocalFailure::WrongPhase), Cleanup::None);
+    flow_end(flow_login_verify(), Observation::Verify(Verification::Mismatch),
+        Decision::Stock(Reason::PasswordIncorrect), Cleanup::None);
+    flow_end(flow_login_verify(), Observation::Verify(Verification::MalformedStored),
+        Decision::Stock(Reason::PasswordIncorrect), Cleanup::None);
+    for result in [Verification::Unsupported, Verification::Unavailable] {
+        flow_end(flow_login_verify(), Observation::Verify(result),
+            Decision::Local(LocalFailure::ProviderUnavailable), Cleanup::None);
+    }
+    flow_end(flow_login_verify(), Observation::Verify(Verification::Busy),
+        Decision::Local(LocalFailure::Busy), Cleanup::None);
+    flow_end(flow_login_verify(), Observation::Verify(Verification::Failed),
+        Decision::Local(LocalFailure::Backend), Cleanup::None);
+    // Each missing fresh snapshot relation independently refuses eligibility.
+    for flags in 0u8..32 {
+        let fresh = Fresh { exact: flags & 1 != 0, same_identity: flags & 2 != 0,
+            same_session: flags & 4 != 0, same_verifier: flags & 8 != 0, same_binding: flags & 16 != 0 };
+        let expected = if flags == 31 { Decision::EligibleForAdapter(Eligible::Login) }
+            else { Decision::Local(LocalFailure::Stale) };
+        flow_end(flow_login_fresh(), Observation::FreshSnapshot(fresh), expected, Cleanup::None);
+    }
+}
+
+#[test]
+fn pure_flow_session_header_then_exact_unique_lookup() {
+    for (error, expected) in [(HeaderError::Missing, Decision::Stock(Reason::MissingAuthorization)),
+        (HeaderError::Malformed, Decision::Stock(Reason::InvalidAuthorization)),
+        (HeaderError::Duplicate, Decision::Stock(Reason::InvalidAuthorization)),
+        (HeaderError::Limit, Decision::Local(LocalFailure::HeaderLimit))] {
+        flow_end(Flow::session(), Observation::SessionHeader(Err(error)), expected, Cleanup::None);
+    }
+    flow_end(flow_session_lookup(), Observation::SessionLookup(Lookup::Backend),
+        Decision::Stock(Reason::SessionQueryFailed), Cleanup::None);
+    for count in [0u64, 1, 2, u64::MAX] {
+        for exact in [false, true] {
+            for positive in [false, true] {
+                let value = Lookup::Rows { count, exact, positive_identity: positive };
+                let expected = if count == 1 && exact && positive { Decision::EligibleForAdapter(Eligible::SessionLookup) }
+                    else if count == 0 && exact && !positive { Decision::Stock(Reason::SessionNotFound) }
+                    else { Decision::Local(LocalFailure::InvalidObservation) };
+                flow_end(flow_session_lookup(), Observation::SessionLookup(value), expected, Cleanup::None);
+                let login = Lookup::Rows { count, exact, positive_identity: positive };
+                if count == 1 && exact && positive {
+                    let _ = flow_next(flow_login_user(), Observation::LoginUser(login), Next::LoginSession);
+                } else {
+                    let expected = if count == 0 && exact && !positive { Decision::Stock(Reason::UserNotFound) }
+                        else { Decision::Local(LocalFailure::InvalidObservation) };
+                    flow_end(flow_login_user(), Observation::LoginUser(login), expected, Cleanup::None);
+                }
+                let login = Lookup::Rows { count, exact, positive_identity: positive };
+                if count == 1 && exact && positive {
+                    let _ = flow_next(flow_login_session(), Observation::LoginSession(login), Next::Verify);
+                } else {
+                    let expected = if count == 0 && exact && !positive { Decision::Stock(Reason::UserNotFound) }
+                        else { Decision::Local(LocalFailure::InvalidObservation) };
+                    flow_end(flow_login_session(), Observation::LoginSession(login), expected, Cleanup::None);
+                }
+            }
+        }
+    }
+}
+
+fn flow_at(next: Next) -> Flow {
+    match next {
+        Next::RegisterShape => Flow::registration(),
+        Next::RegistrationPolicy =>
+            flow_next(Flow::registration(), Observation::RegisterShape(Ok(())), Next::RegistrationPolicy),
+        Next::RegisterFields => flow_reg_fields(), Next::Hash => flow_reg_hash(),
+        Next::Entropy => flow_reg_entropy(), Next::UserWrite => flow_reg_user(),
+        Next::SessionWrite => flow_reg_session(), Next::Commit => flow_reg_commit(),
+        Next::LoginShape => Flow::login(), Next::LoginUser => flow_login_user(),
+        Next::LoginSession => flow_login_session(), Next::Verify => flow_login_verify(),
+        Next::FreshSnapshot => flow_login_fresh(),
+        Next::SessionHeader => Flow::session(), Next::SessionLookup => flow_session_lookup(),
+    }
+}
+
+#[test]
+fn pure_flow_interruption_before_every_next_step_and_consumed_phase_refusal() {
+    for next in [Next::RegisterShape, Next::RegistrationPolicy, Next::RegisterFields,
+        Next::Hash, Next::Entropy, Next::UserWrite, Next::SessionWrite, Next::Commit,
+        Next::LoginShape, Next::LoginUser, Next::LoginSession, Next::Verify, Next::FreshSnapshot,
+        Next::SessionHeader, Next::SessionLookup] {
+        let cleanup = match next {
+            Next::UserWrite | Next::SessionWrite => Cleanup::Discard,
+            Next::Commit => Cleanup::DiscardMayHaveCommitted,
+            _ => Cleanup::None,
+        };
+        // An unrelated commit acknowledgement during a write must not
+        // downgrade the mandatory discard to a rollback recommendation.
+        // A claimed late success from another phase must still never beat
+        // actual cancellation/deadline/correlation invalidation.
+        for flags in 0u8..7 {
+            let live = Live { connected: flags & 1 != 0, before_deadline: flags & 2 != 0, correlated: flags & 4 != 0 };
+            let why = if !live.correlated { LocalFailure::Stale }
+                else if !live.connected { LocalFailure::Cancelled } else { LocalFailure::Deadline };
+            flow_terminal(flow_at(next), live,
+                Observation::Commit(Commit::Acknowledged { sent: true, exact: true, idle: true }),
+                Decision::Local(why), cleanup);
+        }
+    }
+    // Exercise every interrupted admission state against matching
+    // synchronized replies and explicit uncertainty. Correlation is a
+    // prerequisite for any rollback recommendation, not inferred from a
+    // type-compatible event. Exact write counts/metadata/state are required.
+    for flags in 0u8..7 {
+        let correlated = flags & 4 != 0;
+        let why = if !correlated { LocalFailure::Stale }
+            else if flags & 1 == 0 { LocalFailure::Cancelled } else { LocalFailure::Deadline };
+        let synchronized = if correlated { Cleanup::RollbackIfSynchronized } else { Cleanup::Discard };
+        for observation in [
+            UserWrite::Acknowledged { count: 1, exact: true, in_tx: true, positive_identity: true },
+            UserWrite::RejectedSynchronized,
+        ] {
+            flow_terminal(flow_reg_user(), Live {
+                connected: flags & 1 != 0, before_deadline: flags & 2 != 0, correlated },
+                Observation::UserWrite(observation), Decision::Local(why), synchronized);
+        }
+        for observation in [
+            SessionWrite::Acknowledged { count: 1, exact: true, in_tx: true },
+            SessionWrite::RejectedSynchronized,
+        ] {
+            flow_terminal(flow_reg_session(), Live {
+                connected: flags & 1 != 0, before_deadline: flags & 2 != 0, correlated },
+                Observation::SessionWrite(observation), Decision::Local(why), synchronized);
+        }
+        for observation in [
+            UserWrite::Uncertain,
+            UserWrite::Acknowledged { count: 0, exact: true, in_tx: true, positive_identity: true },
+            UserWrite::Acknowledged { count: 1, exact: false, in_tx: true, positive_identity: true },
+            UserWrite::Acknowledged { count: 1, exact: true, in_tx: false, positive_identity: true },
+            UserWrite::Acknowledged { count: 1, exact: true, in_tx: true, positive_identity: false },
+        ] {
+            flow_terminal(flow_reg_user(), Live {
+                connected: flags & 1 != 0, before_deadline: flags & 2 != 0, correlated },
+                Observation::UserWrite(observation), Decision::Local(why), Cleanup::Discard);
+        }
+        for observation in [
+            SessionWrite::Uncertain,
+            SessionWrite::Acknowledged { count: 0, exact: true, in_tx: true },
+            SessionWrite::Acknowledged { count: 1, exact: false, in_tx: true },
+            SessionWrite::Acknowledged { count: 1, exact: true, in_tx: false },
+        ] {
+            flow_terminal(flow_reg_session(), Live {
+                connected: flags & 1 != 0, before_deadline: flags & 2 != 0, correlated },
+                Observation::SessionWrite(observation), Decision::Local(why), Cleanup::Discard);
+        }
+        flow_terminal(flow_reg_commit(), Live {
+            connected: flags & 1 != 0, before_deadline: flags & 2 != 0, correlated },
+            Observation::Commit(Commit::Uncertain), Decision::Local(why), Cleanup::DiscardMayHaveCommitted);
+        flow_terminal(flow_reg_commit(), Live {
+            connected: flags & 1 != 0, before_deadline: flags & 2 != 0, correlated },
+            Observation::UserWrite(UserWrite::RejectedSynchronized), Decision::Local(why),
+            Cleanup::DiscardMayHaveCommitted);
+        flow_terminal(flow_reg_user(), Live {
+            connected: flags & 1 != 0, before_deadline: flags & 2 != 0, correlated },
+            Observation::SessionWrite(SessionWrite::RejectedSynchronized), Decision::Local(why), Cleanup::Discard);
+        flow_terminal(flow_reg_session(), Live {
+            connected: flags & 1 != 0, before_deadline: flags & 2 != 0, correlated },
+            Observation::UserWrite(UserWrite::RejectedSynchronized), Decision::Local(why), Cleanup::Discard);
+    }
+    flow_end(flow_reg_fields(), Observation::RegistrationOpen(true),
+        Decision::Local(LocalFailure::WrongPhase), Cleanup::None);
+    flow_end(flow_login_fresh(), Observation::Verify(Verification::Match),
+        Decision::Local(LocalFailure::WrongPhase), Cleanup::None);
+    flow_end(flow_reg_commit(), Observation::SessionWrite(SessionWrite::Acknowledged {
+        count: 1, exact: true, in_tx: true }), Decision::Local(LocalFailure::WrongPhase), Cleanup::DiscardMayHaveCommitted);
+    flow_terminal(flow_login_fresh(), Live { connected: false, before_deadline: true, correlated: true },
+        Observation::FreshSnapshot(flow_fresh()), Decision::Local(LocalFailure::Cancelled), Cleanup::None);
+    flow_terminal(flow_session_lookup(), Live { connected: true, before_deadline: false, correlated: true },
+        Observation::SessionLookup(flow_row()), Decision::Local(LocalFailure::Deadline), Cleanup::None);
+}

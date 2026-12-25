@@ -36,3 +36,64 @@ The actual native Fang test-only router drives four new finite groups through bu
 Merged #32's [hosted proof/native/fixture gate](https://github.com/hvckfy/Fang-Atuin/actions/runs/51681173616) and [ordinary gate](https://github.com/hvckfy/Fang-Atuin/actions/runs/51681173438) passed on exact `d1a735b97265f1e7a2d120232d03614f3c2e8894`; they do not establish this new HTTP adapter. The unchanged fourteen production-called [scalar predicates/relations](src/policy.rt) retain the original ten and add exact output slice admission, paired-surrogate code-point conversion, UTF-8 continuation and scalar leading-byte selection. These local contracts do not prove the full string scan, JSON parser, whole-program secret erasure, auth or cryptography. Native finite tests retain the previous controls and add shape-vs-policy precedence (including simultaneous invalid name/type), exact empty/max/short/long decode, unchanged mismatched buffers, ASCII/BMP/non-BMP/escaped NUL and malformed/inconsistent witness boundaries. The independent Python stdlib JSON/UTF-8 decoder supplies expected **synthetic** bytes through a captured pipe; the native fixture emits only ten numeric byte counts and exact-match bits, including two maximum-byte documents. The outer log prints only the case count. No actual credential data, decoded values or raw fixture output are logged.
 
 The dedicated [workflow](../../.github/workflows/auth-codec.yml) pins Bazel 9.3.1, Rattle and the existing JSON source, explicitly disables fallback for native test and independent fixture, checks actual nine selected configured proof graph actions/identities/inputs including the new immutable HTTP source and test-source IDs, no native axiom ledger or additional axioms, exact no-fallback and scrubbed retained graph, and retains twenty-one named planted production/test theorem rejections (including the original thirteen) with equivalent and restored theorem-build positives in an isolated committed snapshot. Finite graph controls reject absent, duplicate or generated HTTP source inputs. The new HTTP tests exercise the real extraction boundary; the existing local scalar proofs do not establish full request parsing, response parity or an authenticated service. The checker adapts the Fang Apache-2.0 graph verifier; see [retained license](../atuin-native-migrations/LICENSE-FANG-FIXTURE). No raw arguments, environments, graph paths outside selected relative inputs, synthetic values, passwords, tokens or database records are uploaded. New exact hosted proof/native/fixture outcomes are required; no results are claimed yet. #4 remains open for securely owned worker admission and cleanup, actual provider/hash/opaque session semantics, transactional database integration, HTTP extraction/order/transport, full original CLI and isolation tests. No benchmark before the stage-3 gate.
+
+## Redacted registration, login and session sequencing
+
+The separate `flow` module models finite, consuming decision plans from
+redacted observations. It never handles a password, token, PHC, row value,
+request, response, SQL, database connection, scheduler or authorization
+grant. An external adapter must establish exact per-attempt correlation,
+actual connection/deadline state, provider results, tenant-scoped row
+identity and transaction outcome. A terminal eligible decision is not a
+principal and grants no authenticated access by itself.
+
+Registration admits request shape before its open-policy decision, then
+semantic fields, credential hashing and entropy before the write phases.
+Only observations of exactly one positive returned user identity, one
+session write, and the attempted COMMIT's exact synchronized Idle
+acknowledgement can make the registration plan eligible. A missing,
+mismatched or interrupted commit is potentially committed and must never
+be inferred rolled back or replayed. Cleanup recommendations require the
+real owner to validate a bounded rollback or discard the lease; they do
+not execute either. A cancellation/deadline/miscorrelation still takes
+priority as the terminal decision but must not weaken cleanup. During a
+write, a wrong-phase, miscorrelated, malformed or uncertain observation
+requires discard. Only a matching correlated write with strictly accepted
+synchronized metadata, or a separately established matching synchronized
+rejection, can recommend rollback. The cleanup owner must independently
+revalidate connection/session/transaction state and complete exact bounded
+rollback to Idle, or discard. Once COMMIT intent was returned, any
+interruption retains the potentially-committed discard outcome. Neither
+cancellation nor a cleanup recommendation authorizes rollback, replay, or
+lease reuse by itself.
+
+Login follows the pinned user/session lookup order before password
+verification, then requires a newly validated identity, session, verifier
+and token-binding snapshot. An adapter must release its DB lease before
+slow verification and reacquire a suitable fresh snapshot afterwards;
+this module neither validates nor owns the lease. A stale snapshot, wrong
+event, expired deadline, cancelled or miscorrelated attempt fails closed.
+Session lookup similarly distinguishes an absent exact row from malformed,
+duplicate or uncertain observations. Reuse of the existing static stock
+error codec does not approve any new HTTP error, token or migration policy.
+The CI-compatible legacy token profile remains CI-only; production token
+storage and migration, provider use and integration are separate work.
+
+Seven scalar `#[total]` predicates are called by the reducer and have
+corresponding proof tactics. Hosted checks target the production and test
+theorem owners for 24 mutations, two equivalent guards and clean/restored
+native positives. The dedicated native self-check independently pins
+all 20 names (15 existing, five new decisions), cross-checks the declared
+source inventory, and rejects 12 corrupt report/name/count/exit controls.
+The diagnostic checker retains its 12 corrupt output/exit controls.
+The five new test groups exercise decisions and the independent
+fixture compares eighteen fixed synthetic numeric outcomes and cleanup
+codes, including six interrupted write/commit anti-downgrade cases. The
+graph gate requires the same original `src/flow.rt` input in the three
+selected production/test/linked theorem actions and selected test
+contracts action, with finite detach, duplicate and generated-source
+controls. It is scoped to the named graph roles and exact relationships;
+it does not establish full source inventory or native publication-byte
+provenance. These finite/scalar controls are not an end-to-end state-machine theorem,
+a proof of external cryptography, a durability guarantee, actual
+authentication, a serving route or a performance/compatibility benchmark.

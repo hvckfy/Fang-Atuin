@@ -16,3 +16,11 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as policy-decode_output_size-def
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-surrogate_scalar-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-continuation-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as policy-utf8_lead-default_tactic
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-flow_live-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-flow_unique-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-flow_absent-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-flow_user_write-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-flow_write_one-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-flow_commit-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-flow_fresh-default_tactic
