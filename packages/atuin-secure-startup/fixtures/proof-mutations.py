@@ -34,12 +34,15 @@ CASES = (
     ("probe_admitted", "{ ((identity && role_ok) && tls) && idle }", "{ (identity && tls) && idle }", "ignore role admission"),
     ("probe_admitted", "{ ((identity && role_ok) && tls) && idle }", "{ (identity && role_ok) && idle }", "ignore TLS status"),
     ("probe_admitted", "{ ((identity && role_ok) && tls) && idle }", "{ (identity && role_ok) && tls }", "ignore exact Idle"),
+    ("stock_witness_profile", "if protected { false } else { true }", "if protected { true } else { true }", "allow protected fallback to stock health"),
+    ("stock_witness_profile", "if protected { false } else { true }", "if protected { false } else { false }", "omit absent-profile stock witness"),
 )
 EQUIVALENTS = (
     ("if n == 0 { false } else { n <= maximum }", "if 0 == n { false } else { n <= maximum }"),
     ("if cancelled { false } else { ready }", "if !cancelled { ready } else { false }"),
     ("{ 1 <= capacity && capacity <= 100 }", "{ capacity <= 100 && 1 <= capacity }"),
     ("{ ((identity && role_ok) && tls) && idle }", "{ identity && (role_ok && (tls && idle)) }"),
+    ("if protected { false } else { true }", "if !protected { true } else { false }"),
 )
 
 

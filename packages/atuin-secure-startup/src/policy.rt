@@ -34,3 +34,9 @@ pub(super) fn service_capacity(capacity: usize) -> bool
 pub(super) fn probe_admitted(identity: bool, role_ok: bool, tls: bool, idle: bool) -> bool
     ensures { result ≡ (((identity && role_ok) && tls) && idle) }
 { ((identity && role_ok) && tls) && idle }
+
+// An explicitly recognized protected profile has no stock-witness fallback.
+#[total]
+pub(super) fn stock_witness_profile(protected: bool) -> bool
+    ensures { result ≡ cond protected false true }
+{ if protected { false } else { true } }
