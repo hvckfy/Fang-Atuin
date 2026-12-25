@@ -4,17 +4,19 @@ use fang_postgres::{Field, QueryResult, Session, TransactionStatus, Transport};
 use std::time::Duration;
 use super::{catalog, Error, Report};
 
-const TIMEOUT: Duration = Duration::from_secs(5);
+// Keep the fixed timeout in scalar form: the pinned compiler does not
+// admit a const-evaluated Duration without separate const_eval support.
+const TIMEOUT_SECONDS: u64 = 5;
 
 fn command<T: Transport>(db:&mut Session<T>,sql:&str,tag:&[u8],
     expected:TransactionStatus)->Result<(),Error> {
-    db.query_command_with_timeout(sql,&[],tag,expected,TIMEOUT).map_err(|_|Error::Backend)?;
+    db.query_command_with_timeout(sql,&[],tag,expected,Duration::from_secs(TIMEOUT_SECONDS)).map_err(|_|Error::Backend)?;
     if db.transaction_status()!=Some(expected) {return Err(Error::Finish);}
     Ok(())
 }
 
 fn read<T: Transport>(db:&mut Session<T>,sql:&str)->Result<QueryResult,Error> {
-    let result=db.query_with_timeout(sql,&[],TIMEOUT).map_err(|_|Error::Backend)?;
+    let result=db.query_with_timeout(sql,&[],Duration::from_secs(TIMEOUT_SECONDS)).map_err(|_|Error::Backend)?;
     if db.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(Error::Finish);}
     Ok(result)
 }
