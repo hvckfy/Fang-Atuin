@@ -367,10 +367,19 @@ def check_graph_data(graph):
         action, _, _ = selected[name]
         inputs = input_ids(action)
         names = required_values(argv, "--contracts")
-        primary_words = [arg for arg in argv if arg.endswith(".contracts")]
-        positions = [offset for offset, arg in enumerate(argv) if arg.endswith(".contracts")]
+        step, crate = CLAIMS[name][2:4]
+        output = selected[name][2]
+        # The producer's own exact output is not an input. Its single
+        # --output selector and path were checked above. Every other
+        # .contracts word must still be a unique adjacent input selector.
+        positions = [offset for offset, arg in enumerate(argv)
+                     if arg.endswith(".contracts")
+                     and not (step == "contracts" and arg == output
+                              and offset > 0 and argv[offset - 1] == "--output")]
+        primary_words = [argv[offset] for offset in positions]
         if (len(names) != len(set(names)) or primary_words != names
-                or any(offset < 1 or argv[offset - 1] != "--contracts" for offset in positions)):
+                or any(offset < 1 or argv[offset - 1] != "--contracts" for offset in positions)
+                or (step == "contracts" and argv.count(output) != 1)):
             raise AssertionError("primary contracts must be named once as ordered adjacent --contracts values")
         if any(".contracts." in Path(arg).name for arg in argv):
             raise AssertionError("contracts side artifact must not be a command argument")
@@ -378,7 +387,6 @@ def check_graph_data(graph):
         named_primary = {exact_input(action, path) for path in names}
         if len(named_primary) != len(names) or named_primary != actual_primary:
             raise AssertionError("named and declared primary contracts disagree")
-        step, crate = CLAIMS[name][2:4]
         external = dict(standard_paths) if step in ("contracts", "theorem", "typing") else {}
         if crate in ("fang_atuin_core", "fang_atuin") and external:
             external[fang_path] = fang_owner
@@ -506,6 +514,7 @@ def graph_fixture():
                 "--checked-logic", checked, "--logic-hashes", hashes,
                 "--logic", "Rattle=external/rattle+/logic"]
         paths = [compiler, checked, hashes]
+        local_contracts = []
         if tests:
             args.append("--tests")
         if step == "theorem" and crate == "fang_atuin_core":
@@ -517,7 +526,7 @@ def graph_fixture():
             if name in ("fang_atuin_core.theorem", "fang_atuin_core.tests.linked-theorem"):
                 owner_contract = (directory + "fang_atuin_core.contracts" if not tests else
                                   directory + "fang_atuin_core.tests.contracts")
-                args += ["--contracts", owner_contract]
+                local_contracts.append(owner_contract)
                 paths += [owner_contract, owner_contract + ".below", owner_contract + ".records"]
         elif step == "contracts":
             args += ["--untracked", "src/lib.rt"]
@@ -530,7 +539,7 @@ def graph_fixture():
             paths.append(root)
             direct_contract = directory + ("fang_atuin_core.contracts" if crate == "fang_atuin"
                                            else "fang_atuin_core.tests.contracts")
-            args += ["--contracts", direct_contract]
+            local_contracts.append(direct_contract)
             paths += [direct_contract, direct_contract + ".below"]
         elif step == "typing":
             paths.append(directory + "fang_atuin_core.theorem")
@@ -555,10 +564,28 @@ def graph_fixture():
                 path = directory + "external/rattle+/library/" + dependency + "/" + dependency + ".contracts"
                 paths += [path, path + (".layouts" if step == "typing" else ".below")]
                 args += ["--contracts", path]
+            # The pinned source rules name the standard closure first,
+            # direct nonstandard dependencies next, and the producer's
+            # own contracts last for shared/linked theorems.
+            if crate in ("fang_atuin", "health_test_harness"):
+                for path in local_contracts:
+                    args += ["--contracts", path]
             if crate in ("fang_atuin_core", "fang_atuin"):
                 path = directory + "external/fang+/fang.contracts"
                 paths += [path, path + (".layouts" if step == "typing" else ".below")]
                 args += ["--contracts", path]
+            if crate == "fang_atuin_core":
+                for path in local_contracts:
+                    args += ["--contracts", path]
+        if "--antt" in args:
+            position = args.index("--antt")
+            proof_selection = args[position:position + 2]
+            del args[position:position + 2]
+            args += proof_selection
+        if step == "typing":
+            theorem = directory + "fang_atuin_core.theorem"
+            args.remove(theorem)
+            args.append(theorem)
         if "--untracked" in args:
             position = args.index("--untracked")
             final = args[position:position + 2]
@@ -727,6 +754,15 @@ def check_graph_fixtures():
             identifier = paths[path]
         bad["depSetOfFiles"][index * 2]["directArtifactIds"].append(identifier)
 
+    # A contracts producer's legitimate output passes, but not a second
+    # spelling of it as an input/argument or an invented dependency edge.
+    for index, name in ((6, "fang_atuin_core.tests.contracts"), (9, "fang_atuin_core.contracts")):
+        path = directory + name
+        refused(lambda bad, i=index, p=path: before_root(bad, i, [p]))
+        refused(lambda bad, i=index, p=path: before_root(bad, i, ["--contracts", p]))
+        refused(lambda bad, i=index, p=path: before_root(bad, i, ["--output", p]))
+        refused(lambda bad, i=index, p=path: before_root(bad, i, ["--spec", p]))
+        refused(lambda bad, i=index, p=path: append_input(bad, i, p))
     for index, (_, _, step, crate, _) in enumerate(CLAIMS.values()):
         specs = interface_specs(Path(directory), "rattle+", crate, step)
         for path, owner in specs:
