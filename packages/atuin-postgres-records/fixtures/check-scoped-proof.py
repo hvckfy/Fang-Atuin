@@ -3238,9 +3238,11 @@ def check_graph_data(graph):
             bound_direct.extend((root_name,path,exact_input(action,path,source=True)) for path in paths)
         if len(selected_logic)!=(1759 if step=="verdict" else 1749):
             raise AssertionError("wrong complete selected logical source count")
+        # Constant for this exact selected compiler; do not reconstruct 42 roots per input ID.
+        logic_prefixes = tuple(place + "/" for place in logic_root_specs(executable.parent.name, True).values())
         actual_logic = {identifier for identifier in input_ids(action)
                         if artifact_path(identifier).endswith(".antt")
-                        and artifact_path(identifier).startswith(tuple(place+"/" for place in logic_root_specs(executable.parent.name,True).values()))}
+                        and artifact_path(identifier).startswith(logic_prefixes)}
         if selected_logic!=actual_logic:
             raise AssertionError("extra or detached pinned logic source")
         logic_source_ids[name]=selected_logic
@@ -3385,6 +3387,7 @@ def check_graph_data(graph):
     hash_ids, closures = {}, {}
     logic_dir = directory / "external" / repo / "bazel"
     roots=logic_root_specs(repo,True)
+    external_logic_prefixes = tuple(place + "/" for place in roots.values())
     names=tuple(roots)
     if (len(names)!=42 or names[15]!="RattleRoutines" or names[16]!="RattleCallTable"
             or names[36]!="RattleSwapping" or names[37]!="text"
@@ -3538,7 +3541,7 @@ def check_graph_data(graph):
                                 for root,place in logic_root_specs(repo,False).items()
                                 for rel in PINNED_LOGIC_SOURCES[root]}
                 observed_logic={i for i in input_ids(producer) if artifact_path(i).endswith(".antt")
-                                and artifact_path(i).startswith(tuple(place+"/" for place in logic_root_specs(repo,True).values()))}
+                                and artifact_path(i).startswith(external_logic_prefixes)}
                 if expected_logic!=closures[False] or observed_logic!=expected_logic:
                     raise AssertionError("wrong complete external contract logical source inventory")
                 expected_outputs={identifier}
@@ -3696,7 +3699,7 @@ def check_graph_data(graph):
         source_ids={exact_input(maker,place+"/"+rel,source=True)
                     for root,place in logic_root_specs(repo,False).items() for rel in PINNED_LOGIC_SOURCES[root]}
         if source_ids!=closures[False] or {i for i in input_ids(maker) if artifact_path(i).endswith(".antt")
-                and artifact_path(i).startswith(tuple(place+"/" for place in logic_root_specs(repo,True).values()))}!=source_ids:
+                and artifact_path(i).startswith(external_logic_prefixes)}!=source_ids:
             raise AssertionError("wrong external theorem checked logical source closure")
         cache=unique_output(maker,path+".cache")
         if len(maker["outputIds"])!=2 or set(map(int,maker["outputIds"]))!={identifier,cache} or {identifier,cache}.intersection(input_ids(maker)):
@@ -4149,7 +4152,25 @@ def graph_fixture():
     return graph, by_path
 
 
-def check_graph_fixtures():
+FIXTURE_SHARDS = 4  # Hosted ubuntu-24.04; no partial-shard CLI.
+
+
+class AcceptedMutation(AssertionError):
+    """The verifier accepted a graph the control expected it to reject."""
+
+
+def require_rejected_graph(graph, change, ordinal):
+    import copy
+    bad=copy.deepcopy(graph)
+    change(bad)
+    try:
+        check_graph_data(bad)
+    except AssertionError:
+        return
+    raise AcceptedMutation(f"malformed proof graph accepted at control {ordinal}")
+
+
+def check_graph_fixture_shard(shard):
     import copy
     graph, paths = graph_fixture()
     records, makers = check_graph_data(graph)
@@ -4189,17 +4210,17 @@ def check_graph_fixtures():
     if marker in serialized or "environmentVariables" in serialized or "paramFiles" in serialized:
         raise AssertionError("nonselected content escaped scrubbed graph record")
 
-    controls=0
+    scheduled=controls=0
     def refused(change):
-        nonlocal controls
-        bad=copy.deepcopy(graph)
-        change(bad)
-        try:
-            check_graph_data(bad)
-        except AssertionError:
-            controls+=1
+        nonlocal scheduled,controls
+        ordinal=scheduled
+        scheduled+=1
+        if ordinal % FIXTURE_SHARDS != shard:
             return
-        raise AssertionError("malformed proof graph accepted")
+        require_rejected_graph(graph, change, ordinal)
+        controls+=1
+        if controls % 128 == 0:
+            print(f"Synthetic graph shard {shard}: {controls} rejected", flush=True)
 
     def params(bad,index):
         return bad["actions"][index]["paramFiles"][0]["arguments"]
@@ -4372,7 +4393,7 @@ def check_graph_fixtures():
             refused(lambda bad,p=path: producer(bad,p).__setitem__("targetId",graph["actions"][0]["targetId"]))
             refused(lambda bad,p=path,s=side: move_side(bad,p+s,compiler))
         if name in expected_local:
-            for local_name in expected_local[name]:
+            for local_name in sorted(expected_local[name]):
                 path=str(directory/local_name)
                 refused(lambda bad,i=index,p=path: remove_input(bad,i,p))
             primary=str(directory/next(value for value in expected_local[name] if value in local_names))
@@ -4452,7 +4473,7 @@ def check_graph_fixtures():
         refused(lambda bad,p=path: producer(bad,p).__setitem__("targetId",graph["actions"][0]["targetId"]))
         refused(lambda bad,p=path: producer(bad,p)["outputIds"].append(paths[p]))
         refused(lambda bad,p=path: ambiguous(bad,p))
-        for dependency in witness["declared_inputs"]:
+        for dependency in sorted(witness["declared_inputs"]):
             def remove_maker_input(bad,p=path,d=dependency):
                 action=producer(bad,p)
                 for dep in bad["depSetOfFiles"]:
@@ -4592,7 +4613,93 @@ def check_graph_fixtures():
         refused(lambda bad,p=path: producer(bad,p)["arguments"].append("--unproved=bad"))
     refused(lambda bad: bad["actions"].append(copy.deepcopy(bad["actions"][0])))
     refused(lambda bad: bad["actions"][0]["paramFiles"].append(copy.deepcopy(bad["actions"][0]["paramFiles"][0])))
-    print("Finite scoped proof graph controls rejected",controls,"malformed graphs",flush=True)
+    if controls != len(range(shard, scheduled, FIXTURE_SHARDS)) or controls == 0:
+        raise AssertionError("incomplete synthetic graph shard")
+    print(f"Synthetic graph shard {shard}: {controls} of {scheduled} controls", flush=True)
+    return shard,scheduled,controls
+
+
+def exact_fixture_receipts(receipts):
+    if (len(receipts)!=FIXTURE_SHARDS
+            or any(type(receipt) is not tuple or len(receipt)!=3
+                   or any(type(value) is not int for value in receipt) for receipt in receipts)
+            or [receipt[0] for receipt in receipts]!=list(range(FIXTURE_SHARDS))):
+        raise AssertionError("missing, competing or malformed synthetic graph shard identity")
+    total=receipts[0][1]
+    if (total<FIXTURE_SHARDS
+            or any(n!=total or passed!=len(range(shard,total,FIXTURE_SHARDS))
+                   for shard,n,passed in receipts)
+            or sum(passed for _,_,passed in receipts)!=total):
+        raise AssertionError("incomplete synthetic graph control coverage")
+    return total
+
+
+def collect_fixture_shards(worker):
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
+    # Fork on the hosted Linux runner so all workers share the same interpreter hash seed.
+    # Each worker enumerates the original controls in order and runs one residue class.
+    with ProcessPoolExecutor(max_workers=FIXTURE_SHARDS, mp_context=get_context("fork")) as executor:
+        receipts=list(executor.map(worker, range(FIXTURE_SHARDS)))
+    return exact_fixture_receipts(receipts)
+
+
+def failing_fixture_worker(shard):
+    if shard == 1:
+        raise RuntimeError("synthetic-worker-sentinel")
+    return shard,FIXTURE_SHARDS,1
+
+
+def check_fixture_runner_controls():
+    # Exercise the actual parent collector and exact receipt validator, not a
+    # competing model of them. These finite controls run before the real suite.
+    try:
+        collect_fixture_shards(failing_fixture_worker)
+    except RuntimeError as error:
+        if str(error)!="synthetic-worker-sentinel":
+            raise
+    else:
+        raise AssertionError("synthetic graph worker exception was ignored")
+
+    total=2*FIXTURE_SHARDS+1
+    good=[(shard,total,len(range(shard,total,FIXTURE_SHARDS)))
+          for shard in range(FIXTURE_SHARDS)]
+    if exact_fixture_receipts(good)!=total:
+        raise AssertionError("valid complete synthetic graph receipts rejected")
+    bad_receipts=(
+        good[:-1],                            # missing receipt
+        good+[good[-1]],                      # extra receipt
+        [good[0],good[0],*good[2:]],           # repeated identity
+        [good[1],good[0],*good[2:]],           # wrong ordered identity
+        [(FIXTURE_SHARDS,total,good[0][2]),*good[1:]],  # foreign identity
+        [(0,total+1,good[0][2]),*good[1:]],     # different scheduled total
+        [(0,total,good[0][2]-1),*good[1:]],     # missing rejection
+        [(0,total,good[0][2]-1),(1,total,good[1][2]+1),*good[2:]], # sum alone is insufficient
+        [(True,total,good[0][2]),*good[1:]],    # bool is not an integer identity
+    )
+    for receipts in bad_receipts:
+        try:
+            exact_fixture_receipts(receipts)
+        except AssertionError:
+            continue
+        raise AssertionError("invalid synthetic graph receipts accepted")
+
+    # A legitimate no-op on a fresh known-good full graph must be accepted by
+    # the verifier and, therefore, be a hard failure of the negative runner.
+    graph,_=graph_fixture()
+    try:
+        require_rejected_graph(graph,lambda bad: None,0)
+    except AcceptedMutation:
+        pass
+    else:
+        raise AssertionError("accepted no-op mutation was silently counted as rejected")
+    print(f"Synthetic graph runner controls: worker exception, {len(bad_receipts)} invalid receipts, accepted no-op hard failure", flush=True)
+
+
+def check_graph_fixtures():
+    check_fixture_runner_controls()
+    total=collect_fixture_shards(check_graph_fixture_shard)
+    print("Finite scoped proof graph controls rejected",total,"malformed graphs",flush=True)
 
 
 if __name__ == "__main__":
