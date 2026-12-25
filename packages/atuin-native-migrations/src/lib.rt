@@ -5,6 +5,7 @@
 //! selection from callers, real database credentials or automatic replay.
 mod catalog;
 mod final_catalog;
+mod protected_catalog;
 mod historical;
 mod policy;
 mod sources;
@@ -101,6 +102,62 @@ pub fn verify_final_pinned<T: Transport>(
         return Err(Error::UnexpectedFinalReport);
     }
     Ok(())
+}
+
+/// Explicit, separate owner-only readiness profile for the newly initialized
+/// protected v1 sidecar. This cannot select stock compatibility or a profile
+/// upgrade; there is no automatic/default fallback.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProtectedOwnerProfile { FreshProtectedV1 }
+
+/// Observe the fully composed protected owner profile under the same exact
+/// 22-entry read-only SQLx lock and overall cancellation/deadline as ordinary
+/// final readiness. The dedicated authenticated owner session is consumed;
+/// no migration, DDL, token/password/digest selection, service grants or
+/// listener is authorized. The caller must enforce maintenance exclusion.
+/// The original verify_final_pinned still refuses the protected FK/trigger
+/// links. Success is only a pre-service owner observation, never reusable
+/// authority for a later service process or a protected data operation.
+pub fn verify_final_protected_pinned<T: Transport>(
+    session: Session<T>, scope: &Scope<'_>, profile: ProtectedOwnerProfile,
+    timeout: Duration, cancelled: &AtomicBool) -> Result<(), Error> {
+    let checks = match profile {
+        ProtectedOwnerProfile::FreshProtectedV1 => final_catalog::PROTECTED_CHECKS,
+    };
+    let started = Instant::now();
+    let source = sources::Sources::pinned();
+    let migrations = source.reviewed();
+    let plan = TrustedPlan::from_reviewed_sources(&migrations, 22, 22,
+        LedgerStart::Existing, checks).map_err(Error::Plan)?;
+    let report = adapter::apply(session, scope, &plan, timeout, cancelled).map_err(Error::Apply)?;
+    if cancelled.load(Ordering::Acquire) { return Err(Error::FinalObservationCancelled); }
+    if started.elapsed() >= timeout { return Err(Error::FinalObservationExpired); }
+    if !policy::ready_report(report.confirmed_prefix, report.created_ledger) {
+        return Err(Error::UnexpectedFinalReport);
+    }
+    Ok(())
+}
+
+#[test]
+fn separate_protected_final_readiness_plan_preserves_stock_checks() {
+    let checks=final_catalog::PROTECTED_CHECKS;
+    let stock=final_catalog::CHECKS;
+    assert_eq!(stock.len(),7);
+    assert_eq!(checks.len(),10);
+    for index in 0..6 { assert_eq!(checks[index],stock[index]); }
+    assert_eq!(checks[6],protected_catalog::PUBLIC_EFFECTS);
+    assert_ne!(checks[6],stock[6]);
+    assert_eq!(checks[7],protected_catalog::SIDECAR);
+    assert_eq!(checks[8],protected_catalog::STOCK_OWNER_ONLY);
+    assert_eq!(checks[9],protected_catalog::MARKER_AND_SCOPE);
+    let source=sources::Sources::pinned();
+    let migrations=source.reviewed();
+    assert!(TrustedPlan::from_reviewed_sources(&migrations,22,22,
+        LedgerStart::Existing,checks).is_ok());
+    // Existing proven report guard is shared, not weakened or duplicated.
+    assert!(!policy::ready_report(22,true));
+    assert!(!policy::ready_report(21,false));
+    assert!(policy::ready_report(22,false));
 }
 
 /// Metadata-only exact pinned inspection for explicit reconciliation.

@@ -1,0 +1,163 @@
+name: Disposable protected PostgreSQL owner readiness
+
+on:
+  pull_request:
+    paths:
+      - 'packages/atuin-native-migrations/**'
+      - 'packages/atuin-protected-auth-schema/**'
+      - 'packages/atuin-postgres-schema/**'
+      - 'fixtures/sqlx-oracle/**'
+      - '.github/workflows/protected-postgres-startup.yml'
+      - '.github/workflows/proof-cache.yml'
+      - '.bazelversion'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/atuin-native-migrations/**'
+      - 'packages/atuin-protected-auth-schema/**'
+      - 'packages/atuin-postgres-schema/**'
+      - 'fixtures/sqlx-oracle/**'
+      - '.github/workflows/protected-postgres-startup.yml'
+      - '.github/workflows/proof-cache.yml'
+      - '.bazelversion'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: protected-owner-readiness-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  owner-readiness:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      PROTECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      PROTECTED_BASE: ${{ github.event.pull_request.base.sha || '' }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: atuinsh/atuin
+          ref: d57805f70157da858c3d7fb6644315cc7720f1dc
+          path: atuin-reference
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: hvckfy/Rattle-Fang
+          ref: 40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7
+          path: fang-native-reference
+          persist-credentials: false
+      - name: Verify exact candidate, original profile and protected selector sources
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PROTECTED_HEAD"
+          test "$(cat .bazelversion)" = 9.3.1
+          cmp .bazelversion packages/atuin-native-migrations/.bazelversion
+          test "$(git -C atuin-reference rev-parse HEAD)" = d57805f70157da858c3d7fb6644315cc7720f1dc
+          test "$(git -C atuin-reference hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
+          test "$(git -C fang-native-reference rev-parse HEAD)" = 40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7
+          test "$(git -C fang-native-reference rev-parse HEAD^{tree})" = a8b186d3c99d0a3793769f4119cf51c17eb6a4d8
+          test "$(grep -Fc '    commit = "40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7",' packages/atuin-native-migrations/MODULE.bazel)" = 3
+          python3 -I fixtures/sqlx-oracle/verify-source-alignment.py atuin-reference . "$PROTECTED_HEAD"
+          python3 -I packages/atuin-native-migrations/fixtures/verify_embedded.py . atuin-reference
+          umask 077
+          mkdir "$RUNNER_TEMP/protected-owner-evidence"
+          python3 -I packages/atuin-native-migrations/fixtures/check_protected_source.py --out "$RUNNER_TEMP/protected-owner-evidence/selector-source.json"
+          python3 -I packages/atuin-native-migrations/fixtures/check_protected_faces.py --self-test
+          python3 -I packages/atuin-native-migrations/fixtures/check_protected_native.py --self-test
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
+      - name: Reuse checked toolchain proofs
+        run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
+      - name: Compile actual native readiness and verify configured source faces
+        working-directory: packages/atuin-native-migrations
+        run: |
+          set -euo pipefail
+          test "$(bazel --version)" = "bazel 9.3.1"
+          test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+          test "$(git -C "$RATTLE_WORKSPACE" rev-parse HEAD)" = "$RATTLE_COMMIT"
+          test "$(git -C "$RATTLE_WORKSPACE" rev-parse 'HEAD^{tree}')" = "9493ee9075eac51400db09d3dbdb5c37357a0a0f"
+          test "$(sha256sum "$RATTLE_WORKSPACE/build/rattle" | cut -d' ' -f1)" = f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
+          flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --color=no --curses=no
+            '--remote_download_regex=^bazel-out/[^/]+/bin/(atuin_native_migrations[.]theorem|protected_owner_fixture([.]theorem|[.]verdict)?|external/rattle[+]/rattle)$')
+          bazel build "${flags[@]}" //:atuin_native_migrations //:protected_owner_fixture
+          output_base="$(bazel info "${flags[@]}" output_base)"
+          python3 -I fixtures/check_protected_faces.py --reference "$GITHUB_WORKSPACE/fang-native-reference" \
+            --output-base "$output_base" --out "$RUNNER_TEMP/protected-owner-evidence/source-faces.json"
+          bazel test "${flags[@]}" --nocache_test_results --test_output=all //:migration_test 2>&1 | tee "$RUNNER_TEMP/protected-owner-native.log"
+          python3 -I fixtures/check_protected_native.py --log "$RUNNER_TEMP/protected-owner-native.log" \
+            --out "$RUNNER_TEMP/protected-owner-evidence/native-tests.json"
+          bazel aquery "${flags[@]}" --output=jsonproto --include_commandline=true --include_artifacts=true --include_param_files=true \
+            'mnemonic("RattleTheorem|RattleContracts|RattleTyping|RattleVerdict|RattlePublish|RattleLogic|Genrule|Action",deps(//:atuin_native_migrations + //:migration_test_harness + //:protected_owner_fixture))' \
+            > "$RUNNER_TEMP/protected-owner-graph.json"
+          python3 -I fixtures/check_protected_graph.py --graph "$RUNNER_TEMP/protected-owner-graph.json" \
+            --out "$RUNNER_TEMP/protected-owner-evidence/proof-graph.json"
+          for verdict in bazel-bin/migration_test_harness.verdict.axioms bazel-bin/protected_owner_fixture.verdict.axioms; do
+            if test -e "$verdict"; then test -f "$verdict" && test ! -s "$verdict"; fi
+          done
+          sha256sum bazel-bin/protected_owner_fixture > "$RUNNER_TEMP/protected-owner-evidence/binary-sha256.txt"
+      - name: Retain scoped proof and source evidence before disposable data exists
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: protected-owner-proof-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/protected-owner-evidence/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Start exact disposable PG17.6 owner readiness backend
+        env:
+          POSTGRES_IMAGE: postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/fang-atuin-protected-startup"
+          mkdir "$dir"
+          docker pull "$POSTGRES_IMAGE"
+          docker run --detach --cidfile "$dir/pg.cid" --name fang-atuin-protected-startup-pg \
+            --publish 127.0.0.1:15442:5432 \
+            -e POSTGRES_USER=fang_protected_startup_admin -e POSTGRES_DB=postgres \
+            -e POSTGRES_HOST_AUTH_METHOD=trust "$POSTGRES_IMAGE"
+          timeout 90 bash -c 'until docker exec fang-atuin-protected-startup-pg pg_isready -h 127.0.0.1 -U fang_protected_startup_admin -d postgres; do sleep 1; done'
+          test "$(docker exec fang-atuin-protected-startup-pg psql -X -U fang_protected_startup_admin -d postgres -Atc 'SHOW server_version_num')" = 170006
+      - name: Exercise actual protected and original owner admission without writes
+        env:
+          FANG_ATUIN_DISPOSABLE_PROTECTED_STARTUP: 'yes'
+        working-directory: packages/atuin-native-migrations
+        run: |
+          set -euo pipefail
+          sha256sum --check "$RUNNER_TEMP/protected-owner-evidence/binary-sha256.txt"
+          timeout 12m python3 -I fixtures/protected_owner_backend.py | tee "$RUNNER_TEMP/protected-owner-runtime.txt"
+      - name: Retain redacted fixed owner-readiness case summary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: protected-owner-runtime-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/protected-owner-runtime.txt
+          if-no-files-found: error
+          retention-days: 30
+      - name: Delete only this run's disposable backend
+        if: always()
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/fang-atuin-protected-startup"
+          if test -f "$dir/pg.cid" && test ! -L "$dir/pg.cid"; then
+            cid="$(cat "$dir/pg.cid")"
+            [[ "$cid" =~ ^[0-9a-f]{64}$ ]]
+            test "$(docker inspect --format '{{.Name}}' "$cid")" = /fang-atuin-protected-startup-pg
+            docker rm -f "$cid" >/dev/null
+            rm "$dir/pg.cid"
+          fi
+          if test -d "$dir" && test ! -L "$dir"; then rmdir "$dir"; fi
