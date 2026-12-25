@@ -426,13 +426,91 @@ def verify_mutation_openssl_source(work,transcript_root):
         source_file(root,"pgp-status.txt",16384),source_file(root,"BUILD.bazel",4096))
 
 
+# Diagnose only an already-refused success footer. This never contributes
+# acceptance, never logs raw rows, and names only bounded static families.
+def positive_footer_refusal(name,lines,terminals):
+    stage=name if name in POSITIVE_STAGES else "other"
+    exact="0" if not terminals else ("1" if len(terminals)==1 else "2+")
+    prefix_count=0
+    for line in lines:
+        if line.startswith("INFO: Build completed successfully") and not FLOW_SUCCESS.fullmatch(line):
+            prefix_count=min(prefix_count+1,DIAGNOSTIC_LIMIT+1)
+    def bounded(value):
+        return str(value) if value<=DIAGNOSTIC_LIMIT else str(DIAGNOSTIC_LIMIT)+"+"
+    if terminals:
+        tail=lines[terminals[-1]+1:]
+        mode="after-last-exact"
+    else:
+        # With no exact footer, a fixed-size suffix can classify a possible
+        # formatter difference, but is never interpreted as acceptance.
+        tail=lines[-8:]
+        mode="last-eight"
+    shapes={}
+    count=0
+    for line in tail:
+        if not line.strip():continue
+        count=min(count+1,DIAGNOSTIC_LIMIT+1)
+        if count>DIAGNOSTIC_LIMIT:continue
+        if line=="INFO: ":family="info-empty-exact"
+        elif line=="INFO:":family="info-empty-no-space"
+        elif line.startswith("INFO:") and not line[len("INFO:"):].strip():family="info-empty-other"
+        elif FLOW_SUCCESS.fullmatch(line):family="exact-success-footer"
+        elif line.startswith("INFO: Build completed successfully"):family="success-prefix-noncanonical"
+        else:family=refused_shape(line)
+        shapes[family]=shapes.get(family,0)+1
+    summary=",".join(family+":"+str(shapes[family]) for family in sorted(shapes)) or "none"
+    return ("FANG_AUTH_PROOF_POSITIVE_FOOTER_REFUSED stage="+stage+" exact_footers="+exact
+            +" malformed_success_prefix="+bounded(prefix_count)+" tail_mode="+mode
+            +" nonblank="+bounded(count)+" shapes="+summary)
+
+
+def footer_diagnostic_controls():
+    from types import SimpleNamespace
+    marker="PRIVATE_SYNTHETIC_FOOTER_CANARY_NEVERSHARE"
+    footer="INFO: Build completed successfully, 1 total action"
+    # Preserve the old positive and the old refusal predicate exactly.
+    require_success(SimpleNamespace(returncode=0,stdout=footer+"\n\n"),"equivalent")
+    cases=(
+        (footer+"\nINFO: \n","1","0","after-last-exact","1","info-empty-exact:1"),
+        (footer+"\nINFO:\n","1","0","after-last-exact","1","info-empty-no-space:1"),
+        (footer+"\nINFO:  \n","1","0","after-last-exact","1","info-empty-other:1"),
+        (footer+"\nINFO: \nINFO: \n","1","0","after-last-exact","2","info-empty-exact:2"),
+        (footer+"\n"+footer+"\n","2+","0","after-last-exact","0","none"),
+        (footer+" \n","0","1","last-eight","1","success-prefix-noncanonical:1"),
+        ("opaque:"+marker+"\n","0","0","last-eight","1","unknown:1"),
+        (footer+"\n[1 / 1] no actions running\n","1","0","after-last-exact","1","progress-other:1"),
+        (footer+"\nERROR: "+marker+"\n","1","0","after-last-exact","1","error:1"),
+        (footer+"\n\x1b[31m"+marker+"\n","1","0","after-last-exact","1","control-byte:1"),
+        (footer+"\n"+marker*300+"\n","1","0","after-last-exact","1","oversize:1"),
+    )
+    for output,exact,malformed,mode,count,shapes in cases:
+        expected=("FANG_AUTH_PROOF_POSITIVE_FOOTER_REFUSED stage=equivalent exact_footers="+exact
+                  +" malformed_success_prefix="+malformed+" tail_mode="+mode
+                  +" nonblank="+count+" shapes="+shapes)
+        try:require_success(SimpleNamespace(returncode=0,stdout=output),"equivalent")
+        except SystemExit as failure:
+            if str(failure)!=expected or marker in str(failure):
+                raise AssertionError("positive footer diagnostic privacy/shape control refused") from None
+        else:raise AssertionError("corrupt positive footer accepted")
+    # Explicit bound and unknown-stage redaction without logging a hash or row.
+    large=footer+"\n"+("opaque:"+marker+"\n")*(DIAGNOSTIC_LIMIT+33)
+    try:require_success(SimpleNamespace(returncode=0,stdout=large),marker)
+    except SystemExit as failure:
+        expected=("FANG_AUTH_PROOF_POSITIVE_FOOTER_REFUSED stage=other exact_footers=1"
+                  +" malformed_success_prefix=0 tail_mode=after-last-exact nonblank=256+ shapes=unknown:256")
+        if str(failure)!=expected or marker in str(failure):
+            raise AssertionError("positive footer diagnostic bound control refused") from None
+    else:raise AssertionError("oversized positive footer suffix accepted")
+    return len(cases)+1
+
+
 def require_success(run, name, work=None):
     if run.returncode != 0:
         raise SystemExit("positive fixture theorem failed: "+name)
     lines=run.stdout.splitlines()
     terminals=[i for i,line in enumerate(lines) if FLOW_SUCCESS.fullmatch(line)]
     if len(terminals)!=1 or any(rest.strip() for rest in lines[terminals[0]+1:]):
-        raise SystemExit("wrong exact positive fixture theorem footer")
+        raise SystemExit(positive_footer_refusal(name,lines,terminals))
     rejected=[(i,line) for i,line in enumerate(lines) if i!=terminals[0] and not flow_ordinary(line)]
     if rejected:
         transcript=candidate_openssl_source_block(rejected,name,os.environ["MODE"])
@@ -664,6 +742,8 @@ def raw_controls(source):
     print("Fixture theorem log controls: three positive patterns, sixteen negative-log corruptions and five positive-log corruptions",flush=True)
     diagnostics=diagnostic_controls()
     print("Positive theorem log diagnostics: "+str(diagnostics)+" exact privacy/shape controls passed",flush=True)
+    footers=footer_diagnostic_controls()
+    print("Positive theorem footer diagnostics: "+str(footers)+" exact privacy/shape controls passed; no acceptance change",flush=True)
     transcript=source_transcript_controls(rows,name,source)
     metadata=source_metadata_controls()
     file_controls=source_file_controls()
