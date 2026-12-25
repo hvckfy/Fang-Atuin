@@ -113,7 +113,11 @@ fn actual_bounded_body_and_chunked_decoding() {
     // before handler entry. This is not a local route's status choice.
     let reject = fixture(|_, _| panic!("transport rejection entered extractor"));
     let too_large = b"POST /fixture HTTP/1.1\r\nHost:x\r\nContent-Type: application/json\r\nContent-Length: 65537\r\n\r\n";
-    assert!(exchange(&reject, too_large).unwrap().starts_with(b"HTTP/1.1 413 "));
+    // Fang's parser rejection serializer deliberately uses HTTP/1.0
+    // and closes, even for an HTTP/1.1 request. Check the exact redacted
+    // fixed response rather than attributing 413 to a route.
+    assert!(exchange(&reject, too_large).unwrap().as_slice() ==
+        b"HTTP/1.0 413 Content Too Large\r\nConnection: close\r\nContent-Length: 18\r\n\r\nContent Too Large\n");
 }
 
 #[test]
@@ -173,5 +177,8 @@ fn actual_authorization_fields_and_transport_boundary() {
     });
     let reject = fixture(|_, _| panic!("invalid header reached token extractor"));
     let invalid = buffered(b"Authorization: Token \xff\r\n", b"");
-    assert!(exchange(&reject, invalid.as_slice()).unwrap().starts_with(b"HTTP/1.1 400 "));
+    // The pinned parser error path is HTTP/1.0, closes, and cannot
+    // reflect the malformed Authorization value in its fixed response.
+    assert!(exchange(&reject, invalid.as_slice()).unwrap().as_slice() ==
+        b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n");
 }
