@@ -3,7 +3,8 @@
 //! Bounded atomic insert only. A caller supplies authorized scope and an
 //! independently reviewed UUIDv7 source; this is not auth or a generator.
 use atuin_record_codec::Record;
-use fang_postgres::{Field, Parameter, QueryResult, Session, TransactionStatus, Transport};
+use fang_postgres::{CountedSessionOperations, DmlPolicy, Field, Parameter, QueryResult, Session, SessionOperations, TransactionStatus, Transport};
+use std::time::Duration;
 use super::policy;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -78,6 +79,25 @@ pub(super) fn prepared_ids<S:InternalUuidV7Source>(source:&mut S,count:usize,can
     }
     check_cancelled(cancelled)?;
     Ok(ids)
+}
+
+/// Owned, single-consumption batch after caller-authorized scope, typed record
+/// admission and internal IDs. Retain no session, transport, allocator source,
+/// cancellation pointer or raw body. Logical typed bounds are not an RSS claim.
+pub struct PreparedRecordWrite {
+    scope: WriteScope,
+    records: Vec<Record>,
+    ids: Vec<[u8;16]>,
+}
+
+/// Prepare before obtaining a database owner. The supplied records come from
+/// the existing bounded codec or Record::from_parts. This is not body
+/// admission, UUID generation policy, or authentication. Failure consumes the
+/// supplied batch; no partial batch is returned and nothing touches a session.
+pub fn prepare_record_write<S:InternalUuidV7Source>(scope:WriteScope, records:Vec<Record>,
+    source:&mut S,cancelled:&AtomicBool)->Result<PreparedRecordWrite,WriteError> {
+    let ids=prepared_ids(source,records.len(),cancelled)?;
+    Ok(PreparedRecordWrite{scope,records,ids})
 }
 
 // No submitted value is interpolated into SQL. The existing PostgreSQL
@@ -243,5 +263,176 @@ pub fn add_records<T:Transport,S:InternalUuidV7Source>(db:&mut Session<T>,scope:
             Ok(report)
         }
         Err(error)=>{rollback(db)?; Err(error)}
+    }
+}
+
+// Scoped execution shares the old fixed SQL and typed record bounds, but
+// never uses the legacy QueryResult projection to acknowledge a command.
+#[derive(Clone,Copy)]
+pub struct ScopedWriteTimeout {duration:Duration}
+
+impl ScopedWriteTimeout {
+    pub fn from_millis(millis:u64)->Option<Self> {
+        if !policy::scoped_timeout_millis(millis) {return None;}
+        Some(Self{duration:Duration::from_millis(millis)})
+    }
+    pub(super) fn duration(&self)->Duration {self.duration}
+}
+
+pub(super) fn command_scoped<S:SessionOperations>(db:&mut S,sql:&str,tag:&[u8],
+    expected:TransactionStatus,timeout:ScopedWriteTimeout)->Result<(),WriteError> {
+    let result=db.query_command_with_timeout(sql,&[],tag,expected,timeout.duration)
+        .map_err(|_| WriteError::Backend)?;
+    if result.command.as_slice()!=tag || result.status!=expected || db.transaction_status()!=Some(expected) {
+        return Err(WriteError::Finish);
+    }
+    Ok(())
+}
+
+pub(super) fn rollback_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout)->Result<(),WriteError> {
+    match db.transaction_status() {
+        Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>(),
+        _=>return Err(WriteError::Finish),
+    }
+    command_scoped(db,"ROLLBACK",b"ROLLBACK",TransactionStatus::Idle,timeout)
+        .map_err(|_| WriteError::Finish)
+}
+
+pub(super) fn begin_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout)->Result<(),WriteError> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
+    match command_scoped(db,"BEGIN",b"BEGIN",TransactionStatus::InTransaction,timeout) {
+        Ok(())=>Ok(()),
+        Err(error)=>match db.transaction_status() {
+            Some(TransactionStatus::Idle)=>Err(error),
+            Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>{
+                rollback_scoped(db,timeout)?;
+                Err(error)
+            },
+            None=>Err(WriteError::Finish),
+        },
+    }
+}
+
+// Any error after invoking declared COMMIT is unknown, even when a direct
+// session reports synchronized Idle or an attempted rollback succeeds.
+// Never retry. The concrete lease implementation retires transport on failed
+// declared COMMIT, keeping the charge until the caller disposes of the owner.
+pub(super) fn commit_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout)->Result<(),WriteError> {
+    if db.transaction_status()==Some(TransactionStatus::InTransaction)
+        && command_scoped(db,"COMMIT",b"COMMIT",TransactionStatus::Idle,timeout).is_ok() {return Ok(());}
+    match db.transaction_status() {
+        Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>{let _=rollback_scoped(db,timeout);}
+        _=>(),
+    }
+    Err(WriteError::CommitUnknown)
+}
+
+fn query_scoped<S:SessionOperations>(db:&mut S,sql:&str,params:&[Parameter<'_>],
+    timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<QueryResult,WriteError> {
+    check_cancelled(cancelled)?;
+    let result=db.query_with_timeout(sql,params,timeout.duration).map_err(|_| WriteError::Backend)?;
+    if db.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(WriteError::Finish);}
+    Ok(result)
+}
+
+pub(super) fn configure_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout,
+    cancelled:&AtomicBool)->Result<(),WriteError> {
+    for sql in ["SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE",
+        "SET LOCAL search_path TO pg_catalog","SET LOCAL row_security TO off"] {
+        check_cancelled(cancelled)?;
+        command_scoped(db,sql,b"SET",TransactionStatus::InTransaction,timeout)?;
+    }
+    let settings=query_scoped(db,"SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')",
+        &[],timeout,cancelled)?;
+    if settings.command.as_slice()!=b"SELECT 1" || settings.columns.len()!=4
+        || !settings.columns.iter().all(|c| c.name.as_slice()==b"current_setting" && c.oid==25) {
+        return Err(WriteError::Finish);
+    }
+    match settings.rows.as_slice() {
+        [row]=>match row.as_slice() {
+            [Field::Text(iso),Field::Text(readonly),Field::Text(path),Field::Text(rls)]
+                if iso.as_slice()==b"read committed" && readonly.as_slice()==b"off"
+                    && path.as_slice()==b"pg_catalog" && rls.as_slice()==b"off"=>Ok(()),
+            _=>Err(WriteError::Finish),
+        },
+        _=>Err(WriteError::Finish),
+    }
+}
+
+fn collision_scoped<S:SessionOperations>(db:&mut S,id:&[u8;16],timeout:ScopedWriteTimeout,
+    cancelled:&AtomicBool)->Result<bool,WriteError> {
+    let result=query_scoped(db,COLLISION_SQL,&[Parameter::Bytes(id)],timeout,cancelled)?;
+    if result.command.as_slice()!=b"SELECT 1" || result.columns.len()!=1
+        || result.columns[0].name.as_slice()!=b"present" || result.columns[0].oid!=16 {
+        return Err(WriteError::UnexpectedResult);
+    }
+    match result.rows.as_slice() {
+        [row]=>match row.as_slice() {
+            [Field::Bool(present)]=>Ok(*present),
+            _=>Err(WriteError::UnexpectedResult),
+        },
+        _=>Err(WriteError::UnexpectedResult),
+    }
+}
+
+fn insert_scoped<S:CountedSessionOperations>(db:&mut S,scope:WriteScope,id:&[u8;16],
+    record:&Record,timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<bool,WriteError> {
+    if collision_scoped(db,id,timeout,cancelled)? {return Err(WriteError::IdCollision);}
+    let version=text(record.version())?;
+    let tag=text(record.tag())?;
+    let data=text(record.ciphertext())?;
+    let cek=text(record.content_key())?;
+    check_cancelled(cancelled)?;
+    let result=db.query_dml_with_timeout(INSERT_SQL,&[Parameter::Bytes(id),Parameter::Bytes(record.id()),
+        Parameter::Bytes(record.host()),Parameter::I64(record.idx()),Parameter::I64(record.timestamp()),
+        Parameter::Text(version),Parameter::Text(tag),Parameter::Text(data),Parameter::Text(cek),
+        Parameter::I64(scope.user_id)],DmlPolicy::InsertOne,TransactionStatus::InTransaction,timeout.duration)
+        .map_err(|_| WriteError::Backend)?;
+    if result.status!=TransactionStatus::InTransaction || db.transaction_status()!=Some(TransactionStatus::InTransaction) {
+        return Err(WriteError::Finish);
+    }
+    let did_insert=match result.affected_rows {0=>false,1=>true,_=>return Err(WriteError::UnexpectedResult)};
+    if !did_insert && collision_scoped(db,id,timeout,cancelled)? {return Err(WriteError::IdCollision);}
+    Ok(did_insert)
+}
+
+fn inside_scoped<S:CountedSessionOperations>(db:&mut S,scope:WriteScope,ids:&[[u8;16]],
+    records:&[Record],timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<WriteReport,WriteError> {
+    configure_scoped(db,timeout,cancelled)?;
+    let mut report=WriteReport{inserted:0,duplicates:0};
+    for (id,record) in ids.iter().zip(records.iter()) {
+        if insert_scoped(db,scope,id,record,timeout,cancelled)? {report.inserted+=1;}
+        else {report.duplicates+=1;}
+    }
+    if !policy::write_partition(records.len(),report.inserted,report.duplicates) {
+        return Err(WriteError::UnexpectedResult);
+    }
+    check_cancelled(cancelled)?;
+    Ok(report)
+}
+
+/// Consume an independently prepared owned batch through a caller-owned
+/// concrete Session or exclusive lease. Per-operation timeout only; no
+/// acquisition, borrowed/raw owner, implicit reset, replay or authentication.
+/// On Finish or CommitUnknown discard the owner, regardless of reported
+/// state. Cancellation is cooperative at checks before sending COMMIT.
+pub fn add_prepared_records_scoped<S:CountedSessionOperations>(db:&mut S,
+    batch:PreparedRecordWrite,timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<WriteReport,WriteError> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
+    check_cancelled(cancelled)?;
+    let PreparedRecordWrite{scope,records,ids}=batch;
+    if ids.len()!=records.len() || !policy::write_count(records.len()) {
+        return Err(WriteError::UnexpectedResult);
+    }
+    if records.is_empty() {return Ok(WriteReport{inserted:0,duplicates:0});}
+    check_cancelled(cancelled)?;
+    begin_scoped(db,timeout)?;
+    match inside_scoped(db,scope,&ids,&records,timeout,cancelled) {
+        Ok(report)=>{
+            if check_cancelled(cancelled).is_err() {rollback_scoped(db,timeout)?;return Err(WriteError::Cancelled);}
+            commit_scoped(db,timeout)?;
+            Ok(report)
+        },
+        Err(error)=>{rollback_scoped(db,timeout)?;Err(error)},
     }
 }

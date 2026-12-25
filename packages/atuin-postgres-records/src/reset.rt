@@ -2,9 +2,9 @@
 
 //! Explicit single-user store reset only. No account deletion, history or
 //! session mutations, authorization, HTTP route, or deployment startup hook.
-use fang_postgres::{Parameter, QueryResult, Session, TransactionStatus, Transport};
+use fang_postgres::{CountedSessionOperations, DmlPolicy, Parameter, QueryResult, Session, TransactionStatus, Transport};
 use std::sync::atomic::AtomicBool;
-use super::{policy,write,WriteError};
+use super::{policy,write,ScopedWriteTimeout,WriteError};
 
 /// A separately authorized destructive scope. Caller must independently
 /// authenticate the user and obtain reset permission, not merely permission
@@ -79,4 +79,41 @@ pub fn reset_store<T:Transport>(db:&mut Session<T>,scope:StoreResetScope,cancell
         }
         Err(error)=>{write::rollback(db)?; Err(error)}
     }
+}
+
+// One explicit user-bound DELETE under the existing trusted reset scope.
+// Strict counted DML admits only a canonical u64 and genuine NoData/T.
+// Keep the result private until exact COMMIT/I; no account/history/session
+// writes, retries or implicit lease release. Discard on Finish/CommitUnknown.
+pub fn reset_store_scoped<S:CountedSessionOperations>(db:&mut S,scope:StoreResetScope,
+    timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<StoreResetReport,WriteError> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
+    write::check_cancelled(cancelled)?;
+    write::begin_scoped(db,timeout)?;
+    let answer=reset_inside_scoped(db,scope,timeout,cancelled);
+    match answer {
+        Ok(report)=>{
+            if write::check_cancelled(cancelled).is_err() {
+                write::rollback_scoped(db,timeout)?;
+                return Err(WriteError::Cancelled);
+            }
+            write::commit_scoped(db,timeout)?;
+            Ok(report)
+        },
+        Err(error)=>{write::rollback_scoped(db,timeout)?;Err(error)},
+    }
+}
+
+fn reset_inside_scoped<S:CountedSessionOperations>(db:&mut S,scope:StoreResetScope,
+    timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<StoreResetReport,WriteError> {
+    write::configure_scoped(db,timeout,cancelled)?;
+    write::check_cancelled(cancelled)?;
+    let result=db.query_dml_with_timeout(DELETE_SQL,&[Parameter::I64(scope.user_id)],
+        DmlPolicy::Delete{minimum:0,maximum:u64::MAX},TransactionStatus::InTransaction,timeout.duration())
+        .map_err(|_| WriteError::Backend)?;
+    if result.status!=TransactionStatus::InTransaction || db.transaction_status()!=Some(TransactionStatus::InTransaction) {
+        return Err(WriteError::Finish);
+    }
+    write::check_cancelled(cancelled)?;
+    Ok(StoreResetReport{deleted:result.affected_rows})
 }

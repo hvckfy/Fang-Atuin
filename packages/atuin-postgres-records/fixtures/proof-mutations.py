@@ -37,11 +37,16 @@ cases = [
     ("scoped_timeout_millis", b"{ 1 <= millis && millis <= 60000 }", b"{ 1 < millis && millis <= 60000 }"),
     ("scoped_timeout_millis", b"{ 1 <= millis && millis <= 60000 }", b"{ 1 <= millis && millis < 60000 }"),
     ("scoped_timeout_millis", b"{ 1 <= millis && millis <= 60000 }", b"{ 1 <= millis && millis <= 60001 }"),
+    ("write_partition", b"count <= 128 && (inserted as u128 + duplicates as u128) == count as u128", b"count <= 129 && (inserted as u128 + duplicates as u128) == count as u128"),
+    ("write_partition", b"count <= 128 && (inserted as u128 + duplicates as u128) == count as u128", b"count < 128 && (inserted as u128 + duplicates as u128) == count as u128"),
+    ("write_partition", b"count <= 128 && (inserted as u128 + duplicates as u128) == count as u128", b"count <= 128 && (inserted as u128 + duplicates as u128) <= count as u128"),
+    ("write_partition", b"count <= 128 && (inserted as u128 + duplicates as u128) == count as u128", b"count <= 128 && (inserted as u128 + duplicates as u128) >= count as u128"),
 ]
 
 equivalents=(
     (b"{ (1 <= maximum && maximum <= 100) && requested <= maximum }", b"{ (maximum >= 1 && maximum <= 100) && maximum >= requested }"),
     (b"{ 1 <= millis && millis <= 60000 }", b"{ millis >= 1 && 60000 >= millis }"),
+    (b"count <= 128 && (inserted as u128 + duplicates as u128) == count as u128", b"128 >= count && count as u128 == (inserted as u128 + duplicates as u128)"),
 )
 
 def replace_one(data,old,new):
@@ -74,8 +79,8 @@ def require_rejection(run, name):
     action_errors = list(re.finditer(r"^ERROR: .*", text, re.MULTILINE))
     recognized = {item.start() for item in [*errors, *action_errors]}
     if (any(item.start() not in recognized for item in
-            re.finditer(r"^[ \t]*error:", text, re.MULTILINE | re.IGNORECASE))
-            or re.search(r"^[ \t]*(?:fatal(?:\s+error\b|:)|panic(?:ked)?\b|internal (?:compiler )?error\b"
+            re.finditer(r"^[ \t]*(?:\[\s*\d+\s*/\s*\d+\][ \t]*)*error:", text, re.MULTILINE | re.IGNORECASE))
+            or re.search(r"^[ \t]*(?:\[\s*\d+\s*/\s*\d+\][ \t]*)*(?:fatal(?:\s+error\b|:)|panic(?:ked)?\b|internal (?:compiler )?error\b"
                          r"|segmentation fault\b|killed\b|traceback \(most recent call last\):"
                          r"|thread .+ panicked at\b|exception in thread\b)",
                          text, re.MULTILINE | re.IGNORECASE)):
@@ -122,7 +127,7 @@ def require_rejection(run, name):
             or attributed_footers != [item.start() for item in
                                      re.finditer(footer_pattern, text, re.MULTILINE)]
             or attributed_footers != [item.start() for item in
-                                     re.finditer(r"^[ \t]*found\b.*\berrors?\s*$", text, re.MULTILINE | re.IGNORECASE)]):
+                                     re.finditer(r"^[ \t]*(?:\[\s*\d+\s*/\s*\d+\][ \t]*)*found\b.*\berrors?\s*$", text, re.MULTILINE | re.IGNORECASE)]):
         raise AssertionError(f"compiler diagnostics or footers escaped recognized action attribution for {name}")
 
 
@@ -142,6 +147,7 @@ def check_rejection_parser():
     valid=production+tested+footer
     require_rejection(completed(valid),"scoped_timeout_millis")
     require_rejection(completed(tested+production+footer),"scoped_timeout_millis")
+    require_rejection(completed(action(owner,body=diagnostic+"    | fatal: synthetic source excerpt\n")+tested+footer),"scoped_timeout_millis")
     defects=(
         (0,valid),
         (1,valid.replace(footer,"")),
@@ -154,6 +160,10 @@ def check_rejection_parser():
         (1,tested+footer),
         (1,action("//:unrelated")+valid),
         (1,valid+"FATAL: unexpected failure\n"),
+        (1,action(owner,body=diagnostic+"[8 / 9] fatal: unexpected failure\n")+tested+footer),
+        (1,action(owner,body=diagnostic+"[8 / 9] error: unrelated\n")+tested+footer),
+        (1,action(owner,body=diagnostic+"[8 / 9] found 2 errors\n")+tested+footer),
+        (1,action(owner,body=diagnostic+"[8 / 9] thread fixture panicked at failure\n")+tested+footer),
         (1,"  Error: unrelated\n"+valid),
         (1,"error: unrelated\n"+valid),
         (1,"panic: compiler crashed\n"+valid),
