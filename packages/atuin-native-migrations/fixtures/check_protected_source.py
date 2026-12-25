@@ -15,7 +15,7 @@ SIDECAR = ROOT / "packages/atuin-protected-auth-schema"
 
 ORIGINAL_FINAL = "b05c30ef8d57c8207e9aef0095310e2a6f4ca66c"
 ORIGINAL_GATE = "09569dc4c650fcbc2fc005424ac4174d3066932cb113e4677b4e99aa2df96c1f"
-PROTECTED_GATE = "7ce6b04151554e399ec759f9575a83e2abdc2c212b1aa63a5773c93b0cf26486"
+PROTECTED_GATE = "57c7a789f59743910ab3bfffadcf08209d6e52d8270e92673fd0a1bd529cc2a0"
 ORIGINAL_SIDECAR = "573acb66ca13d96e91349beb6b620f50a35e86f4"
 DDL_SHA = "1d0b9e4891d3ec8b8de41194fc55d935d40381cedcd35d2eb936a5c378dbfb1c"
 GUARD_SHA = "5bf97a9d4a1b600513fb2920033d6cb8044da3200672d6316c8c007b64be8521"
@@ -27,9 +27,11 @@ FIXED = {
 FACTS = ("owner_ok", "relations_ok", "plain_storage_ok", "columns_ok", "indexes_ok",
          "constraints_ok", "triggers_ok", "acl_ok", "namespace_ok")
 PROTECTED_LIST = (
-    "pub(super) const PROTECTED_CHECKS: &[&str] = &[SHARED, ENUM_TYPE, RELATIONS, COLUMNS, INDEXES, DEFAULTS,\n"
-    "    super::protected_catalog::PUBLIC_EFFECTS, super::protected_catalog::SIDECAR,\n"
-    "    super::protected_catalog::STOCK_OWNER_ONLY, super::protected_catalog::MARKER_AND_SCOPE];\n"
+    "pub(super) fn protected_checks() -> [&'static str; 10] {\n"
+    "    [SHARED, ENUM_TYPE, RELATIONS, COLUMNS, INDEXES, DEFAULTS,\n"
+    "        super::protected_catalog::PUBLIC_EFFECTS, super::protected_catalog::SIDECAR,\n"
+    "        super::protected_catalog::STOCK_OWNER_ONLY, super::protected_catalog::MARKER_AND_SCOPE]\n"
+    "}\n"
 )
 BOUNDARY = "\n\n// A separately selected protected owner profile"
 
@@ -57,7 +59,7 @@ def check(final, root, sidecar, protected, native, ddl, guard):
     before, separator, after = final.partition(BOUNDARY.encode())
     require(separator and blob(before) == ORIGINAL_FINAL and final.count(separator) == 1,
             "original stock catalog changed")
-    require(after.endswith(PROTECTED_LIST.encode()) and final.count(b"const PROTECTED_CHECKS:")==1,
+    require(after.endswith(PROTECTED_LIST.encode()) and final.count(b"fn protected_checks()")==1,
             "wrong exact protected profile check roster")
     stock = re.findall(rb"^pub fn verify_final_pinned<T: Transport>\([\s\S]*?^\}\n", root, re.MULTILINE)
     require(len(stock) == 1 and sha(stock[0]) == ORIGINAL_GATE, "original stock readiness function changed")
@@ -100,8 +102,8 @@ def controls(positive):
         (0,b"NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger tr JOIN target t ON t.oid=tr.tgrelid)",
            b"EXISTS (SELECT 1 FROM pg_catalog.pg_trigger tr JOIN target t ON t.oid=tr.tgrelid)"),
         (0,b"super::protected_catalog::SIDECAR,",b"super::protected_catalog::PUBLIC_EFFECTS,"),
-        (1,b"LedgerStart::Existing, final_catalog::CHECKS",b"LedgerStart::Existing, final_catalog::PROTECTED_CHECKS"),
-        (1,b"LedgerStart::Existing, checks",b"LedgerStart::InitializeEmpty, checks"),
+        (1,b"LedgerStart::Existing, final_catalog::CHECKS",b"LedgerStart::Existing, &final_catalog::protected_checks()"),
+        (1,b"LedgerStart::Existing, &checks",b"LedgerStart::InitializeEmpty, &checks"),
         (2,b"AS owner_ok,",b"AS unused_owner,"),
         (3,b"COALESCE(p.owner_ok AND p.relations_ok",b"COALESCE(p.relations_ok"),
         (3,b"AND c.conrelid=(SELECT oid FROM epoch)",b"AND true"),

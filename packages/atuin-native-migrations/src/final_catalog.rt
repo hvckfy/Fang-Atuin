@@ -19,6 +19,8 @@ pub(super) const CHECKS: &[&str] = &[SHARED, ENUM_TYPE, RELATIONS, COLUMNS, INDE
 // predicate except the effect-free scope, whose one precise relationship
 // is independently validated by the complete sidecar predicate in this
 // same snapshot. The original CHECKS remains exact and unchanged.
-pub(super) const PROTECTED_CHECKS: &[&str] = &[SHARED, ENUM_TYPE, RELATIONS, COLUMNS, INDEXES, DEFAULTS,
-    super::protected_catalog::PUBLIC_EFFECTS, super::protected_catalog::SIDECAR,
-    super::protected_catalog::STOCK_OWNER_ONLY, super::protected_catalog::MARKER_AND_SCOPE];
+pub(super) fn protected_checks() -> [&'static str; 10] {
+    [SHARED, ENUM_TYPE, RELATIONS, COLUMNS, INDEXES, DEFAULTS,
+        super::protected_catalog::PUBLIC_EFFECTS, super::protected_catalog::SIDECAR,
+        super::protected_catalog::STOCK_OWNER_ONLY, super::protected_catalog::MARKER_AND_SCOPE]
+}
