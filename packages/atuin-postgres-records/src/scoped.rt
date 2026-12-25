@@ -1,0 +1,143 @@
+#![dialect(Rust)]
+
+//! Synchronous fixed read-only repository operations over Fang's method-only
+//! session scope. Keep the owner outside this borrow; never expose or consume
+//! a raw transport, pool slot, credential or application authentication.
+
+use atuin_record_codec::{self as codec, FangUuidCodec, Record};
+use fang_postgres::{Parameter, QueryResult, SessionOperations, TransactionStatus};
+use std::time::Duration;
+use super::{checked_tag, page, policy, rows, snapshot, Error, JsonPageError,
+    JsonPageProfile, ReadScope, SeriesTail, MAX_SERIES, NEXT_SQL, STATUS_SQL};
+
+/// Explicit whole-millisecond per-database-operation timeout within Fang's
+/// pinned 0 < timeout <= 60 s profile. This is not a shared whole-page deadline or
+/// a lease checkout timeout. The caller budgets those independently.
+#[derive(Clone, Copy)]
+pub struct ScopedReadTimeout { duration:Duration }
+
+impl ScopedReadTimeout {
+    pub fn from_millis(millis:u64)->Option<Self> {
+        if !policy::scoped_timeout_millis(millis) {return None;}
+        Some(Self {duration:Duration::from_millis(millis)})
+    }
+}
+
+// Use the actual strict command API: the declared exact tag, terminal
+// NoData (not merely empty rows/columns) and ReadyForQuery state must all
+// match. Errors never synthesize an observation or authorize reuse.
+fn command<S:SessionOperations>(db:&mut S,sql:&str,tag:&[u8],
+    expected:TransactionStatus,timeout:ScopedReadTimeout)->Result<(),Error> {
+    db.query_command_with_timeout(sql,&[],tag,expected,timeout.duration)
+        .map_err(|_| Error::Backend)?;
+    if db.transaction_status()!=Some(expected) {return Err(Error::Finish);}
+    Ok(())
+}
+
+fn finish<S:SessionOperations>(db:&mut S,timeout:ScopedReadTimeout)->Result<(),Error> {
+    match db.transaction_status() {
+        Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>(),
+        _=>return Err(Error::Finish),
+    }
+    command(db,"ROLLBACK",b"ROLLBACK",TransactionStatus::Idle,timeout)
+        .map_err(|_| Error::Finish)
+}
+
+fn begin<S:SessionOperations>(db:&mut S,timeout:ScopedReadTimeout)->Result<(),Error> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::SessionState);}
+    match command(db,"BEGIN",b"BEGIN",TransactionStatus::InTransaction,timeout) {
+        Ok(())=>Ok(()),
+        Err(error)=>{
+            match db.transaction_status() {
+                Some(TransactionStatus::Idle)=>Err(error),
+                Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>{
+                    finish(db,timeout)?;
+                    Err(error)
+                }
+                None=>Err(Error::Finish),
+            }
+        }
+    }
+}
+
+fn query<S:SessionOperations>(db:&mut S,sql:&str,params:&[Parameter<'_>],
+    timeout:ScopedReadTimeout)->Result<QueryResult,Error> {
+    let result=db.query_with_timeout(sql,params,timeout.duration).map_err(|_| Error::Backend)?;
+    if db.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(Error::Finish);}
+    Ok(result)
+}
+
+fn setup<S:SessionOperations>(db:&mut S,timeout:ScopedReadTimeout)->Result<(),Error> {
+    for sql in [snapshot::ISOLATION_SQL,snapshot::SEARCH_PATH_SQL,snapshot::ROW_SECURITY_SQL] {
+        command(db,sql,b"SET",TransactionStatus::InTransaction,timeout)?;
+    }
+    let settings=query(db,snapshot::SETTINGS_SQL,&[],timeout)?;
+    snapshot::check_settings(&settings)
+}
+
+fn read<S:SessionOperations>(db:&mut S,sql:&str,params:&[Parameter<'_>],
+    timeout:ScopedReadTimeout)->Result<QueryResult,Error> {
+    begin(db,timeout)?;
+    let result=match setup(db,timeout) {
+        Ok(())=>query(db,sql,params,timeout),
+        Err(error)=>Err(error),
+    };
+    finish(db,timeout)?;
+    result
+}
+
+/// The same fixed inclusive page, original 64-row cap and scope predicates
+/// as next_records, over a caller-owned Session or its exclusive lease.
+/// Only owned records leave the operation, after exact rollback.
+/// Error::Finish means discard the owner, even if a driver reports Idle;
+/// never automatically release/reset a possibly uncertain session for reuse.
+pub fn next_records_scoped<S:SessionOperations>(db:&mut S,scope:ReadScope,host:&[u8;16],
+    tag:&[u8],start:Option<i64>,count:usize,timeout:ScopedReadTimeout)->Result<Vec<Record>,Error> {
+    if !policy::page_count(count) {return Err(Error::Page);}
+    let from=start.unwrap_or(0);
+    if from<0 {return Err(Error::Page);}
+    let tag_text=checked_tag(tag)?;
+    let result=read(db,NEXT_SQL,&[Parameter::I64(scope.user_id),Parameter::Text(tag_text),
+        Parameter::Bytes(host),Parameter::I64(from),Parameter::I64(count as i64)],timeout)?;
+    rows::page(result,scope.user_id,host,tag,from,count)
+}
+
+/// The same bounded caller-authorized host/tag tails and scope checks as
+/// series_tails. The result owns its row data, never a borrow of the lease.
+pub fn series_tails_scoped<S:SessionOperations>(db:&mut S,scope:ReadScope,
+    timeout:ScopedReadTimeout)->Result<Vec<SeriesTail>,Error> {
+    let result=read(db,STATUS_SQL,&[Parameter::I64(scope.user_id),
+        Parameter::I64((MAX_SERIES+1) as i64)],timeout)?;
+    rows::tails(result,scope.user_id)
+}
+
+fn profile_in_snapshot<S:SessionOperations>(db:&mut S,params:&[Parameter<'_>],
+    count:usize,limit:usize,timeout:ScopedReadTimeout)->Result<(QueryResult,page::Witness),Error> {
+    setup(db,timeout)?;
+    let observed=page::witness(query(db,page::PREFLIGHT_SQL,params,timeout)?,count,limit)?;
+    let result=query(db,NEXT_SQL,params,timeout)?;
+    Ok((result,observed))
+}
+
+/// The explicit same-snapshot 0–100 record/2 B–1 MiB JSON profile, with
+/// metadata refusal before payload, strict rollback before row conversion
+/// or encoding. No retry, partial page or capability advertisement.
+/// Discard the owner on JsonPageError::Read(Error::Finish).
+pub fn next_records_json_scoped<S:SessionOperations>(db:&mut S,scope:ReadScope,
+    host:&[u8;16],tag:&[u8],start:Option<i64>,count:usize,profile:JsonPageProfile,
+    timeout:ScopedReadTimeout)->Result<Vec<u8>,JsonPageError> {
+    if !policy::profile_records(profile.max_records(),count) {return Err(JsonPageError::Read(Error::Page));}
+    let from=start.unwrap_or(0);
+    if from<0 {return Err(JsonPageError::Read(Error::Page));}
+    let tag_text=checked_tag(tag).map_err(JsonPageError::Read)?;
+    let params=[Parameter::I64(scope.user_id),Parameter::Text(tag_text),Parameter::Bytes(host),
+        Parameter::I64(from),Parameter::I64(count as i64)];
+    let limit=profile.max_json_bytes();
+    begin(db,timeout).map_err(JsonPageError::Read)?;
+    let result=profile_in_snapshot(db,&params,count,limit,timeout);
+    finish(db,timeout).map_err(JsonPageError::Read)?;
+    let (result,observed)=result.map_err(JsonPageError::Read)?;
+    let records=rows::profiled_page(result,scope.user_id,host,tag,from,count,observed,limit)
+        .map_err(JsonPageError::Read)?;
+    codec::encode_with_limit(&records,&FangUuidCodec,profile.document).map_err(JsonPageError::Encode)
+}

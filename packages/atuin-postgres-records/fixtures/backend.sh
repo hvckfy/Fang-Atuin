@@ -43,6 +43,7 @@ ALTER TABLE public.store ENABLE ROW LEVEL SECURITY;
 CREATE POLICY hide_store ON public.store FOR SELECT TO records_reader USING (false);
 SQL
 "$fixture" rls
+"$fixture" scoped-rls
 sql <<'SQL'
 DROP POLICY hide_store ON public.store;
 ALTER TABLE public.store DISABLE ROW LEVEL SECURITY;
@@ -88,6 +89,7 @@ snapshot="SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_ca
 before="$(sql -Atc "$snapshot")"
 [[ "$before" =~ ^[0-9a-f]{64}$ ]]
 "$fixture" profile
+"$fixture" scoped
 test "$(sql -Atc "$snapshot")" = "$before"
 echo "Independent complete expanded-page synthetic rows remained unchanged"
 

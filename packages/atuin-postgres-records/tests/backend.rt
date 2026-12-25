@@ -1,12 +1,73 @@
 #![dialect(Rust)]
 
 // Test executable only. Existing approved disposable loopback PG fixture.
-use atuin_postgres_records::{next_records,next_records_json,series_tails,Error,ReadScope,JsonPageProfile,JsonPageError,MAX_PAGE_RECORDS};
-use fang_postgres::{Connection,Error as PgError,Field,TransactionStatus};
+use atuin_postgres_records::{next_records,next_records_json,series_tails,Error,ReadScope,JsonPageProfile,JsonPageError,MAX_PAGE_RECORDS,
+    next_records_scoped,next_records_json_scoped,series_tails_scoped,ScopedReadTimeout};
+use fang_postgres::{Connection,Error as PgError,Field,Pool,SessionOperations,TransactionStatus};
 use atuin_record_codec::{self as codec,decode,decode_with_limit,encode,FangUuidCodec,RecordDocumentLimit,MAX_PROFILE_DOCUMENT_BYTES};
 use std::time::Duration;
 
 fn identity(last:u8)->[u8;16] {let mut bytes=[0u8;16]; bytes[15]=last; bytes}
+
+fn scoped_timeout()->ScopedReadTimeout {
+    ScopedReadTimeout::from_millis(5000).unwrap()
+}
+
+// The exact same typed function body is instantiated with a caller-owned
+// Session and with the driver's exclusive method-only SessionLease.
+fn scoped_witness<S:SessionOperations>(db:&mut S)->(Vec<codec::Record>,Vec<u8>) {
+    let user=ReadScope::from_trusted_user_id(11).unwrap();
+    let other=ReadScope::from_trusted_user_id(22).unwrap();
+    let page_scope=ReadScope::from_trusted_user_id(110).unwrap();
+    let other_page_scope=ReadScope::from_trusted_user_id(111).unwrap();
+    let host=identity(9);
+    let timeout=scoped_timeout();
+    let profile=JsonPageProfile::new(100,MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+    let page=next_records_scoped(db,user,&host,b"history",None,64,timeout).unwrap();
+    assert_eq!(page.len(),3);
+    assert_eq!(page[0].idx(),0);
+    assert_eq!(page[1].idx(),7);
+    assert_eq!(page[2].idx(),i64::MAX);
+    assert!(page[0].id()==&identity(1) && page[2].id()==&identity(3));
+    let isolated=next_records_scoped(db,other,&host,b"history",None,64,timeout).unwrap();
+    assert_eq!(isolated.len(),1);
+    assert!(isolated[0].id()==&identity(4));
+    let tails=series_tails_scoped(db,user,timeout).unwrap();
+    assert_eq!(tails.len(),4);
+    assert!(tails.iter().any(|tail| tail.host()==&host && tail.tag()==b"history" && tail.idx()==i64::MAX));
+    let other_tails=series_tails_scoped(db,other,timeout).unwrap();
+    assert_eq!(other_tails.len(),1);
+    assert_eq!(other_tails[0].idx(),5);
+    assert_eq!(next_records_scoped(db,user,&host,b"history",None,65,timeout).err(),Some(Error::Page));
+    assert!(next_records_scoped(db,user,&host,b"history' OR '1'='1",None,64,timeout).unwrap().is_empty());
+
+    let encoded=next_records_json_scoped(db,page_scope,&host,b"page",None,100,profile,timeout).unwrap();
+    assert!(encoded.len()>65536 && encoded.len()<=MAX_PROFILE_DOCUMENT_BYTES);
+    let document_limit=RecordDocumentLimit::new(MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+    let decoded=decode_with_limit(&encoded,&FangUuidCodec,document_limit).unwrap();
+    assert_eq!(decoded.len(),100);
+    assert_eq!(decoded[99].idx(),99);
+    let tenant=next_records_json_scoped(db,other_page_scope,&host,b"page",None,100,profile,timeout).unwrap();
+    let tenant_decoded=decode_with_limit(&tenant,&FangUuidCodec,document_limit).unwrap();
+    assert_eq!(tenant_decoded.len(),1);
+    assert!(tenant_decoded[0].ciphertext()==b"other-page-tenant");
+    assert_eq!(next_records_json_scoped(db,page_scope,&host,b"raw-over",None,100,profile,timeout).err(),
+        Some(JsonPageError::Read(Error::Limit)));
+    assert_eq!(next_records_json_scoped(db,page_scope,&host,b"escaped-over",None,100,profile,timeout).err(),
+        Some(JsonPageError::Encode(codec::Error::OutputLimit)));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    (page,encoded)
+}
+
+fn scoped_role_refusal<S:SessionOperations>(db:&mut S) {
+    let user=ReadScope::from_trusted_user_id(11).unwrap();
+    db.query("SET ROLE records_reader",&[]).unwrap();
+    assert_eq!(series_tails_scoped(db,user,scoped_timeout()).err(),Some(Error::Backend));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    assert_eq!(next_records_scoped(db,user,&identity(9),b"history",None,1,scoped_timeout()).err(),Some(Error::Backend));
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    db.query("RESET ROLE",&[]).unwrap();
+}
 
 fn main() {
     let args:Vec<String>=std::env::args().collect();
@@ -87,6 +148,58 @@ fn main() {
             assert_eq!(next_records_json(&mut db,user,&host,b"history",None,100,JsonPageProfile::new(100,65536).unwrap()).err(),
                 Some(JsonPageError::Read(Error::Backend)));
             db.query("RESET ROLE",&[]).unwrap();
+        }
+        "scoped-rls"=>{
+            // A real backend ACL/RLS denial is recoverable only after strict
+            // rollback. Both direct and pooled paths use the same code.
+            scoped_role_refusal(&mut db);
+            let timeout=Duration::from_secs(5);
+            let pool=Pool::loopback_trust(15433,"fang","fang",1,timeout).unwrap();
+            let mut lease=pool.checkout(timeout).unwrap();
+            scoped_role_refusal(&mut lease);
+            lease.release().unwrap();
+            let mut reused=pool.checkout(timeout).unwrap();
+            assert_eq!(series_tails_scoped(&mut reused,user,scoped_timeout()).unwrap().len(),4);
+            reused.release().unwrap();
+            println!("Real direct and exclusive-lease ACL/RLS refusal restores Idle by strict rollback");
+        }
+        "scoped"=>{
+            let direct=scoped_witness(&mut db);
+            let original=next_records(&mut db,user,&host,b"history",None,64).unwrap();
+            assert!(direct.0==original);
+            let original_json=next_records_json(&mut db,ReadScope::from_trusted_user_id(110).unwrap(),
+                &host,b"page",None,100,JsonPageProfile::new(100,MAX_PROFILE_DOCUMENT_BYTES).unwrap()).unwrap();
+            assert!(direct.1==original_json);
+
+            let timeout=Duration::from_secs(5);
+            let pool=Pool::loopback_trust(15433,"fang","fang",1,timeout).unwrap();
+            let mut lease=pool.checkout(timeout).unwrap();
+            let pid=lease.query("SELECT pg_backend_pid()",&[]).unwrap().rows;
+            lease.query("SET search_path TO public, pg_catalog",&[]).unwrap();
+            let inherited=lease.query("SHOW search_path",&[]).unwrap();
+            let owned=scoped_witness(&mut lease);
+            assert_eq!(lease.query("SHOW search_path",&[]).unwrap(),inherited);
+            assert!(matches!(pool.checkout(Duration::from_millis(50)),Err(PgError::Timeout)));
+            lease.release().unwrap();
+            // The owned page and encoded response remain usable after the
+            // lease is gone, never retaining borrow/transport authority.
+            assert!(owned==direct);
+
+            let mut reused=pool.checkout(timeout).unwrap();
+            assert_eq!(reused.query("SELECT pg_backend_pid()",&[]).unwrap().rows,pid);
+            assert_ne!(reused.query("SHOW search_path",&[]).unwrap(),inherited);
+            // Real pinned driver invalid client encoding retires transport.
+            // Repository refuses the retired scope without opening/retrying.
+            assert_eq!(reused.query("SET client_encoding TO 'LATIN1'",&[]).err(),Some(PgError::Protocol));
+            assert_eq!(reused.transaction_status(),None);
+            assert_eq!(series_tails_scoped(&mut reused,user,scoped_timeout()).err(),Some(Error::SessionState));
+            assert!(matches!(pool.checkout(Duration::from_millis(50)),Err(PgError::Timeout)));
+            drop(reused);
+            let mut replacement=pool.checkout(timeout).unwrap();
+            assert_ne!(replacement.query("SELECT pg_backend_pid()",&[]).unwrap().rows,pid);
+            assert_eq!(series_tails_scoped(&mut replacement,user,scoped_timeout()).unwrap().len(),4);
+            replacement.release().unwrap();
+            println!("Real scoped direct/lease typed and 100-record encoded read equality, isolation, release/reset/reuse, retired-slot charge and replacement passed");
         }
         "profile"=>{
             let scope=ReadScope::from_trusted_user_id(110).unwrap();

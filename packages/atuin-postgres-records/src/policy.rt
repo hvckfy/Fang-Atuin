@@ -56,3 +56,11 @@ pub(super) fn raw_fits(used:usize,offered:usize,limit:usize)->bool
     if used > limit { return false; }
     offered <= limit - used
 }
+
+
+// The scoped read API accepts an explicit whole-millisecond per-operation
+// timeout within the pinned driver's nonzero 60-second maximum.
+#[total]
+pub(super) fn scoped_timeout_millis(millis:u64)->bool
+    ensures { result ≡ (leb 1 millis && leb millis 60000) }
+{ 1 <= millis && millis <= 60000 }
