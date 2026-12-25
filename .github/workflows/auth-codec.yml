@@ -1,10 +1,26 @@
 name: Storage-free auth codec
 on:
   pull_request:
-    paths: ['packages/atuin-auth-codec/**', '.github/workflows/auth-codec.yml']
+    paths:
+      - 'packages/atuin-auth-codec/**'
+      - '.github/workflows/auth-codec.yml'
+      - 'fixtures/legacy-auth-ci/src/**'
+      - 'fixtures/legacy-auth-ci/BUILD.bazel'
+      - 'fixtures/legacy-auth-ci/MODULE.bazel'
+      - 'fixtures/legacy-auth-ci/check-verdict.py'
+      - 'fixtures/legacy-auth-ci/source-pins.json'
+      - 'fixtures/legacy-auth-ci/proof-inputs.json'
   push:
     branches: [main]
-    paths: ['packages/atuin-auth-codec/**', '.github/workflows/auth-codec.yml']
+    paths:
+      - 'packages/atuin-auth-codec/**'
+      - '.github/workflows/auth-codec.yml'
+      - 'fixtures/legacy-auth-ci/src/**'
+      - 'fixtures/legacy-auth-ci/BUILD.bazel'
+      - 'fixtures/legacy-auth-ci/MODULE.bazel'
+      - 'fixtures/legacy-auth-ci/check-verdict.py'
+      - 'fixtures/legacy-auth-ci/source-pins.json'
+      - 'fixtures/legacy-auth-ci/proof-inputs.json'
   workflow_dispatch:
 
 permissions:

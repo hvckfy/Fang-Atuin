@@ -27,43 +27,202 @@ CASES = [
 ]
 
 
+FLOW_REQUIRED = "//:legacy_auth_fixture.crate"
+FLOW_OWNERS = {FLOW_REQUIRED,"//:legacy_auth_fixture.tests"}
+FLOW_END = "ERROR: Build did NOT complete successfully"
+FLOW_SUCCESS = re.compile(r"INFO: Build completed successfully, \d+ total actions?")
+FLOW_ACTION = re.compile(
+    r"ERROR: \S+/BUILD\.bazel:[1-9]\d*:[1-9]\d*: Checking the theorem of "
+    r"(//:legacy_auth_fixture(?:\.crate|\.tests)) failed: \(Exit 1\): rattle failed: "
+    r"error executing RattleTheorem command \(from _library rule target \1\) .*")
+FLOW_STRANGE = re.compile(
+    r"(?i)\b(?:fatal|error(?:s)?|fail(?:ed|ure|ures)?|panic\w*|crash\w*|"
+    r"segfault|segmentation|traceback|stack overflow|killed|terminated|"
+    r"abort\w*|out of memory|unexpected|sig[a-z]{3,4}|dumped core)\b")
+FLOW_NOTE_STRANGE = re.compile(
+    r"(?i)\b(?:fatal|error(?:s)?|fail(?:ed|ure|ures)?|panic\w*|crash\w*|segfault|segmentation|"
+    r"traceback|stack overflow|killed|terminated|abort\w*|unexpected|"
+    r"sig[a-z]{3,4}|dumped core|out of memory)\b")
+FLOW_MEMORY = re.compile(
+    r"antt: memory is short, so some of the \d+ jobs wait at times: \d+ MiB are left to take\. "
+    r"Under `ulimit -v` or `ulimit -d` each job's stack counts as 1 GiB")
+FLOW_PROGRESS = re.compile(
+    r"\[[\d,]+ / [\d,]+\] (?:\d+ / \d+ tests?; )?(?:no actions running|checking cached actions|"
+    r"\d+ actions?(?:, \d+)? running|(?:\[\w+\] )?"
+    r"(?:Checking the [\w-]+ of|Running the [\w-]+ step of|Testing|RattlePublish|Action|BazelWorkspaceStatusAction|"
+    r"runfiles for|Checking the antt library|Copying|Creating symlink|Creating (?:source manifest|runfiles tree)(?: for)?|"
+    r"Writing (?:file|script|repo mapping manifest for)|Executing genrule|Symlink\w*|SolibSymlink) "
+    r"\S+(?: \[for tool\])?(?:; Downloading \S+(?:, [\d.]+ [KMG]?i?B(?: / [\d.]+ [KMG]?i?B)?)?)?"
+    r"(?:; \d+s(?: [a-z]+(?:-[a-z]+)*(?:, [a-z]+(?:-[a-z]+)*)*)?)?(?: \.\.\. \(\d+ actions?(?:, \d+)? running\))?)")
+FLOW_RAN = r"(?:action cache hit|disk cache hit|remote cache hit|internal|local|worker|(?:processwrapper|linux|darwin)-sandbox)"
+FLOW_PROCESSES = rf"INFO: \d+ process(?:es)?(?:: \d+ {FLOW_RAN}(?:, \d+ {FLOW_RAN})*)?\."
+FLOW_ORDINARY = re.compile(
+    rf"\s*|{FLOW_PROGRESS.pattern}|{FLOW_MEMORY.pattern}|{FLOW_PROCESSES}|"
+    r"Computing main repo mapping: (?:Fetching .*)?|Loading: (?:\d+ packages? loaded)?|"
+    r" {4}(?:currently loading: |Fetching ).*|Analyzing: (?:target \S+|\d+ targets) "
+    r"\(\d+ packages? loaded(?:, \d+ targets?(?: and \d+ aspects?)? configured)?\)|"
+    r"Starting local Bazel server \([\d.]+\) and connecting to it\.\.\.|"
+    r"INFO: (?:|Invocation ID: [\da-f-]{36}|Analyzed (?:target \S+|\d+ targets) "
+    r"\(\d+ packages? loaded, \d+ targets?(?: and \d+ aspects?)? configured\)\.|"
+    r"Found \d+ (?:test )?targets?\.\.\.|Elapsed time: [\d.]+s, Critical Path: [\d.]+s|"
+    r"From (?:Checking the [\w-]+ of|Running the [\w-]+ step of|Testing) \S+:)|"
+    r"Target \S+ up-to-date:|  bazel-bin/\S+")
+FLOW_HINT = "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging"
+FLOW_FAILURE_SUMMARY = {"Target //:legacy_auth_fixture.crate failed to build",
+                        "Use --verbose_failures to see the command lines of failed build steps."}
+
+
+def flow_ordinary(line):
+    return FLOW_ORDINARY.fullmatch(line) and not FLOW_STRANGE.search(line)
+
+
+def require_rejection(run, name, source):
+    """Require the actual fixture library theorem and any reported additional
+    test owner to reject the exact named scalar; no extra error/footer."""
+    def wrong(message):
+        raise AssertionError("not exact fixture theorem rejection for " + name + ": " + message)
+
+    declarations = [(i, line) for i, line in enumerate(source.splitlines(), 1)
+                    if re.match(r"^pub\(super\) fn " + re.escape(name) + r"\(", line)]
+    if len(declarations) != 1 or run.returncode != 1:
+        wrong("declaration or build exit")
+    line_number, declaration = declarations[0]
+    message = "error: `policy-" + name + "` has goals that its tactic doesn't prove"
+    lines, seen, i = run.stdout.splitlines(), set(), 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        action = FLOW_ACTION.fullmatch(line)
+        if action:
+            owner = action[1]
+            if owner in seen:
+                wrong("repeated owner")
+            while i < len(lines) and (not lines[i].strip() or lines[i] == FLOW_HINT or flow_ordinary(lines[i])):
+                i += 1
+            if (i + 4 >= len(lines) or lines[i] != message
+                    or not re.fullmatch(r" +--> src/policy\.rt:" + str(line_number) + r":1", lines[i + 1])
+                    or not re.fullmatch(r" +\|", lines[i + 2])
+                    or not re.fullmatch(r" *" + str(line_number) + r" \| " + re.escape(declaration), lines[i + 3])
+                    or not re.fullmatch(r" +\| \^", lines[i + 4])):
+                wrong("unexpected semantic diagnostic or source excerpt for " + owner)
+            i += 5
+            while i < len(lines) and lines[i] != "found 1 error":
+                note = lines[i]
+                if (note.strip() and not flow_ordinary(note)
+                        and (not re.fullmatch(r" {4,}\S.*", note) or FLOW_NOTE_STRANGE.search(note)
+                             or re.match(r"^\s*(?:INFO|ERROR|WARNING|DEBUG|FATAL|found \d+)\b", note))):
+                    wrong("unattributed note or error for " + owner)
+                i += 1
+            if i == len(lines):
+                wrong("missing exact diagnostic footer")
+            i += 1
+            seen.add(owner)
+        elif line == FLOW_END:
+            if FLOW_REQUIRED not in seen or not seen.issubset(FLOW_OWNERS) or any(rest.strip() for rest in lines[i:]):
+                wrong("wrong terminal summary or owners")
+            return sorted(seen)
+        elif line in FLOW_FAILURE_SUMMARY:
+            if FLOW_REQUIRED not in seen or not seen.issubset(FLOW_OWNERS):
+                wrong("premature failure summary")
+        elif not flow_ordinary(line):
+            wrong("unattributed output")
+    wrong("missing final build failure")
+
+
+
+def require_success(run, name):
+    if run.returncode != 0:
+        raise SystemExit("positive fixture theorem failed: "+name)
+    lines=run.stdout.splitlines()
+    terminals=[i for i,line in enumerate(lines) if FLOW_SUCCESS.fullmatch(line)]
+    if len(terminals)!=1 or any(rest.strip() for rest in lines[terminals[0]+1:]):
+        raise SystemExit("wrong exact positive fixture theorem footer")
+    if any(not flow_ordinary(line) for i,line in enumerate(lines) if i!=terminals[0]):
+        raise SystemExit("unexpected positive fixture theorem output")
+
+
+def raw_controls(source):
+    from types import SimpleNamespace
+    line,declaration=next((i,line) for i,line in enumerate(source.splitlines(),1)
+                          if line.startswith("pub(super) fn may_touch("))
+    name="may_touch"
+    diagnostic=["error: "+chr(96)+"policy-"+name+chr(96)+" has goals that its tactic doesn't prove",
+               f"  --> src/policy.rt:{line}:1","  |",f"{line} | {declaration}","  | ^",
+               "    note: synthetic declared proof goal","found 1 error"]
+    def action(owner):
+        return f"ERROR: /synthetic/BUILD.bazel:1:1: Checking the theorem of {owner} failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target {owner}) synthetic"
+    rows=[action(FLOW_REQUIRED),*diagnostic,FLOW_END]
+    require_rejection(SimpleNamespace(returncode=1,stdout="\n".join(rows)),name,source)
+    double=rows[:-1]+[action("//:legacy_auth_fixture.tests"),*diagnostic,FLOW_END]
+    require_rejection(SimpleNamespace(returncode=1,stdout="\n".join(double)),name,source)
+    bad=[rows[:-1],["[1 / 9] error: unrelated",*rows],rows[:-1]+["found 2 errors",FLOW_END],
+         rows[:-1]+[FLOW_END,"unexpected"],[action("//:wrong"),*diagnostic,FLOW_END],
+         [rows[0],diagnostic[0],f"  --> src/policy.rt:{line+1}:1",*diagnostic[2:],FLOW_END],
+         [rows[0],*diagnostic[:-1],"found 2 errors",FLOW_END],
+         rows[:-1]+[rows[0],*diagnostic,FLOW_END],
+         [rows[0],*diagnostic[:-1],"    fatal: unrelated",diagnostic[-1],FLOW_END],
+         [rows[0],*diagnostic[:-1],"[3 / 9] found 2 errors",diagnostic[-1],FLOW_END],
+         [rows[0],diagnostic[0],f"  --> src/policy.rt:{line}:2",*diagnostic[2:],FLOW_END],
+         [rows[0],*diagnostic[:4],"  |  ^",*diagnostic[5:],FLOW_END],
+         [rows[0],*diagnostic[:4],"  | ^^",*diagnostic[5:],FLOW_END],
+         ["INFO: Build completed successfully, 1 total action",*rows],
+         [rows[0],*diagnostic[:-1],"INFO: Build completed successfully, 1 total action",diagnostic[-1],FLOW_END],
+         [*rows,"INFO: Build completed successfully, 1 total action"]]
+    for value in bad:
+        try:require_rejection(SimpleNamespace(returncode=1,stdout="\n".join(value)),name,source)
+        except AssertionError:continue
+        raise AssertionError("corrupt fixture theorem log accepted")
+    require_success(SimpleNamespace(returncode=0,stdout="INFO: Build completed successfully, 1 total action\n"),"synthetic positive")
+    good="INFO: Build completed successfully, 1 total action"
+    for code,output in ((0,good+"\n"+good),(0,""),(1,good),
+                        (0,good+"\nINFO: Found 1 target."),
+                        (0,"[1 / 9] error: unrelated\n"+good)):
+        try:require_success(SimpleNamespace(returncode=code,stdout=output),"synthetic corruption")
+        except SystemExit:continue
+        raise AssertionError("corrupt positive fixture theorem log accepted")
+    if len(bad)!=16:raise AssertionError("wrong exact negative log fixture count")
+    print("Fixture theorem log controls: three positive patterns, sixteen negative-log corruptions and five positive-log corruptions",flush=True)
+
+
 def check(work, name, theorem=None):
     run = subprocess.run(["bazel", "build", *OPTIONS, "//:legacy_auth_fixture.crate"],
                          cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True, timeout=1200)
     if theorem is None:
-        if run.returncode != 0:
-            print(run.stdout, flush=True)
-            raise SystemExit("positive fixture theorem failed")
+        require_success(run,name)
         print(name + ": check passed", flush=True)
         return
-    wanted = r"^error: `policy-" + theorem + r"` has goals that its tactic doesn't prove\n[ ]+--> src/policy\.rt:\d+:\d+$"
-    matches = re.findall(wanted, run.stdout, re.MULTILINE)
-    errors = re.findall(r"^error: .+$", run.stdout, re.MULTILINE)
-    actions = [line for line in run.stdout.splitlines() if line.startswith("ERROR: ")
-               and line != "ERROR: Build did NOT complete successfully"]
-    owner = re.compile(r"Checking the theorem of (//:legacy_auth_fixture(?:\.crate|\.tests)) failed: .*"
-                       r"error executing RattleTheorem command \(from _library rule target \1\)")
-    actual = [owner.search(line) for line in actions]
-    if (run.returncode != 1 or not matches or len(matches) != len(errors)
-            or not actions or any(m is None for m in actual)
-            or "//:legacy_auth_fixture.crate" not in {m.group(1) for m in actual}):
-        print(run.stdout, flush=True)
-        raise SystemExit("unattributed semantic rejection: " + name)
-    # This dedicated fixture has one required library owner, not a claim of
-    # a dual unit-test action unless the additional owner is actually present.
-    print(name + ": exact fixture theorem rejected", flush=True)
-
+    owners=require_rejection(run,theorem,(work/"src/policy.rt").read_text(encoding="utf-8"))
+    print(name + ": exact fixture theorem rejected by "+str(len(owners))+" owner(s)", flush=True)
 
 def main():
     with tempfile.TemporaryDirectory() as temp:
-        work = Path(temp)
+        # Reproduce the exact fixture-relative first-party override in the
+        # disposable mutation root. Include only the reviewed tracked codec
+        # inputs: do not copy ignored Bazel symlinks, caches or secret files.
+        base = Path(temp)
+        work = base / "fixtures" / "legacy-auth-ci"
+        work.mkdir(parents=True)
+        codec = ROOT.parent.parent / "packages" / "atuin-auth-codec"
+        peer = base / "packages" / "atuin-auth-codec"
+        peer.mkdir(parents=True)
+        for f in (".bazelversion", "MODULE.bazel", "BUILD.bazel"):
+            require_regular = codec / f
+            if not require_regular.is_file() or require_regular.is_symlink():
+                raise SystemExit("codec source prerequisite refused")
+            shutil.copyfile(require_regular, peer / f)
+        for folder in ("src", "proofs", "tests"):
+            source = codec / folder
+            if source.is_symlink() or any(p.is_symlink() for p in source.rglob("*")):
+                raise SystemExit("codec source alias refused")
+            shutil.copytree(source, peer / folder)
         for f in (".bazelversion", ".bazelrc", "MODULE.bazel", "BUILD.bazel"):
             shutil.copyfile(ROOT / f, work / f)
         for d in ("src", "proofs"):
             shutil.copytree(ROOT / d, work / d)
         path = work / "src/policy.rt"
         original = path.read_text(encoding="utf-8")
+        raw_controls(original)
         check(work, "clean")
         for name, old, new, theorem in CASES:
             if original.count(old) != 1:
