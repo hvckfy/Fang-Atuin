@@ -50,6 +50,34 @@ impl StartupError {
     }
 }
 
+// The absent selector is the already reviewed health-only stock witness,
+// never a raw-token compatibility service. The recognized protected profile
+// remains unavailable until its actual store/HTTP/service authority exists.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StartupProfile { StockHealthWitness, ProtectedV1Pending }
+
+fn selected_startup_profile(raw: Option<&[u8]>) -> Result<StartupProfile, StartupError> {
+    match raw {
+        None => Ok(StartupProfile::StockHealthWitness),
+        Some(value) => {
+            if value == b"protected-v1" {
+                Ok(StartupProfile::ProtectedV1Pending)
+            } else {
+                Err(StartupError::Configuration)
+            }
+        }
+    }
+}
+
+fn require_stock_witness_profile(raw: Option<&[u8]>) -> Result<(), StartupError> {
+    let selected = selected_startup_profile(raw)?;
+    if policy::stock_witness_profile(selected == StartupProfile::ProtectedV1Pending) {
+        Ok(())
+    } else {
+        Err(StartupError::Configuration)
+    }
+}
+
 struct Settings {
     address: SocketAddr,
     identity: &'static str,
@@ -205,6 +233,11 @@ impl AdmittedService {
 /// before verified TLS/SCRAM, exact read-only final schema readiness, optional
 /// service-role pool authentication and the final cooperative admission check.
 pub fn admit_from_environment(cancelled:&AtomicBool)->Result<AdmittedService,StartupError> {
+    // Refuse the reserved protected profile or any unrecognized/partial
+    // profile before settings, owner password, network, pool or App creation.
+    // The existing stock witness follows the exact original path only when
+    // this selector is absent; there is no fallback to another owner profile.
+    require_stock_witness_profile(std::env::var_bytes(b"FANG_ATUIN_AUTH_PROFILE"))?;
     let settings=Settings::from_environment()?;
     let listen_backlog=backlog()?;
     let pool_settings=service_pool::PoolSettings::from_environment(&settings)?;
@@ -261,4 +294,20 @@ fn exact_readiness_and_cancelled_listener_gate() {
             assert_eq!(policy::may_listen(ready,cancelled),ready && !cancelled);
         }
     }
+}
+
+#[test]
+fn explicit_protected_profile_refused_without_stock_fallback() {
+    assert_eq!(selected_startup_profile(None), Ok(StartupProfile::StockHealthWitness));
+    assert_eq!(require_stock_witness_profile(None), Ok(()));
+    assert_eq!(selected_startup_profile(Some(b"protected-v1")), Ok(StartupProfile::ProtectedV1Pending));
+    assert_eq!(require_stock_witness_profile(Some(b"protected-v1")), Err(StartupError::Configuration));
+    for raw in [b"".as_slice(), b"stock", b"legacy-ci", b"protected", b"protected-v2",
+        b"Protected-v1", b"protected-v1 ", b" protected-v1", b"protected-v1\0", b"\xff"] {
+        assert_eq!(selected_startup_profile(Some(raw)), Err(StartupError::Configuration));
+        assert_eq!(require_stock_witness_profile(Some(raw)), Err(StartupError::Configuration));
+    }
+    assert_eq!(require_stock_witness_profile(Some(&[b'x'; 128])), Err(StartupError::Configuration));
+    assert!(policy::stock_witness_profile(false));
+    assert!(!policy::stock_witness_profile(true));
 }

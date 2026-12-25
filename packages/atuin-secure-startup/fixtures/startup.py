@@ -461,6 +461,54 @@ def probe():
         "FANG_ATUIN_PG_POOL_USER":"fang_reader",
         "FANG_ATUIN_PG_POOL_PASSWORD_FILE":str(reader),
     }
+    # No selected protected or unknown profile can enter the existing
+    # health witness. All these real executable refusals have valid stock
+    # settings except the deliberately missing credential priority witness.
+    for label,profile,changes in [
+        ("protected profile unavailable", "protected-v1", {}),
+        ("protected profile cannot select existing pool", "protected-v1", pool_changes),
+        ("protected profile refused before password file", "protected-v1",
+         {"FANG_ATUIN_PG_PASSWORD_FILE":str(directory/"missing")}),
+        ("empty explicit auth profile", "", {}),
+        ("stock auth alias forbidden", "stock", {}),
+        ("legacy CI profile forbidden", "legacy-ci", {}),
+        ("unknown future protected profile", "protected-v2", {}),
+        ("noncanonical auth profile case", "Protected-v1", {}),
+        ("leading auth profile whitespace", " protected-v1", {}),
+        ("trailing auth profile whitespace", "protected-v1 ", {}),
+        ("overlong unknown auth profile", "x"*128, {}),
+    ]:
+        negative(binary,base,{**changes,"FANG_ATUIN_AUTH_PROFILE":profile},label,configuration,secrets)
+
+    # Real connection-attempt witness, not a SQL or TLS imitation. The
+    # disposable loopback socket is demonstrably accepting before the
+    # selected profile is refused. No bytes are exchanged or logged.
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as untouched:
+        untouched.bind((HOST,0))
+        untouched.listen(4)
+        untouched.settimeout(2)
+        address=untouched.getsockname()
+        if address[1]==PORT:
+            raise RuntimeError("unexpected disposable connection trap overlaps health listener")
+        with socket.create_connection(address,timeout=2):
+            accepted,_=untouched.accept()
+            accepted.close()
+        negative(binary,base,{**pool_changes,
+                 "FANG_ATUIN_AUTH_PROFILE":"protected-v1",
+                 "FANG_ATUIN_PG_ADDRESS":f"{HOST}:{address[1]}"},
+                 "protected profile refused before owner connection",configuration,secrets)
+        untouched.setblocking(False)
+        try:
+            accepted,_=untouched.accept()
+        except BlockingIOError:
+            pass
+        else:
+            accepted.close()
+            raise RuntimeError("protected profile unexpectedly attempted a connection")
+    wait_pool(cid,0)
+    assert owner_sessions(cid)==0 and snapshot(cid)==before
+    print("Twelve explicit auth-profile refusals, credential priority and zero connection/listener observation",flush=True)
+
     for label,changes,error in [
         ("missing explicit configuration",{"FANG_ATUIN_PG_ADDRESS":None},configuration),
         ("invalid listener backlog",{"FANG_ATUIN_LISTEN_BACKLOG":"4097"},configuration),
