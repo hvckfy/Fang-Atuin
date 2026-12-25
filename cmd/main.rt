@@ -7,7 +7,9 @@ use std::time::Duration;
 
 fn main() -> io::Result<()> {
     // Loopback only. No database or credential configuration is accepted.
-    let mut app = fang_atuin_core::application()?;
+    // Read the original bytes so invalid UTF-8 cannot fall back to root.
+    let prefix = std::env::var_bytes(b"FANG_ATUIN_PATH_PREFIX").unwrap_or(b"");
+    let mut app = fang_atuin_core::application_with_prefix(prefix)?;
     // The optional setting is used to match the measured reference listener.
     // It does not expose a non-loopback listener or change the default.
     if let Ok(value) = std::env::var("FANG_ATUIN_LISTEN_BACKLOG") {

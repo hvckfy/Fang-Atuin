@@ -5,11 +5,13 @@ rattle_library(
     deps = ["@fang//:fang", "@rattle//library/std"],
 )
 
-rattle_test(name = "health_test", crate = ":fang_atuin_core")
+rattle_test(name = "health_test", crate = ":fang_atuin_core", fallback = False)
 
 rattle_binary(
     name = "fang_atuin",
     root = "cmd/main.rt",
     srcs = ["cmd/main.rt"],
     deps = [":fang_atuin_core", "@fang//:fang", "@rattle//library/std"],
+    proofs = [],
+    fallback = False,
 )

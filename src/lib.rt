@@ -1,7 +1,11 @@
 #![dialect(Rust)]
 
 //! Initial standalone HTTP witness. Not an Atuin sync implementation.
-use fang::{App, ApplicationError, Response, Status};
+mod path_policy;
+#[cfg(test)]
+mod path_tests;
+
+use fang::{App, ApplicationError, Response, Routes, Status};
 use std::io;
 
 pub const REFERENCE_VERSION: &[u8] = b"18.29.0";
@@ -17,12 +21,53 @@ fn health() -> Result<Response, ApplicationError> {
     Ok(response)
 }
 
-pub fn application() -> io::Result<App> {
+fn invalid_prefix() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "invalid mount path prefix")
+}
+
+// Admit a bounded, literal path prefix only. The loop is a configuration
+// check, not a request path matcher. No normalization or decoding is done.
+fn validate_prefix(prefix: &[u8]) -> io::Result<()> {
+    if !path_policy::prefix_size(prefix.len()) { return Err(invalid_prefix()); }
+    if prefix.is_empty() { return Ok(()); }
+    if !path_policy::separator(prefix[0]) { return Err(invalid_prefix()); }
+
+    let mut segments = 1usize;
+    let mut length = 0usize;
+    // The total length has already been checked (<= 128), so both
+    // counters are bounded by the input length plus the initial segment.
+    for &byte in &prefix[1..] {
+        if path_policy::separator(byte) {
+            if !path_policy::segment_size(length) { return Err(invalid_prefix()); }
+            segments += 1;
+            if !path_policy::segment_count(segments) { return Err(invalid_prefix()); }
+            length = 0;
+        } else {
+            if !path_policy::literal_byte(byte) { return Err(invalid_prefix()); }
+            length += 1;
+            if !path_policy::segment_size(length) { return Err(invalid_prefix()); }
+        }
+    }
+    if !path_policy::segment_size(length) || !path_policy::segment_count(segments) {
+        return Err(invalid_prefix());
+    }
+    Ok(())
+}
+
+/// Mount only the currently implemented health routes under an empty
+/// root prefix or 1–8 literal segments. The configured path selects the
+/// compiled routes at startup, without a second matcher or a root alias.
+pub fn application_with_prefix(prefix: &[u8]) -> io::Result<App> {
+    validate_prefix(prefix)?;
+    let mut routes = Routes::new();
+    routes.get(b"/healthz", |_, _| health())?;
+    routes.head(b"/healthz", |_, _| health())?;
     let mut app = App::new();
-    app.get(b"/healthz", |_, _| health())?;
-    app.head(b"/healthz", |_, _| health())?;
+    app.mount(prefix, &[], routes)?;
     Ok(app)
 }
+
+pub fn application() -> io::Result<App> { application_with_prefix(b"") }
 
 #[test]
 fn health_contract_and_unimplemented_sync() {
