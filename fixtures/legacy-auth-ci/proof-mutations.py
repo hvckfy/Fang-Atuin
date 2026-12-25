@@ -1,9 +1,12 @@
 """Isolate and reject exact theorem defects in the disposable fixture only."""
+import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import sys
@@ -215,16 +218,211 @@ def positive_refusal(name,rejected):
     return "FANG_AUTH_PROOF_POSITIVE_REFUSED stage="+stage+" rejected="+total+" shapes="+shape
 
 
-def require_success(run, name):
+# The private proof-only workspace can instantiate the optional pinned
+# OpenSSL source repository for the first time in isolated mode. The same
+# 19 produced checksum/GPG lines were observed in the actual outer isolated
+# repository setup, never in system mode. This is a narrow positive envelope
+# exception, not an ordinary/negative log rule and not signature validation
+# based on display text. A cached repository may emit no such block.
+OPENSSL_SOURCE_REPO="fang_openssl_backend++verified_openssl_source+fang_pinned_openssl_source"
+OPENSSL_SHA="809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+OPENSSL_PRIMARY="B146647E45A7B33947AB226B2A2C87D161692D40"
+OPENSSL_SUBKEY="C46ED3F2CBEFDA1FDAADA44264ED7B1DCCE71CB2"
+OPENSSL_SIGNER="OpenSSL <openssl@openssl.org>"
+OPENSSL_BAD_STATUS=frozenset((
+    "BADSIG","ERRSIG","EXPSIG","EXPKEYSIG","REVKEYSIG","NO_PUBKEY","KEYEXPIRED","SIGEXPIRED",
+    "NODATA","BADARMOR","FAILURE","ERROR","UNEXPECTED",
+))
+OPENSSL_RECEIPT_FILES=frozenset(("source.tar.gz","published.sha256","provenance.txt","pgp-status.txt","BUILD.bazel"))
+OPENSSL_SOURCE_REFUSALS=frozenset(("info-exit","info-stdout","info-stderr","output-base","transcript-root",
+    "provider-source","repository-root","repository-cleanup","file-shape","file-changed","archive-sha",
+    "published-sha","provenance","signature-status","generated-build","provenance-operation"))
+
+
+class SourceTranscriptRefused(Exception):
+    pass
+
+
+def source_require(condition,kind):
+    if not condition:raise SourceTranscriptRefused(kind)
+
+
+def openssl_transcript(root):
+    keyring=root/"auth-keyring"
+    return (
+        "source.tar.gz: OK",
+        "gpg: keybox '"+str(keyring/"pubring.kbx")+"' created",
+        "gpg: key 2A2C87D161692D40: 1 signature not checked due to a missing key",
+        "gpg: "+str(keyring/"trustdb.gpg")+": trustdb created",
+        'gpg: key 2A2C87D161692D40: public key "OpenSSL <openssl@openssl.org>" imported',
+        "gpg: key 216094DFD0CB81EF: 2 signatures not checked due to missing keys",
+        'gpg: key 216094DFD0CB81EF: public key "OpenSSL <openssl@openssl.org>" imported',
+        "gpg: key D894E2CE8B3D79F5: 13 signatures not checked due to missing keys",
+        'gpg: key D894E2CE8B3D79F5: public key "OpenSSL OMC <openssl-omc@openssl.org>" imported',
+        "gpg: Total number processed: 3",
+        "gpg:               imported: 3",
+        "gpg: no ultimately trusted keys found",
+        "gpg: Signature made Tue Dec  1 14:25:36 2026 UTC",
+        "gpg:                using RSA key "+OPENSSL_SUBKEY,
+        'gpg: Good signature from "OpenSSL <openssl@openssl.org>" [unknown]',
+        "gpg: WARNING: This key is not certified with a trusted signature!",
+        "gpg:          There is no indication that the signature belongs to the owner.",
+        "Primary key fingerprint: B146 647E 45A7 B339 47AB  226B 2A2C 87D1 6169 2D40",
+        "     Subkey fingerprint: C46E D3F2 CBEF DA1F DAAD  A442 64ED 7B1D CCE7 1CB2",
+    )
+
+
+def candidate_openssl_source_block(rejected,name,mode):
+    if name!="clean" or mode!="isolated" or len(rejected)!=19:
+        return None
+    start=rejected[0][0]
+    if [index for index,_ in rejected]!=list(range(start,start+19)):
+        return None
+    lines=[line for _,line in rejected]
+    prefix="gpg: keybox '";suffix="/auth-keyring/pubring.kbx' created"
+    if not (lines[1].startswith(prefix) and lines[1].endswith(suffix)):
+        return None
+    root_text=lines[1][len(prefix):-len(suffix)]
+    if not (len(root_text)<=1024 and re.fullmatch(r"/[A-Za-z0-9._+/-]+",root_text)
+            and all(part not in ("",".","..") for part in root_text[1:].split("/"))):
+        return None
+    root=Path(root_text)
+    if root.name!=OPENSSL_SOURCE_REPO or root.parent.name!="external" or tuple(lines)!=openssl_transcript(root):
+        return None
+    return root
+
+
+def source_file(root,name,limit,digest_only=False):
+    source_require(name in OPENSSL_RECEIPT_FILES and root.resolve(strict=True)==root,"file-shape")
+    path=root/name
+    try:before=path.lstat()
+    except OSError:raise SourceTranscriptRefused("file-shape") from None
+    stamp=lambda meta:(meta.st_dev,meta.st_ino,meta.st_mode,meta.st_size,meta.st_mtime_ns,meta.st_ctime_ns)
+    source_require(stat.S_ISREG(before.st_mode) and not path.is_symlink() and 0<before.st_size<=limit,"file-shape")
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as stream:
+        source_require(stamp(os.fstat(stream.fileno()))==stamp(before),"file-changed")
+        count=0;sha=hashlib.sha256();parts=[]
+        while True:
+            data=stream.read(1024*1024)
+            if not data:break
+            count+=len(data)
+            source_require(count<=limit,"file-shape")
+            if digest_only:sha.update(data)
+            else:parts.append(data)
+        source_require(count==before.st_size and stamp(os.fstat(stream.fileno()))==stamp(before)
+                       and stamp(path.lstat())==stamp(before),"file-changed")
+    return sha.hexdigest() if digest_only else b"".join(parts)
+
+
+def verify_signature_status(raw):
+    try:
+        text=raw.decode("ascii")
+    except UnicodeError:
+        raise SourceTranscriptRefused("signature-status") from None
+    lines=text.splitlines()
+    source_require(bool(lines) and text.endswith("\n")
+                   and all(re.fullmatch(r"\[GNUPG:\] [A-Z_]+(?: [ -~]*)?",line) for line in lines),"signature-status")
+    records=[line.split() for line in lines]
+    source_require(not any(row[1] in OPENSSL_BAD_STATUS for row in records)
+                   and sum(row[1]=="NEWSIG" for row in records)<=1,"signature-status")
+    good=[row for row in records if row[1]=="GOODSIG"]
+    valid=[row for row in records if row[1]=="VALIDSIG"]
+    source_require(len(good)==1 and len(good[0])>=4
+                   and good[0][2] in (OPENSSL_SUBKEY,OPENSSL_SUBKEY[-16:])
+                   and " ".join(good[0][3:])==OPENSSL_SIGNER,"signature-status")
+    source_require(len(valid)==1 and len(valid[0])==12 and valid[0][2]==OPENSSL_SUBKEY
+                   and valid[0][3]=="2026-12-01" and valid[0][-1]==OPENSSL_PRIMARY
+                   and valid[0][4] in ("1796135136","20261201T142536")
+                   and re.fullmatch(r"(?:[0-9]{1,20}|[0-9]{8}T[0-9]{6})",valid[0][5])
+                   and all(re.fullmatch(r"[0-9]{1,20}",item) for item in valid[0][6:10])
+                   and valid[0][8] in ("1","3") and re.fullmatch(r"[0-9A-Fa-f]{2}",valid[0][10]),
+                   "signature-status")
+
+
+def verify_source_metadata(archive_sha,published,provenance,status,build):
+    source_require(archive_sha==OPENSSL_SHA,"archive-sha")
+    source_require(bool(published.split()) and published.split()[0]==OPENSSL_SHA.encode("ascii"),"published-sha")
+    source_require(provenance==("sha256="+OPENSSL_SHA+"\nprimary_fingerprint="+OPENSSL_PRIMARY+"\n").encode("ascii"),
+                   "provenance")
+    source_require(build==b'exports_files(["source.tar.gz", "provenance.txt", "pgp-status.txt"])\n',"generated-build")
+    verify_signature_status(status)
+
+
+def verify_mutation_openssl_source(work,transcript_root):
+    # The producer's configured source face must be the exact same pinned
+    # package bytes already independently validated by the outer source gate.
+    # Query the real mutation-work output base, not an untrusted log path.
+    command=["bazel","info",*[option for option in OPTIONS if option!="--keep_going"],"output_base"]
+    result=subprocess.run(command,cwd=work,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=60)
+    source_require(result.returncode==0,"info-exit")
+    source_require(re.fullmatch(r"/[A-Za-z0-9._+/-]+\n",result.stdout) is not None
+                   and all(part not in ("",".","..") for part in result.stdout.rstrip("\n")[1:].split("/")),"info-stdout")
+    source_require(all(flow_ordinary(line) for line in result.stderr.splitlines()),"info-stderr")
+    output=Path(result.stdout.rstrip("\n"))
+    source_require(output.is_dir() and output.resolve(strict=True)==output and re.fullmatch(r"[0-9a-f]{32}",output.name),
+                   "output-base")
+    external=output/"external"
+    source_require(external.is_dir() and not external.is_symlink(),"output-base")
+    configured=external/OPENSSL_SOURCE_REPO
+    source_require(configured==transcript_root,"transcript-root")
+
+    # Load the existing exact source checker without writing import caches
+    # into the checkout. Its manifest, canonical strip-prefix aliases and
+    # all 38 provider package files (including repository rule, pin, verify
+    # script, and BUILD selection) are rechecked in this mutation workspace.
+    source_path=ROOT/"check-source-faces.py"
+    source_require(source_path.is_file() and not source_path.is_symlink(),"provider-source")
+    spec=importlib.util.spec_from_file_location("legacy_auth_exact_source_gate",source_path)
+    source_require(spec is not None and spec.loader is not None,"provider-source")
+    gate=importlib.util.module_from_spec(spec)
+    old_cache=sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode=True
+        spec.loader.exec_module(gate)
+    finally:
+        sys.dont_write_bytecode=old_cache
+    pins,_=gate.load_pins()
+    entries=gate.manifest(pins["provider"]["files"],161)
+    prefix="packages/fang-openssl-backend/"
+    rows={path[len(prefix):]:value for path,value in entries.items() if path.startswith(prefix)}
+    source_require(len(rows)==38,"provider-source")
+    try:
+        source_require(gate.strip_prefix(external/"fang_openssl_backend+","fang-openssl-backend",rows)==38,"provider-source")
+    except gate.Refused:
+        raise SourceTranscriptRefused("provider-source") from None
+    root=configured.resolve(strict=True)
+    source_require(root.is_dir() and configured.samefile(root),"repository-root")
+    # The authenticated producer deletes its temporary keyring before
+    # exposing these exact outputs. Never read or recreate the keyring.
+    keyring=root/"auth-keyring"
+    source_require(not keyring.exists() and not keyring.is_symlink(),"repository-cleanup")
+    verify_source_metadata(source_file(root,"source.tar.gz",256*1024*1024,True),
+        source_file(root,"published.sha256",4096),source_file(root,"provenance.txt",4096),
+        source_file(root,"pgp-status.txt",16384),source_file(root,"BUILD.bazel",4096))
+
+
+def require_success(run, name, work=None):
     if run.returncode != 0:
         raise SystemExit("positive fixture theorem failed: "+name)
     lines=run.stdout.splitlines()
     terminals=[i for i,line in enumerate(lines) if FLOW_SUCCESS.fullmatch(line)]
     if len(terminals)!=1 or any(rest.strip() for rest in lines[terminals[0]+1:]):
         raise SystemExit("wrong exact positive fixture theorem footer")
-    rejected=[line for i,line in enumerate(lines) if i!=terminals[0] and not flow_ordinary(line)]
+    rejected=[(i,line) for i,line in enumerate(lines) if i!=terminals[0] and not flow_ordinary(line)]
     if rejected:
-        raise SystemExit(positive_refusal(name,rejected))
+        transcript=candidate_openssl_source_block(rejected,name,os.environ["MODE"])
+        if transcript is not None and work is not None:
+            try:verify_mutation_openssl_source(work,transcript)
+            except SourceTranscriptRefused as failure:
+                kind=str(failure)
+                if kind not in OPENSSL_SOURCE_REFUSALS:kind="provenance-operation"
+                raise SystemExit("FANG_AUTH_PINNED_SOURCE_TRANSCRIPT_REFUSED kind="+kind) from None
+            except Exception:
+                raise SystemExit("FANG_AUTH_PINNED_SOURCE_TRANSCRIPT_REFUSED kind=provenance-operation") from None
+            print("Exact isolated pinned OpenSSL source authentication transcript and repository evidence verified",flush=True)
+            return
+        raise SystemExit(positive_refusal(name,[line for _,line in rejected]))
 
 
 def diagnostic_controls():
@@ -261,6 +459,118 @@ def diagnostic_controls():
     if bounded!="FANG_AUTH_PROOF_POSITIVE_REFUSED stage=other rejected=256+ shapes=unknown:256" or marker in bounded:
         raise AssertionError("positive log diagnostic bound/privacy control refused")
     return len(cases)+1
+
+
+def source_transcript_controls(negative_rows,theorem,source):
+    from types import SimpleNamespace
+    root=Path("/home/runner/.cache/bazel/_bazel_runner/"+("a"*32)+"/external/"+OPENSSL_SOURCE_REPO)
+    block=list(openssl_transcript(root))
+    good=list(enumerate(block,5))
+    if candidate_openssl_source_block(good,"clean","isolated")!=root or any(flow_ordinary(line) for line in block):
+        raise AssertionError("exact isolated source transcript control refused")
+    def replace(position,replacement):
+        changed=list(good);changed[position]=(changed[position][0],replacement);return changed
+    swapped=list(good)
+    swapped[4]=(swapped[4][0],good[5][1])
+    swapped[5]=(swapped[5][0],good[4][1])
+    gap=list(good);gap[8]=(gap[8][0]+1,gap[8][1])
+    variants=(
+        (good[:-1],"clean","isolated"),(good+[(24,block[-1])],"clean","isolated"),
+        (good+[(index+19,line) for index,line in good],"clean","isolated"),
+        (swapped,"clean","isolated"),(gap,"clean","isolated"),
+        (replace(0,"source.tar.gz: FAILED"),"clean","isolated"),
+        (replace(13,"gpg:                using RSA key "+("0"*40)),"clean","isolated"),
+        (replace(17,"Primary key fingerprint: "+("0"*40)),"clean","isolated"),
+        (replace(18,"     Subkey fingerprint: "+("0"*40)),"clean","isolated"),
+        (replace(3,block[3].replace("/"+("a"*32)+"/","/"+("b"*32)+"/")),"clean","isolated"),
+        (replace(1,block[1].replace("/external/","/external/../external/")),"clean","isolated"),
+        (replace(1,block[1].replace(OPENSSL_SOURCE_REPO,"foreign_repository")),"clean","isolated"),
+        (replace(9,block[9]+" PRIVATE_SYNTHETIC_CANARY_NEVERSHARE"),"clean","isolated"),
+        (good,"equivalent","isolated"),(good,"restored","isolated"),(good,"clean","system"),
+    )
+    for rejected,stage,mode in variants:
+        if candidate_openssl_source_block(rejected,stage,mode) is not None:
+            raise AssertionError("corrupt isolated source transcript accepted")
+    # The positive parser cannot accept a synthetic transcript without actual
+    # mutation-work repository evidence. The negative parser cannot admit
+    # this positive-only block, even with exact display text.
+    try:
+        require_success(SimpleNamespace(returncode=0,stdout="\n".join(
+            block+["INFO: Build completed successfully, 1 total action"])),"clean")
+    except SystemExit as failure:
+        if not str(failure).startswith("FANG_AUTH_PROOF_POSITIVE_REFUSED stage=clean rejected=19 "):
+            raise AssertionError("synthetic source transcript refusal category differs") from None
+    else:
+        raise AssertionError("source transcript accepted without configured producer evidence")
+    try:
+        require_rejection(SimpleNamespace(returncode=1,stdout="\n".join(block+negative_rows)),theorem,source)
+    except AssertionError:pass
+    else:raise AssertionError("isolated source transcript admitted by negative proof parser")
+    return len(variants)+2
+
+
+def source_metadata_controls():
+    valid=("[GNUPG:] VALIDSIG "+OPENSSL_SUBKEY+
+           " 2026-12-01 1796135136 0 4 0 1 10 00 "+OPENSSL_PRIMARY+"\n")
+    good=("[GNUPG:] NEWSIG\n[GNUPG:] GOODSIG "+OPENSSL_SUBKEY[-16:]+" "+OPENSSL_SIGNER+"\n"
+          +valid+"[GNUPG:] TRUST_UNDEFINED 0 pgp\n").encode("ascii")
+    published=(OPENSSL_SHA+"  openssl-3.5.10.tar.gz\n").encode("ascii")
+    provenance=("sha256="+OPENSSL_SHA+"\nprimary_fingerprint="+OPENSSL_PRIMARY+"\n").encode("ascii")
+    build=b'exports_files(["source.tar.gz", "provenance.txt", "pgp-status.txt"])\n'
+    fixture=(OPENSSL_SHA,published,provenance,good,build)
+    verify_source_metadata(*fixture)
+    verify_signature_status(good.replace(("GOODSIG "+OPENSSL_SUBKEY[-16:]).encode("ascii"),
+                                         ("GOODSIG "+OPENSSL_SUBKEY).encode("ascii")))
+    verify_signature_status(good.replace(b" 1796135136 ",b" 20261201T142536 "))
+    def replace(index,value):
+        updated=list(fixture);updated[index]=value;return tuple(updated)
+    variants=[
+        (replace(0,"0"*64),"archive-sha"),(replace(1,b"0"*64+b"  source.tar.gz\n"),"published-sha"),
+        (replace(2,provenance.replace(OPENSSL_PRIMARY.encode("ascii"),b"0"*40)),"provenance"),
+        (replace(4,b"exports_files([])\n"),"generated-build"),
+        (replace(3,good+valid.encode("ascii")),"signature-status"),
+        (replace(3,good.replace(("VALIDSIG "+OPENSSL_SUBKEY).encode("ascii"),b"VALIDSIG "+b"0"*40)),"signature-status"),
+        (replace(3,good.replace(OPENSSL_PRIMARY.encode("ascii"),b"0"*40)),"signature-status"),
+        (replace(3,good.replace(OPENSSL_SIGNER.encode("ascii"),b"Foreign signer")),"signature-status"),
+        (replace(3,good.replace(b" 2026-12-01 ",b" 2026-12-02 ")),"signature-status"),
+        (replace(3,good.replace(b" 1796135136 ",b" 1796135137 ")),"signature-status"),
+        (replace(3,good.replace(b"[GNUPG:] NEWSIG\n",b"unattributed output\n")),"signature-status"),
+        (replace(3,good.replace(b"[GNUPG:] NEWSIG\n",b"[GNUPG:] NEWSIG\n[GNUPG:] NEWSIG\n")),"signature-status"),
+    ]
+    for bad in sorted(OPENSSL_BAD_STATUS):
+        variants.append((replace(3,good+("[GNUPG:] "+bad+" synthetic\n").encode("ascii")),"signature-status"))
+    for data,want in variants:
+        try:verify_source_metadata(*data)
+        except SourceTranscriptRefused as failure:
+            if str(failure)!=want:raise AssertionError("wrong source metadata control refusal") from None
+            continue
+        raise AssertionError("corrupt pinned source metadata accepted")
+    return len(variants)
+
+
+def source_file_controls():
+    with tempfile.TemporaryDirectory() as directory:
+        root=Path(directory).resolve()
+        value=b"synthetic-pinned-bytes"
+        path=root/"source.tar.gz"
+        path.write_bytes(value)
+        if source_file(root,path.name,128,True)!=hashlib.sha256(value).hexdigest() or source_file(root,path.name,128)!=value:
+            raise AssertionError("regular source file control refused")
+        def missing():path.unlink()
+        def symlink():path.unlink();(root/"other").write_bytes(value);path.symlink_to(root/"other")
+        def empty():path.write_bytes(b"")
+        def oversized():path.write_bytes(b"x"*129)
+        def directory():path.unlink();path.mkdir()
+        bad=(missing,symlink,empty,oversized,directory)
+        for corrupt in bad:
+            if path.is_symlink() or path.is_file():path.unlink()
+            elif path.is_dir():path.rmdir()
+            path.write_bytes(value)
+            corrupt()
+            try:source_file(root,path.name,128,True)
+            except (SourceTranscriptRefused,OSError):continue
+            raise AssertionError("corrupt pinned repository file accepted")
+        return len(bad)
 
 
 def raw_controls(source):
@@ -306,6 +616,11 @@ def raw_controls(source):
     print("Fixture theorem log controls: three positive patterns, sixteen negative-log corruptions and five positive-log corruptions",flush=True)
     diagnostics=diagnostic_controls()
     print("Positive theorem log diagnostics: "+str(diagnostics)+" exact privacy/shape controls passed",flush=True)
+    transcript=source_transcript_controls(rows,name,source)
+    metadata=source_metadata_controls()
+    file_controls=source_file_controls()
+    print("Pinned OpenSSL source transcript controls: "+str(transcript)+" transcript/context, "
+          +str(metadata)+" metadata and "+str(file_controls)+" regular-file corruptions rejected",flush=True)
 
 
 def check(work, name, theorem=None):
@@ -313,7 +628,7 @@ def check(work, name, theorem=None):
                          cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True, timeout=1200)
     if theorem is None:
-        require_success(run,name)
+        require_success(run,name,work)
         print(name + ": check passed", flush=True)
         return
     owners=require_rejection(run,theorem,(work/"src/policy.rt").read_text(encoding="utf-8"))
