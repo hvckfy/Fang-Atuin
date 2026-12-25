@@ -1,0 +1,184 @@
+#![dialect(Rust)]
+
+//! Synthetic test-only compiled request handlers. No production endpoint,
+//! credential verification, successful auth response or raw value output.
+
+use fang::{App, ApplicationError, Request, RequestValues, Response, Router};
+use fang::testing::exchange;
+use super::{Error, Field, HeaderError, Kind, MAX_DOCUMENT_BYTES};
+use super::http::{extract_authorization, extract_login, extract_register_shape, BodyRejection};
+
+fn fixture<F>(handler: F) -> Router
+where F: Fn(&Request, &mut RequestValues) -> Result<Response, ApplicationError> + Send + Sync + 'static {
+    let mut app = App::new();
+    app.post(b"/fixture", handler).unwrap();
+    app.into_router().unwrap()
+}
+
+fn buffered(headers: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut raw = b"POST /fixture HTTP/1.1\r\nHost:x\r\n".to_vec();
+    raw.extend_from_slice(headers);
+    raw.extend_from_slice(b"Content-Length: ");
+    raw.extend_from_slice(body.len().to_string().as_bytes());
+    raw.extend_from_slice(b"\r\n\r\n");
+    raw.extend_from_slice(body);
+    raw
+}
+
+fn witness<F>(headers: &[u8], body: &[u8], handler: F)
+where F: Fn(&Request, &mut RequestValues) -> Result<Response, ApplicationError> + Send + Sync + 'static {
+    let router = fixture(handler);
+    let response = exchange(&router, buffered(headers, body).as_slice()).unwrap();
+    // This is a finite test harness signal only, never an auth success.
+    assert!(response.starts_with(b"HTTP/1.1 204 "));
+}
+
+fn login_failure(headers: &[u8], body: &[u8], expected: BodyRejection) {
+    witness(headers, body, move |request, _| {
+        assert!(matches!(extract_login(request), Err(error) if error == expected));
+        Ok(Response::no_content())
+    });
+}
+
+const JSON: &[u8] = b"Content-Type: application/json\r\n";
+const INPUT: &[u8] = b"{\"username\":\"Old_\\u00e9\",\"password\":\"x\\u0000\",\"totp_code\":null,\"unknown\":1}";
+
+fn check_login(request: &Request) -> Result<Response, ApplicationError> {
+    let typed = extract_login(request).unwrap();
+    // Boolean assertions avoid formatting any synthetic identity/secret.
+    assert!(typed.username() == b"Old_\xc3\xa9");
+    assert!(typed.password().decoded_bytes() == 2);
+    assert!(typed.password().encoded_json() == b"\"x\\u0000\"");
+    Ok(Response::no_content())
+}
+
+#[test]
+fn actual_json_media_and_extraction_classes() {
+    for headers in [JSON, b"content-TYPE: Application/JSON\r\n",
+                    b"Content-Type: application/json; charset=utf-8\r\n"] {
+        witness(headers, INPUT, |req, _| check_login(req));
+    }
+    for headers in [b"".as_slice(), b"Content-Type: text/plain\r\n",
+                    b"Content-Type: application/vnd.atuin+json\r\n",
+                    b"Content-Type: application/json; charset=UTF-8\r\n",
+                    b"Content-Type: application/json\r\ncontent-type: application/json\r\n"] {
+        login_failure(headers, b"{", BodyRejection::MediaType);
+        login_failure(headers, INPUT, BodyRejection::MediaType);
+    }
+    for raw in [b"{".as_slice(), b"", b"{\"username\":\"a\",\"password\":\"\\ud800\"}", b"{}{}"] {
+        login_failure(JSON, raw, BodyRejection::Syntax);
+    }
+    for raw in [b"[]".as_slice(), b"null", b"{\"username\":\"a\"}",
+                b"{\"username\":\"a\",\"password\":null}",
+                b"{\"username\":\"a\",\"user\\u006eame\":\"b\",\"password\":\"x\"}",
+                b"{\"username\":\"a\",\"password\":\"x\",\"totp_code\":1}"] {
+        login_failure(JSON, raw, BodyRejection::Shape);
+    }
+    assert_eq!(BodyRejection::MediaType.status_code(), Some(415));
+    assert_eq!(BodyRejection::Syntax.status_code(), Some(400));
+    assert_eq!(BodyRejection::Shape.status_code(), Some(422));
+    assert_eq!(BodyRejection::Limit.status_code(), None);
+    assert_eq!(BodyRejection::Internal.status_code(), Some(500));
+}
+
+#[test]
+fn actual_bounded_body_and_chunked_decoding() {
+    let mut exact = INPUT.to_vec();
+    let padding = MAX_DOCUMENT_BYTES - exact.len();
+    exact.extend_from_slice(&vec![b' '; padding]);
+    witness(JSON, exact.as_slice(), |req, _| check_login(req));
+    exact.push(b' ');
+    login_failure(JSON, exact.as_slice(), BodyRejection::Limit);
+    // Media type is rejected before checking the local document limit.
+    login_failure(b"", exact.as_slice(), BodyRejection::MediaType);
+    let mut deep = vec![b'['; 40];
+    deep.push(b'0');
+    deep.extend_from_slice(&vec![b']'; 40]);
+    login_failure(JSON, deep.as_slice(), BodyRejection::Limit);
+    let mut password = b"{\"username\":\"a\",\"password\":\"".to_vec();
+    password.extend_from_slice(&vec![b'x'; 1025]);
+    password.extend_from_slice(b"\"}");
+    login_failure(JSON, password.as_slice(), BodyRejection::Limit);
+
+    let router = fixture(|req, _| {
+        let typed = extract_login(req).unwrap();
+        assert!(typed.username() == b"a");
+        assert!(typed.password().decoded_bytes() == 1);
+        Ok(Response::no_content())
+    });
+    let chunked = b"POST /fixture HTTP/1.1\r\nHost:x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\nc\r\n{\"username\":\r\n13\r\n\"a\",\"password\":\"x\"}\r\n0\r\n\r\n";
+    assert!(exchange(&router, chunked).unwrap().starts_with(b"HTTP/1.1 204 "));
+
+    // The pinned exchange transport itself rejects this declared body
+    // before handler entry. This is not a local route's status choice.
+    let reject = fixture(|_, _| panic!("transport rejection entered extractor"));
+    let too_large = b"POST /fixture HTTP/1.1\r\nHost:x\r\nContent-Type: application/json\r\nContent-Length: 65537\r\n\r\n";
+    // Fang's parser rejection serializer deliberately uses HTTP/1.0
+    // and closes, even for an HTTP/1.1 request. Check the exact redacted
+    // fixed response rather than attributing 413 to a route.
+    assert!(exchange(&reject, too_large).unwrap().as_slice() ==
+        b"HTTP/1.0 413 Content Too Large\r\nConnection: close\r\nContent-Length: 18\r\n\r\nContent Too Large\n");
+}
+
+#[test]
+fn actual_registration_shape_precedes_semantic_admission() {
+    let invalid_name = b"{\"username\":\"old_name\",\"email\":\"synthetic\",\"password\":\"x\"}";
+    witness(JSON, invalid_name, |req, _| {
+        // A shape-admitted request can be declined by a caller's closed
+        // registration policy without decoding or admitting the identity.
+        let shape = extract_register_shape(req).unwrap();
+        drop(shape);
+        Ok(Response::no_content())
+    });
+    witness(JSON, invalid_name, |req, _| {
+        let shape = extract_register_shape(req).unwrap();
+        assert!(matches!(shape.admit(), Err(Error::Field(Field::Username, Kind::Invalid))));
+        Ok(Response::no_content())
+    });
+    let wrong_type = b"{\"username\":\"old_name\",\"email\":null,\"password\":\"x\"}";
+    witness(JSON, wrong_type, |req, _| {
+        assert!(matches!(extract_register_shape(req), Err(BodyRejection::Shape)));
+        Ok(Response::no_content())
+    });
+    let valid = b"{\"username\":\"Alice-2\",\"email\":\"synthetic\",\"password\":\"\\u0000\"}";
+    witness(JSON, valid, |req, _| {
+        let admitted = extract_register_shape(req).unwrap().admit().unwrap();
+        assert!(admitted.username() == b"Alice-2");
+        assert!(admitted.password().decoded_bytes() == 1);
+        Ok(Response::no_content())
+    });
+}
+
+fn header_failure(headers: &[u8], expected: HeaderError) {
+    witness(headers, b"", move |request, _| {
+        assert!(matches!(extract_authorization(request), Err(error) if error == expected));
+        Ok(Response::no_content())
+    });
+}
+
+#[test]
+fn actual_authorization_fields_and_transport_boundary() {
+    header_failure(b"", HeaderError::Missing);
+    for headers in [b"Authorization: Bearer synthetic\r\n".as_slice(),
+                    b"Authorization: token synthetic\r\n",
+                    b"Authorization: Token\r\n",
+                    b"Authorization: Token \r\n",
+                    b"Authorization: Token\tsynthetic\r\n"] {
+        header_failure(headers, HeaderError::Malformed);
+    }
+    header_failure(b"Authorization: Token synthetic\r\nauthorization: Token other\r\n",
+                   HeaderError::Duplicate);
+    witness(b"aUtHoRiZaTiOn: \tToken  Synthetic-Value  \t\r\n", b"", |req, _| {
+        let value = extract_authorization(req).unwrap();
+        // Fang trims outer OWS; the second literal space remains inside
+        // the parsed value, as does the exact case of the opaque suffix.
+        assert!(value.as_bytes() == b" Synthetic-Value");
+        Ok(Response::no_content())
+    });
+    let reject = fixture(|_, _| panic!("invalid header reached token extractor"));
+    let invalid = buffered(b"Authorization: Token \xff\r\n", b"");
+    // The pinned parser error path is HTTP/1.0, closes, and cannot
+    // reflect the malformed Authorization value in its fixed response.
+    assert!(exchange(&reject, invalid.as_slice()).unwrap().as_slice() ==
+        b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n");
+}

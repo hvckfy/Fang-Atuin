@@ -1,0 +1,86 @@
+#![dialect(Rust)]
+
+//! Borrowed auth request extraction from Fang's validated HTTP Request.
+//! These are input shapes, not a route, principal, credential verification,
+//! database action or application-side response.
+
+use fang::{JsonError, JsonLimits, JsonText, Request};
+use super::{authorization, login_document, policy, register_fields_document,
+    register_shape_fields, Error, HeaderError, Kind, Login, MAX_DOCUMENT_BYTES,
+    OpaqueHeader, RegisterShape};
+
+/// Redacted body rejection class. No raw fields or parser diagnostics.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BodyRejection { MediaType, Syntax, Shape, Limit, Internal }
+
+impl BodyRejection {
+    /// Stock-shaped status classes for supported HTTP extraction failures.
+    /// No implicit status for the local limit: the pinned Fang transport
+    /// reserves 413 for framing/admission. A future route must define its
+    /// actual body budget and rejection policy before returning a response.
+    pub fn status_code(self) -> Option<u16> {
+        match self {
+            Self::MediaType => Some(415),
+            Self::Syntax => Some(400),
+            Self::Shape => Some(422),
+            Self::Limit => None,
+            Self::Internal => Some(500),
+        }
+    }
+}
+
+fn from_json(error: JsonError) -> BodyRejection {
+    match error {
+        JsonError::MediaType => BodyRejection::MediaType,
+        JsonError::Invalid => BodyRejection::Syntax,
+        JsonError::TooLarge | JsonError::TooDeep => BodyRejection::Limit,
+        JsonError::NotString | JsonError::NoContent => BodyRejection::Internal,
+    }
+}
+
+// Complete Fang JSON has already been validated before this field scan.
+// A valid nonobject or inadmissible field shape is not a syntax failure.
+fn from_shape(error: Error) -> BodyRejection {
+    match error {
+        Error::DocumentLimit | Error::Field(_, Kind::Limit) => BodyRejection::Limit,
+        Error::Document | Error::Field(_, _) => BodyRejection::Shape,
+        Error::Output => BodyRejection::Internal,
+    }
+}
+
+fn document<'a>(request: &'a Request) -> Result<JsonText<'a>, BodyRejection> {
+    let limit = JsonLimits::new(MAX_DOCUMENT_BYTES).ok_or(BodyRejection::Internal)?;
+    // Use the real pinned Fang content-type admission, then a single
+    // complete validation of the original buffered/decoded body. This
+    // intentionally admits a narrower MIME profile than stock Axum.
+    let json = request.json_with_limits(limit).map_err(from_json)?;
+    if !policy::document_bytes(json.as_bytes().len()) {
+        return Err(BodyRejection::Limit);
+    }
+    Ok(json)
+}
+
+/// Borrow required unique registration string fields from the actual
+/// request. A future handler applies its closed-registration policy
+/// before calling RegisterShape::admit, as in the pinned stock handler.
+pub fn extract_register_shape<'a>(request: &'a Request)
+    -> Result<RegisterShape<'a>, BodyRejection> {
+    let fields = register_fields_document(document(request)?).map_err(from_shape)?;
+    register_shape_fields(fields).map_err(from_shape)
+}
+
+/// Borrow the password from the actual request and allocate only the
+/// existing bounded lookup name. No password decode, hashing or lookup.
+pub fn extract_login<'a>(request: &'a Request) -> Result<Login<'a>, BodyRejection> {
+    login_document(document(request)?).map_err(from_shape)
+}
+
+/// Classify the actual matching Authorization fields in Fang wire order.
+/// Duplicate fields remain fail-closed. The result retains only the
+/// borrowed parsed Token suffix; it is not an authenticated principal.
+/// Transport-level OWS trimming/rejections happen before this function.
+pub fn extract_authorization<'a>(request: &'a Request)
+    -> Result<OpaqueHeader<'a>, HeaderError> {
+    let values = request.header_values(b"Authorization");
+    authorization(values.as_slice())
+}
