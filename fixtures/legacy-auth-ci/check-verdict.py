@@ -684,6 +684,47 @@ def exact_json(raw):
     return json.loads(raw,object_pairs_hook=pairs,parse_constant=constant)
 
 
+# This independently enumerated receipt roster includes every actual graph
+# mutation, not just a count that could silently accept repeated or foreign IDs.
+GRAPH_CONTROL_NAMES=(
+    "detached-original-0","detached-original-1","detached-original-2",
+    "detached-original-3","detached-original-4","detached-original-5",
+    "detached-original-6","detached-original-7","detached-original-8",
+    "wrong-fixture-compiler-output","wrong-threads","wrong-typing-final",
+    "detached-codec-typing","detached-codec-body","detached-codec-interface",
+    "extra-verdict-side","unknown-flag","missing-no-fallback","missing-axiom",
+    "wrong-axiom","wrong-foreign-stack","wrong-lib-producer","wrong-proof-environment",
+    "wrong-compiler_logic-hash-producer","wrong-stated_logic-hash-producer",
+    "wrong-logic-hash-producer","wrong-linux_logic-hash-producer",
+    "detached-compiler-logic-original","wrong-checked-hash-shell",
+    "wrong-checked-logic-shell","wrong-compiler-shell","detached-conditional-image",
+    "wrong-publish-command","wrong-checked-logic-artifact-kind",
+)
+
+
+def verify_graph_receipts(names):
+    require(len(GRAPH_CONTROL_NAMES)==34 and len(set(GRAPH_CONTROL_NAMES))==34
+            and type(names) is list and len(names)==34
+            and all(type(name) is str for name in names) and len(set(names))==34
+            and tuple(names)==GRAPH_CONTROL_NAMES,"wrong exact graph control roster")
+
+
+def receipt_controls():
+    good=list(GRAPH_CONTROL_NAMES)
+    verify_graph_receipts(good)
+    bad=(good[:30],good[:-1],good+[good[-1]],
+         good[:-1]+[good[0]],[good[1],good[0],*good[2:]],
+         good[:-1]+["foreign-graph-control"],good[:-1]+[True])
+    for names in bad:
+        try:verify_graph_receipts(names)
+        except AssertionError as failure:
+            require(str(failure)=="wrong exact graph control roster",
+                    "wrong graph receipt control refusal")
+            continue
+        raise AssertionError("corrupt graph control receipt accepted")
+    return len(bad)
+
+
 def controls(value,report,ledger):
     g=Graph(value)
     cfg="bazel-out/"+report["configuration"]+"/bin/"
@@ -749,18 +790,27 @@ def controls(value,report,ledger):
         changed=copy.deepcopy(action);changed["arguments"]=expanded_args(action);changed.pop("paramFiles",None)
         expanded.append(changed)
     require(check(dict(value,actions=expanded),ledger)==report,"expanded equivalent graph differs")
-    for role,source in (
-        (app+".theorem","src/coordinator.rt"),
-        (app+".contracts","src/main.rt"),
-        (app+".rtb","src/policy.rt"),
-        (codec+".theorem","external/atuin_auth_codec+/src/flow.rt"),
-        (codec+".contracts","external/atuin_auth_codec+/src/lib.rt"),
-        (codec+".rti","external/atuin_auth_codec+/src/policy.rt"),
-        (fj+".theorem","external/fang+/src/lib.rt"),
-        (ext+"fang_postgres+/fang_postgres.theorem","external/fang_postgres+/src/dml.rt"),
-        (ext+"fang_password+/fang_password.theorem","external/fang_password+/src/workers.rt")):
-        reject("detached-original-"+str(len(names)),detached(role,source),
-               "missing or competing exact declared input")
+    # A no-op is accepted by the verifier and therefore must fail the
+    # negative runner, never appear as an extra successful rejection receipt.
+    try:
+        reject("accepted-noop-sentinel",value,"wrong exact producer owner or mnemonic")
+    except AssertionError as failure:
+        require(str(failure)=="graph control accepted" and not names,
+                "accepted graph no-op was miscounted")
+    else:
+        raise AssertionError("accepted graph no-op was silently counted")
+
+    for name,role,source in (
+        ("detached-original-0",app+".theorem","src/coordinator.rt"),
+        ("detached-original-1",app+".contracts","src/main.rt"),
+        ("detached-original-2",app+".rtb","src/policy.rt"),
+        ("detached-original-3",codec+".theorem","external/atuin_auth_codec+/src/flow.rt"),
+        ("detached-original-4",codec+".contracts","external/atuin_auth_codec+/src/lib.rt"),
+        ("detached-original-5",codec+".rti","external/atuin_auth_codec+/src/policy.rt"),
+        ("detached-original-6",fj+".theorem","external/fang+/src/lib.rt"),
+        ("detached-original-7",ext+"fang_postgres+/fang_postgres.theorem","external/fang_postgres+/src/dml.rt"),
+        ("detached-original-8",ext+"fang_password+/fang_password.theorem","external/fang_password+/src/workers.rt")):
+        reject(name,detached(role,source),"missing or competing exact declared input")
     reject("wrong-fixture-compiler-output",flag_value_change(app+".theorem","--output",app+".typing"),
            "wrong exact ordered proof selector")
     reject("wrong-threads",flag_value_change(codec+".theorem","--threads","1"),"wrong exact ordered proof selector")
@@ -783,6 +833,12 @@ def controls(value,report,ledger):
         reject("wrong-"+stage+"-hash-producer",
                mutate(ext+"rattle+/bazel/"+stage+".hashes",lambda a:a.update(mnemonic="RattleLogic")),
                "wrong exact producer owner or mnemonic")
+    # The pinned compiler-logic root std starts with this exact original
+    # AnTT input. Removing its declared artifact without changing the shell
+    # proves the actual source input, not a matching command text, is required.
+    reject("detached-compiler-logic-original",
+           detached(ext+"rattle+/bazel/compiler_logic.hashes","external/rattle+/antt/lib/src/Algebra.antt"),
+           "missing or competing exact declared input")
     reject("wrong-checked-hash-shell",args_change(ext+"rattle+/bazel/logic.hashes",lambda a:a[:2]+[a[2]+"\n:"]),
            "wrong exact logical hash shell")
     reject("wrong-checked-logic-shell",args_change(ext+"rattle+/bazel/checked_logic",lambda a:a[:2]+[a[2]+"\n:"]+a[3:]),
@@ -795,7 +851,7 @@ def controls(value,report,ledger):
     tree_id=g.claims[ext+"rattle+/bazel/checked_logic"][0][0]
     bad_artifacts=[dict(item,isTreeArtifact=False) if int(item["id"])==tree_id else item for item in value["artifacts"]]
     reject("wrong-checked-logic-artifact-kind",dict(value,artifacts=bad_artifacts),"wrong exact output artifact kind")
-    require(len(names)==34,"wrong exact graph control count")
+    verify_graph_receipts(names)
     return names
 
 
@@ -818,6 +874,8 @@ def main():
         result=check(graph,ledger)
         if phase=="verify":
             result["graph_controls"]=controls(graph,result,ledger)
+            result["graph_control_noop_refused"]=True
+            result["graph_receipt_controls"]=receipt_controls()
             result["ledger_controls"]=ledger_controls()
             result["ledger_sha256"]=hashlib.sha256(Path(ledger_path).read_bytes()).hexdigest()
         result.update(phase=phase,head_sha=head,base_sha=None if base=="-" else base,provider=mode,

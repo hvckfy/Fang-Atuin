@@ -25,6 +25,65 @@ def require(ok, category):
     if not ok: raise Refused(category)
 
 
+# The consumer has its own literal roster so old count-only reports or
+# substituted IDs cannot authorize native publication replay.
+GRAPH_CONTROL_NAMES=(
+    "detached-original-0","detached-original-1","detached-original-2",
+    "detached-original-3","detached-original-4","detached-original-5",
+    "detached-original-6","detached-original-7","detached-original-8",
+    "wrong-fixture-compiler-output","wrong-threads","wrong-typing-final",
+    "detached-codec-typing","detached-codec-body","detached-codec-interface",
+    "extra-verdict-side","unknown-flag","missing-no-fallback","missing-axiom",
+    "wrong-axiom","wrong-foreign-stack","wrong-lib-producer","wrong-proof-environment",
+    "wrong-compiler_logic-hash-producer","wrong-stated_logic-hash-producer",
+    "wrong-logic-hash-producer","wrong-linux_logic-hash-producer",
+    "detached-compiler-logic-original","wrong-checked-hash-shell",
+    "wrong-checked-logic-shell","wrong-compiler-shell","detached-conditional-image",
+    "wrong-publish-command","wrong-checked-logic-artifact-kind",
+)
+
+
+def require_graph_receipts(report):
+    names=report.get("graph_controls")
+    require(len(GRAPH_CONTROL_NAMES)==34 and len(set(GRAPH_CONTROL_NAMES))==34
+            and type(names) is list and len(names)==34
+            and all(type(name) is str for name in names) and len(set(names))==34
+            and tuple(names)==GRAPH_CONTROL_NAMES
+            and type(report.get("graph_receipt_controls")) is int
+            and report["graph_receipt_controls"]==7
+            and report.get("graph_control_noop_refused") is True
+            and type(report.get("ledger_controls")) is int and report["ledger_controls"]==5
+            and isinstance(report.get("ledger_sha256"),str)
+            and re.fullmatch(r"[0-9a-f]{64}",report["ledger_sha256"]),
+            "missing exact graph/ledger control receipts")
+
+
+def receipt_controls():
+    good={"graph_controls":list(GRAPH_CONTROL_NAMES),"graph_receipt_controls":7,
+          "graph_control_noop_refused":True,"ledger_controls":5,"ledger_sha256":"a"*64}
+    require_graph_receipts(good)
+    names=good["graph_controls"]
+    missing=dict(good)
+    del missing["graph_controls"]
+    bad=(
+        missing,dict(good,graph_controls=names[:30]),dict(good,graph_controls=names[:-1]),
+        dict(good,graph_controls=names+[names[-1]]),dict(good,graph_controls=names[:-1]+[names[0]]),
+        dict(good,graph_controls=[names[1],names[0],*names[2:]]),
+        dict(good,graph_controls=names[:-1]+["foreign-graph-control"]),
+        dict(good,graph_controls=names[:-1]+[True]),dict(good,graph_receipt_controls=6),
+        dict(good,graph_receipt_controls=True),dict(good,graph_control_noop_refused=False),
+        dict(good,ledger_controls=4),dict(good,ledger_sha256="b"*63),
+    )
+    for report in bad:
+        try:require_graph_receipts(report)
+        except Refused as failure:
+            require(str(failure)=="missing exact graph/ledger control receipts",
+                    "wrong publication receipt control refusal")
+            continue
+        raise Refused("corrupt publication graph receipt accepted")
+    return len(bad)
+
+
 def selected(report, head, base, mode, phase):
     require(report.get("head_sha")==head and re.fullmatch(r"[0-9a-f]{40}",head)
             and report.get("base_sha")== (None if base=="-" else base) and (base=="-" or re.fullmatch(r"[0-9a-f]{40}",base))
@@ -50,9 +109,7 @@ def selected(report, head, base, mode, phase):
             and all(type(x) is int and x>0 for x in ids.values()) and len(set(ids.values()))==5,
             "wrong exact publication role IDs")
     if phase=="verify":
-        require(len(report.get("graph_controls",[]))==30 and report.get("ledger_controls")==5
-                and re.fullmatch(r"[0-9a-f]{64}",report.get("ledger_sha256","")),
-                "missing exact graph/ledger control receipts")
+        require_graph_receipts(report)
     return expected
 
 
@@ -182,7 +239,9 @@ def controls():
             try:same_bytes(a,b)
             except (Refused,OSError):continue
             raise Refused("publication corruption accepted")
-    print("Publication controls: exact positive and seven corruptions rejected",flush=True)
+    receipts=receipt_controls()
+    print("Publication controls: exact positive and seven corruptions rejected; "
+          +str(receipts)+" graph/ledger receipt corruptions rejected",flush=True)
 
 
 def main():
