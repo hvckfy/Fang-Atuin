@@ -1,0 +1,25 @@
+#![dialect(Rust)]
+
+use super::policy;
+
+#[test]
+fn exact_catalog_arity() {
+    for width in 0..=24 {assert_eq!(policy::catalog_width(width),width==9);}
+    assert!(!policy::catalog_width(usize::MAX));
+}
+
+#[test]
+fn exact_marker_admission_conjunction() {
+    for id in [false,true] {
+        for version in [false,true] {
+            for width in [false,true] {
+                for matching in [false,true] {
+                    for empty in [false,true] {
+                        assert_eq!(policy::marker_ok(id,version,width,matching,empty),
+                            id && version && width && matching && empty);
+                    }
+                }
+            }
+        }
+    }
+}

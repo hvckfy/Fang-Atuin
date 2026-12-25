@@ -1,0 +1,75 @@
+#![dialect(Rust)]
+
+use super::{catalog, Error};
+use fang_postgres::{Column, Field, QueryResult};
+
+fn good_facts()->QueryResult {
+    let columns=catalog::fact_names().iter().map(|name|Column {name:name.to_vec(),oid:16}).collect::<Vec<_>>();
+    QueryResult {columns,rows:vec![vec![Field::Bool(true),Field::Bool(true),Field::Bool(true),
+        Field::Bool(true),Field::Bool(true),Field::Bool(true),Field::Bool(true),Field::Bool(true),Field::Bool(true)]],
+        command:b"SELECT 1".to_vec()}
+}
+
+fn good_marker()->QueryResult {
+    QueryResult {columns:vec![Column {name:b"singleton".to_vec(),oid:23},Column {name:b"version".to_vec(),oid:23},
+        Column {name:b"source_sha256".to_vec(),oid:17}],
+        rows:vec![vec![Field::I32(1),Field::I32(1),Field::Bytes(catalog::MIGRATION_SHA256.to_vec())]],
+        command:b"SELECT 1".to_vec()}
+}
+
+fn good_legacy()->QueryResult {
+    QueryResult {columns:vec![Column {name:b"legacy_empty".to_vec(),oid:16}],
+        rows:vec![vec![Field::Bool(true)]],command:b"SELECT 1".to_vec()}
+}
+
+#[test]
+fn every_catalog_fact_and_wire_shape_is_required() {
+    assert_eq!(catalog::facts(&good_facts()),Ok(()));
+    for position in 0..9 {
+        let mut bad=good_facts();
+        bad.rows[0][position]=Field::Bool(false);
+        assert_eq!(catalog::facts(&bad),Err(Error::ProfileMismatch));
+        let mut bad=good_facts();
+        bad.rows[0][position]=Field::I32(1);
+        assert_eq!(catalog::facts(&bad),Err(Error::ProfileMismatch));
+        let mut bad=good_facts();
+        bad.columns[position].oid=23;
+        assert_eq!(catalog::facts(&bad),Err(Error::ProfileMismatch));
+        let mut bad=good_facts();
+        bad.columns[position].name=b"other".to_vec();
+        assert_eq!(catalog::facts(&bad),Err(Error::ProfileMismatch));
+    }
+    let mut bad=good_facts();bad.rows[0].pop();
+    assert_eq!(catalog::facts(&bad),Err(Error::ProfileMismatch));
+    let mut bad=good_facts();bad.rows[0].push(Field::Bool(true));
+    assert_eq!(catalog::facts(&bad),Err(Error::ProfileMismatch));
+    let mut bad=good_facts();bad.columns.pop();
+    assert_eq!(catalog::facts(&bad),Err(Error::ProfileMismatch));
+    let mut bad=good_facts();bad.rows.clear();
+    assert_eq!(catalog::facts(&bad),Err(Error::ProfileMismatch));
+    let mut bad=good_facts();bad.command=b"SELECT 2".to_vec();
+    assert_eq!(catalog::facts(&bad),Err(Error::ProfileMismatch));
+}
+
+#[test]
+fn exact_version_marker_and_no_legacy_lookup() {
+    assert_eq!(catalog::marker(&good_marker(),&good_legacy()),Ok(()));
+    for position in 0..2 {
+        let mut bad=good_marker();bad.rows[0][position]=Field::I32(2);
+        assert_eq!(catalog::marker(&bad,&good_legacy()),Err(Error::ProfileMismatch));
+    }
+    for width in [0,31,33,64] {
+        let mut bad=good_marker();bad.rows[0][2]=Field::Bytes(vec![0u8;width]);
+        assert_eq!(catalog::marker(&bad,&good_legacy()),Err(Error::ProfileMismatch));
+    }
+    let mut bad=good_marker();bad.rows[0][2]=Field::Bytes(vec![0u8;32]);
+    assert_eq!(catalog::marker(&bad,&good_legacy()),Err(Error::ProfileMismatch));
+    let mut duplicate=good_marker();let mut other=good_marker();duplicate.rows.push(other.rows.pop().unwrap());
+    assert_eq!(catalog::marker(&duplicate,&good_legacy()),Err(Error::ProfileMismatch));
+    let mut bad=good_marker();bad.columns[2].oid=25;
+    assert_eq!(catalog::marker(&bad,&good_legacy()),Err(Error::ProfileMismatch));
+    let mut legacy=good_legacy();legacy.rows[0][0]=Field::Bool(false);
+    assert_eq!(catalog::marker(&good_marker(),&legacy),Err(Error::ProfileMismatch));
+    let mut legacy=good_legacy();legacy.columns[0].name=b"not_legacy".to_vec();
+    assert_eq!(catalog::marker(&good_marker(),&legacy),Err(Error::ProfileMismatch));
+}

@@ -1,0 +1,39 @@
+#![dialect(Rust)]
+
+//! Read-only witness of the new-empty protected auth v1 sidecar before
+//! service grants. No token, account authorization, migration executor,
+//! DDL, credential or HTTP route. The stock verifier still refuses this
+//! separate profile; a complete protected startup gate remains future work.
+mod policy;
+mod catalog;
+mod snapshot;
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod catalog_tests;
+
+use fang_postgres::{Session, Transport};
+
+/// The only supported snapshot is the pre-service protected v1 sidecar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Profile { FreshProtectedV1 }
+
+/// Metadata observation, never admission to an HTTP server or data operation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Report { ProtectedSidecarSlice }
+
+/// Redacted errors. On Finish, discard the owner; never reuse an uncertain
+/// session merely because a later observation happens to report Idle.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error { SessionState, Backend, Finish, ProfileMismatch }
+
+/// Read-only, strict bounded snapshot of the exact sidecar and its marker.
+/// The caller owns an authenticated dedicated schema-owner session and
+/// maintenance exclusion. This does not revalidate the whole stock schema,
+/// claim the authority to migrate, or inspect credentials or session digests.
+pub fn verify<T: Transport>(db: &mut Session<T>, profile: Profile) -> Result<Report, Error> {
+    match profile {
+        Profile::FreshProtectedV1 => snapshot::verify(db),
+    }
+}
