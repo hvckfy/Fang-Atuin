@@ -307,7 +307,14 @@ def check_flow_native_output(run):
               r"command line option to see which ones these are\.\n)?")
     prefix = (r"INFO: Found 1 test target\.\.\.\nTarget //:auth_test up-to-date:\n  bazel-bin/auth_test\.sh\n"
               r"INFO: Elapsed time: [\d.]+s, Critical Path: [\d.]+s\n")
-    if not re.fullmatch(prefix + "(?:" + counts + result + "|" + result + counts + ")\n?",
+    # Bazel 9.3.1 can emit a literal empty "INFO: " separator both
+    # after its successful build count and after the test result/size note.
+    # Admit only those two empty lines at their observed forward-order
+    # locations, once each. No additional text or progress-prefixed line
+    # is permitted inside the terminal report.
+    empty_info = r"(?:INFO: \n)?"
+    forward = counts + empty_info + result + empty_info
+    if not re.fullmatch(prefix + "(?:" + forward + "|" + result + counts + ")\n?",
                         run.stdout[report.end():]):
         raise AssertionError("wrong terminal native test summaries")
 
@@ -323,6 +330,15 @@ def flow_native_log_controls():
     good = report + lead + counts + result
     check_flow_native_output(SimpleNamespace(returncode=0, stdout=good))
     check_flow_native_output(SimpleNamespace(returncode=0, stdout=report + lead + result + counts))
+    empty_info = "INFO: \n"
+    size_note = ("There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings "
+                 "command line option to see which ones these are.\n")
+    # Exact observed pinned Bazel terminal formatting, projected to the
+    # public fixture names and numeric count/time fields.
+    observed = report + lead + counts + empty_info + result + size_note + empty_info
+    check_flow_native_output(SimpleNamespace(returncode=0, stdout=observed))
+    check_flow_native_output(SimpleNamespace(returncode=0, stdout=report + lead + counts + empty_info + result))
+    check_flow_native_output(SimpleNamespace(returncode=0, stdout=report + lead + counts + result + empty_info))
     extra = "ok      atuin_auth_codec::tests::undeclared_fixture\n"
     bad = [
         good.replace(rows[0] + "\n", "", 1),
@@ -336,6 +352,14 @@ def flow_native_log_controls():
         good + "fatal: unexpected failure\n",
         report + good,
         good.replace("//:auth_test     PASSED", "//:wrong_test     PASSED", 1),
+        observed.replace(empty_info, "INFO: unexpected failure\n", 1),
+        observed.removesuffix(empty_info) + "INFO: unexpected failure\n",
+        observed.replace(empty_info, empty_info + empty_info, 1),
+        observed + empty_info,
+        observed.replace(empty_info, "INFO:\n", 1),
+        observed.replace(empty_info, "[8 / 9] INFO: \n", 1),
+        observed.replace(empty_info, "INFO:  \n", 1),
+        report + empty_info + lead + counts + result,
     ]
     for corrupt in bad:
         try:
@@ -349,7 +373,7 @@ def flow_native_log_controls():
         pass
     else:
         raise AssertionError("wrong native flow exit accepted")
-    print("Flow parser rejected 12 corrupt native output/count/exit controls", flush=True)
+    print("Flow parser rejected 20 corrupt native output/count/exit controls", flush=True)
 
 
 def require_flow_native(work):

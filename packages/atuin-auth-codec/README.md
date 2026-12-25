@@ -84,8 +84,11 @@ corresponding proof tactics. Hosted checks target the production and test
 theorem owners for 24 mutations, two equivalent guards and clean/restored
 native positives. The dedicated native self-check independently pins
 all 20 names (15 existing, five new decisions), cross-checks the declared
-source inventory, and rejects 12 corrupt report/name/count/exit controls.
-The diagnostic checker retains its 12 corrupt output/exit controls.
+source inventory, and rejects 20 corrupt report/name/count/exit controls.
+It permits only the literal empty INFO separators at the two observed
+pinned Bazel terminal boundaries (not unrelated text or repeated
+separators). The diagnostic checker retains its 12 corrupt output/exit
+controls.
 The five new test groups exercise decisions and the independent
 fixture compares eighteen fixed synthetic numeric outcomes and cleanup
 codes, including six interrupted write/commit anti-downgrade cases. The
