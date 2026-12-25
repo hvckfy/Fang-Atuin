@@ -1,0 +1,74 @@
+#![dialect(Rust)]
+
+//! Fixed response metadata and route-miss shape on Fang's real router.
+//! No route lookup, authentication, capability negotiation or user data.
+
+use fang::{App, ApplicationError, ContextLayer, ErrorClass, ErrorHandlers, Request,
+    RequestValues, Response};
+use crate::REFERENCE_VERSION;
+
+const CLACKS: &[u8] = b"GNU Terry Pratchett, Kris Nova";
+const FALLBACK_BODY: &[u8] = b"404 not found";
+const FALLBACK_MEDIA: &[u8] = b"text/plain; charset=utf-8";
+
+// Only the existing fixed public protocol fields are added. A duplicate
+// or insufficient metadata capacity is an error, never a partial success.
+// The outer caller discards the edited draft on failure: a matched post
+// returns an error, and a stock error/miss policy declines its own copy.
+fn outer(response: &mut Response) -> Result<(), ApplicationError> {
+    response.add_header(b"Atuin-Version", REFERENCE_VERSION)
+        .map_err(|_| ApplicationError::Internal)?;
+    response.add_header(b"X-Clacks-Overhead", CLACKS)
+        .map_err(|_| ApplicationError::Internal)
+}
+
+fn matched(_: &Request, _: &mut RequestValues, response: &mut Response)
+    -> Result<(), ApplicationError> {
+    outer(response)
+}
+
+enum MissKind { MissingPath, WrongMethod }
+
+// Fang chooses the actual miss class and owns the stock status and Allow.
+// This edits only the draft body/media type/header fields admitted by its
+// error policy. It never replaces a response's status or method list.
+fn miss(shape: MissKind, response: &mut Response) -> Result<(), ApplicationError> {
+    match shape {
+        MissKind::MissingPath => {
+            response.set_body(FALLBACK_BODY.to_vec()).map_err(|_| ApplicationError::Internal)?;
+            response.content_type(FALLBACK_MEDIA).map_err(|_| ApplicationError::Internal)?;
+        }
+        MissKind::WrongMethod => {
+            response.set_body(Vec::new()).map_err(|_| ApplicationError::Internal)?;
+        }
+    }
+    outer(response)
+}
+
+fn not_found(_: &Request, response: &mut Response) -> Option<()> {
+    miss(MissKind::MissingPath, response).ok()
+}
+
+fn method_not_allowed(_: &Request, response: &mut Response) -> Option<()> {
+    miss(MissKind::WrongMethod, response).ok()
+}
+
+// Preserve Fang's fixed callback-error status/body instead of presenting
+// a missing-path shape or inventing an Atuin authentication error. The
+// request and classification are not inspected, retained or serialized.
+fn callback_error(_: &Request, _: ErrorClass, response: &mut Response) -> Option<()> {
+    outer(response).ok()
+}
+
+// Install at the owning App root. Matched and early responses pass through
+// the outer post; misses and callback errors take Fang's separate policies.
+// Parser rejects, transport failures and future module-specific replacement
+// policies are outside this envelope; a future module must compose it.
+pub(super) fn install(app: &mut App) {
+    app.layer(ContextLayer { pre: None, post: Some(matched) });
+    app.set_error_handlers(ErrorHandlers {
+        not_found: Some(not_found),
+        method_not_allowed: Some(method_not_allowed),
+        on_error: Some(callback_error),
+    });
+}

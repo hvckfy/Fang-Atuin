@@ -200,12 +200,55 @@ def negative(binary, base, changes, label, expected, secrets):
 def request(method,path,body=None):
     connection=http.client.HTTPConnection(HOST,PORT,timeout=3)
     try:
-        connection.request(method,path,body=body,
-                           headers={"Content-Type":"application/json"} if body else {})
+        headers={"Connection":"close","X-Atuin-Capabilities-Known":"stale",
+                 "X-Atuin-Capabilities-Enforce":"1"}
+        if body is not None:
+            headers["Content-Type"]="application/json"
+        connection.request(method,path,body=body,headers=headers)
         response=connection.getresponse()
-        return response.status,{k.lower():v for k,v in response.getheaders()},response.read()
+        data=response.read(4097)
+        assert len(data)<=4096
+        return response.status,tuple(response.getheaders()),data
     finally:
         connection.close()
+
+def field(headers,name):
+    return [value for key,value in headers if key.lower()==name]
+
+def verify_outer(headers):
+    # Preserve exact occurrence counts; a merged dictionary could hide
+    # a duplicate public field. No raw headers or response data are logged.
+    assert field(headers,"atuin-version")==["18.29.0"]
+    assert field(headers,"x-clacks-overhead")==["GNU Terry Pratchett, Kris Nova"]
+    assert not field(headers,"x-atuin-capabilities-available")
+
+def verify_health(method):
+    status,headers,body=request(method,"/healthz")
+    assert status==200
+    verify_outer(headers)
+    assert field(headers,"content-type")==["application/json"]
+    assert not field(headers,"allow")
+    if method=="GET":
+        assert body==b'{"status":"healthy"}' and field(headers,"content-length")==["20"]
+    else:
+        # The pinned Fang HEAD serializer still omits Content-Length.
+        assert method=="HEAD" and body==b"" and not field(headers,"content-length")
+
+def verify_miss(method,path,expected,body=None):
+    status,headers,data=request(method,path,body)
+    assert status==expected
+    verify_outer(headers)
+    if expected==404:
+        assert field(headers,"content-type")==["text/plain; charset=utf-8"]
+        assert not field(headers,"allow")
+        if method=="HEAD":
+            assert data==b"" and not field(headers,"content-length")
+        else:
+            assert data==b"404 not found" and field(headers,"content-length")==["13"]
+    else:
+        # Preserve the compiled Fang list (stock Axum spells GET,HEAD).
+        assert expected==405 and field(headers,"allow")==["GET, HEAD"]
+        assert not field(headers,"content-type") and data==b""
 
 def owner_sessions(cid):
     return int(sql(cid,READY,"SELECT count(*) FROM pg_stat_activity WHERE usename='fang_owner' AND datname=current_database() AND backend_type='client backend'"))
@@ -220,20 +263,15 @@ def positive(binary,cid,base,secrets,changes=None,expected_pool=0):
                 if child.poll() is not None or time.monotonic()>=deadline:
                     raise RuntimeError("secure startup did not admit exact final profile")
                 time.sleep(.02)
-            status,headers,body=request("GET","/healthz")
-            assert status==200 and body==b'{"status":"healthy"}'
-            expected={"content-type":"application/json","atuin-version":"18.29.0",
-                      "x-clacks-overhead":"GNU Terry Pratchett, Kris Nova"}
-            assert all(headers.get(k)==v for k,v in expected.items())
-            assert headers.get("content-length")=="20"
-            status,headers,body=request("HEAD","/healthz")
-            assert status==200 and body==b""
-            assert all(headers.get(k)==v for k,v in expected.items())
-            assert "content-length" not in headers
+            verify_health("GET")
+            verify_health("HEAD")
             for path in ("/api/v0/capabilities","/api/v0/record","/login"):
-                assert request("GET",path)[0]==404
+                verify_miss("GET",path,404)
+                verify_miss("HEAD",path,404)
             for path in ("/login","/register","/api/v0/record"):
-                assert request("POST",path,b"{}")[0]==404
+                verify_miss("POST",path,404,b"{}")
+            for method in ("POST","OPTIONS","PUT"):
+                verify_miss(method,"/healthz",405)
             deadline=time.monotonic()+10
             while owner_sessions(cid)!=0:
                 if child.poll() is not None or time.monotonic()>=deadline:
@@ -246,9 +284,9 @@ def positive(binary,cid,base,secrets,changes=None,expected_pool=0):
             stop(child)
     wait_pool(cid,0)
     if expected_pool:
-        print("Secure explicit production pool retained one lazy idle TLS session; unchanged health/404; owner retired",flush=True)
+        print("Secure explicit production pool retained one lazy idle TLS session; health and outer 404/405 envelope; owner retired",flush=True)
     else:
-        print("Secure exact final startup admitted existing health/404 behavior; owner session retired",flush=True)
+        print("Secure exact final startup admitted health and outer 404/405 envelope; owner session retired",flush=True)
 
 def pool_state(cid):
     # Independent admin observer on this exact disposable container, never the
@@ -328,11 +366,13 @@ def retained_pool_fixture(binary,cid,base,changes,secrets):
                     raise RuntimeError("admitted pooled service did not start")
                 time.sleep(.025)
             for _ in range(3):
-                status,headers,body=request("GET","/healthz")
-                assert status==200 and body==b'{"status":"healthy"}' and headers.get("atuin-version")=="18.29.0"
-                status,headers,body=request("HEAD","/healthz")
-                assert status==200 and body==b"" and headers.get("atuin-version")=="18.29.0"
-            assert request("GET","/api/v0/record")[0]==404
+                verify_health("GET")
+                verify_health("HEAD")
+            verify_miss("GET","/api/v0/record",404)
+            verify_miss("HEAD","/api/v0/record",404)
+            verify_miss("POST","/api/v0/record",404,b"{}")
+            verify_miss("POST","/healthz",405)
+            verify_miss("OPTIONS","/healthz",405)
             assert wait_pool(cid,100,child)==replaced and owner_sessions(cid)==0
             send_marker(child,b"S")
             buffer=expect_marker(child,b"pool-graceful-stop",buffer)
@@ -348,7 +388,7 @@ def retained_pool_fixture(binary,cid,base,changes,secrets):
             stop(child)
             if child.stdout is not None:
                 child.stdout.close()
-    print("Real 100 distinct held TLS/SCRAM service leases, exact three saturation refusals, reset reuse and one retired replacement; same pool retained during health listener, ordinary cooperative shutdown and all sessions gone",flush=True)
+    print("Real 100 distinct held TLS/SCRAM service leases, exact three saturation refusals, reset reuse and one retired replacement; same pool retained during health and outer 404/405 envelope, ordinary cooperative shutdown and all sessions gone",flush=True)
 
 def snapshot(cid):
     return sql(cid,READY,"""SELECT jsonb_build_object(

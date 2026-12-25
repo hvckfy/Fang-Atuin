@@ -1,9 +1,12 @@
 #![dialect(Rust)]
 
 //! Initial standalone HTTP witness. Not an Atuin sync implementation.
+mod http_response;
 mod path_policy;
 #[cfg(test)]
 mod path_tests;
+#[cfg(test)]
+mod http_response_tests;
 
 use fang::{App, ApplicationError, Response, Routes, Status};
 use std::io;
@@ -12,13 +15,8 @@ pub const REFERENCE_VERSION: &[u8] = b"18.29.0";
 pub const HEALTH_BODY: &[u8] = b"{\"status\":\"healthy\"}";
 
 fn health() -> Result<Response, ApplicationError> {
-    let mut response = Response::json(Status::Ok, HEALTH_BODY.to_vec())
-        .map_err(|_| ApplicationError::Internal)?;
-    response.add_header(b"Atuin-Version", REFERENCE_VERSION)
-        .map_err(|_| ApplicationError::Internal)?;
-    response.add_header(b"X-Clacks-Overhead", b"GNU Terry Pratchett, Kris Nova")
-        .map_err(|_| ApplicationError::Internal)?;
-    Ok(response)
+    Response::json(Status::Ok, HEALTH_BODY.to_vec())
+        .map_err(|_| ApplicationError::Internal)
 }
 
 fn invalid_prefix() -> io::Error {
@@ -63,6 +61,7 @@ pub fn application_with_prefix(prefix: &[u8]) -> io::Result<App> {
     routes.get(b"/healthz", |_, _| health())?;
     routes.head(b"/healthz", |_, _| health())?;
     let mut app = App::new();
+    http_response::install(&mut app);
     app.mount(prefix, &[], routes)?;
     Ok(app)
 }

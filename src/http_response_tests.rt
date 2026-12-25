@@ -1,0 +1,178 @@
+#![dialect(Rust)]
+
+use super::{application_with_prefix, http_response};
+use fang::{App, ApplicationError, Response, Router};
+use fang::testing::exchange;
+
+fn wire(router: &Router, method: &str, path: &[u8]) -> Vec<u8> {
+    let mut request = method.as_bytes().to_vec();
+    request.push(b' ');
+    request.extend_from_slice(path);
+    request.extend_from_slice(b" HTTP/1.1\r\nHost:x\r\nX-Atuin-Capabilities-Known: stale\r\nX-Atuin-Capabilities-Enforce: 1\r\n\r\n");
+    exchange(router, request.as_slice()).unwrap()
+}
+
+fn parts<'a>(reply: &'a [u8]) -> (&'a [u8], &'a [u8]) {
+    let mut end = 0usize;
+    while end + 4 <= reply.len() && &reply[end..end + 4] != b"\r\n\r\n" {
+        end += 1;
+    }
+    assert!(end + 4 <= reply.len());
+    (&reply[..end], &reply[end + 4..])
+}
+
+// Compare exact case-insensitive header occurrence count and its value;
+// neither a body substring nor a second field can satisfy this witness.
+fn field(head: &[u8], name: &[u8], expected: Option<&[u8]>) {
+    let mut count = 0usize;
+    for raw in head.split(|byte| *byte == b'\n') {
+        let line = if raw.ends_with(b"\r") { &raw[..raw.len() - 1] } else { raw };
+        if let Some(colon) = line.iter().position(|byte| *byte == b':') {
+            if line[..colon].eq_ignore_ascii_case(name) {
+                count += 1;
+                let Some(value) = expected else { panic!("unexpected field"); };
+                assert!(colon + 1 < line.len() && line[colon + 1] == b' ');
+                assert_eq!(&line[colon + 2..], value);
+            }
+        }
+    }
+    assert_eq!(count, if expected.is_some() { 1 } else { 0 });
+}
+
+fn outer(head: &[u8]) {
+    field(head, b"Atuin-Version", Some(b"18.29.0".as_slice()));
+    field(head, b"X-Clacks-Overhead", Some(b"GNU Terry Pratchett, Kris Nova".as_slice()));
+    field(head, b"X-Atuin-Capabilities-Available", None);
+}
+
+fn check_health(router: &Router, path: &[u8]) {
+    for method in ["GET", "HEAD"] {
+        let reply = wire(router, method, path);
+        let (head, body) = parts(&reply);
+        assert!(head.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        outer(head);
+        field(head, b"Content-Type", Some(b"application/json".as_slice()));
+        field(head, b"Allow", None);
+        if method == "GET" {
+            assert_eq!(body, b"{\"status\":\"healthy\"}");
+            field(head, b"Content-Length", Some(b"20".as_slice()));
+        } else {
+            assert!(body.is_empty());
+            field(head, b"Content-Length", None);
+        }
+    }
+}
+
+fn check_missing(router: &Router, method: &str, path: &[u8]) {
+    let reply = wire(router, method, path);
+    let (head, body) = parts(&reply);
+    assert!(head.starts_with(b"HTTP/1.1 404 Not Found\r\n"));
+    outer(head);
+    field(head, b"Content-Type", Some(b"text/plain; charset=utf-8".as_slice()));
+    field(head, b"Allow", None);
+    if method == "HEAD" {
+        assert!(body.is_empty());
+        field(head, b"Content-Length", None);
+    } else {
+        assert_eq!(body, b"404 not found");
+        field(head, b"Content-Length", Some(b"13".as_slice()));
+    }
+}
+
+fn check_method(router: &Router, method: &str, path: &[u8]) {
+    let reply = wire(router, method, path);
+    let (head, body) = parts(&reply);
+    assert!(head.starts_with(b"HTTP/1.1 405 Method Not Allowed\r\n"));
+    outer(head);
+    // The pinned Fang router chooses and preserves this exact Allow field.
+    // Stock Atuin/Axum uses GET,HEAD; do not rewrite Fang's list.
+    field(head, b"Allow", Some(b"GET, HEAD".as_slice()));
+    field(head, b"Content-Type", None);
+    assert!(body.is_empty());
+}
+
+#[test]
+fn actual_root_and_mount_response_envelopes() {
+    let profiles: &[(&[u8], &str)] = &[(b"".as_slice(), ""), (b"/sync-ci", "/sync-ci"),
+                                      (b"/v1/team-A_2", "/v1/team-A_2")];
+    for &(prefix, root) in profiles {
+        let router = application_with_prefix(prefix).unwrap().into_router().unwrap();
+        let health = format!("{}/healthz", root);
+        check_health(&router, health.as_bytes());
+        let query = format!("{}?probe=1", health);
+        check_health(&router, query.as_bytes());
+        for method in ["POST", "OPTIONS", "PUT"] {
+            check_method(&router, method, health.as_bytes());
+        }
+        for suffix in ["/login", "/register", "/api/v0/capabilities", "/api/v0/record",
+                       "/healthz/", "/healthz/not-a-route"] {
+            let path = format!("{}{}", root, suffix);
+            for method in ["GET", "POST", "HEAD"] {
+                check_missing(&router, method, path.as_bytes());
+            }
+        }
+        if !root.is_empty() {
+            for path in [b"/healthz".as_slice(), b"/", root.as_bytes()] {
+                check_missing(&router, "GET", path);
+            }
+        }
+    }
+}
+
+#[test]
+fn entered_outer_post_covers_an_actual_early_response() {
+    // This route and pre-handler exist only in the native test.
+    let mut app = App::new();
+    http_response::install(&mut app);
+    app.use_middleware(|_, _| Ok(Some(Response::no_content())));
+    app.get(b"/early", |_, _| panic!("early response must skip handler")).unwrap();
+    let router = app.into_router().unwrap();
+    let reply = wire(&router, "GET", b"/early");
+    let (head, body) = parts(&reply);
+    assert!(head.starts_with(b"HTTP/1.1 204 No Content\r\n"));
+    outer(head);
+    assert!(body.is_empty());
+}
+
+#[test]
+fn callback_error_and_outer_collision_discard_partial_draft() {
+    let mut app = App::new();
+    http_response::install(&mut app);
+    // Test-only routes demonstrate the real callback error policy. The
+    // ordinary health/miss router has no extra registered endpoint.
+    app.get(b"/fault", |_, _| Err(ApplicationError::BadRequest)).unwrap();
+    app.get(b"/collision-version", |_, _| {
+        let mut response = Response::no_content();
+        response.add_header(b"atuin-version", b"wrong").unwrap();
+        Ok(response)
+    }).unwrap();
+    app.get(b"/collision-clacks", |_, _| {
+        let mut response = Response::no_content();
+        response.add_header(b"x-clacks-overhead", b"wrong").unwrap();
+        Ok(response)
+    }).unwrap();
+    app.get(b"/collision-capacity", |_, _| {
+        let mut response = Response::no_content();
+        // Pinned Fang permits 32 metadata rows. Leave exactly one row:
+        // the first outer field fits and the second must reject.
+        for index in 0usize..31 {
+            response.add_header(index.to_string().as_bytes(), b"").unwrap();
+        }
+        Ok(response)
+    }).unwrap();
+    let router = app.into_router().unwrap();
+    let reply = wire(&router, "GET", b"/fault");
+    let (head, body) = parts(&reply);
+    assert!(head.starts_with(b"HTTP/1.1 400 Bad Request\r\n"));
+    outer(head);
+    assert_eq!(body, b"Bad Request\n");
+    for path in [b"/collision-version".as_slice(), b"/collision-clacks", b"/collision-capacity"] {
+        let reply = wire(&router, "GET", path);
+        let (head, body) = parts(&reply);
+        assert!(head.starts_with(b"HTTP/1.1 500 Internal Server Error\r\n"));
+        outer(head);
+        field(head, b"0", None);
+        field(head, b"30", None);
+        assert_eq!(body, b"Internal Server Error\n");
+    }
+}
