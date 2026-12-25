@@ -372,10 +372,13 @@ def check_graph_data(graph):
         # The producer's own exact output is not an input. Its single
         # --output selector and path were checked above. Every other
         # .contracts word must still be a unique adjacent input selector.
+        own_output_word = argv.index("--output") + 1 if step == "contracts" else -1
+        # The producer's validated output role is excluded from both the
+        # general primary scan and the per-local-contract input-word scan.
+        # Keep every other word, including malformed repetitions, visible.
+        input_words = [arg for offset, arg in enumerate(argv) if offset != own_output_word]
         positions = [offset for offset, arg in enumerate(argv)
-                     if arg.endswith(".contracts")
-                     and not (step == "contracts" and arg == output
-                              and offset > 0 and argv[offset - 1] == "--output")]
+                     if arg.endswith(".contracts") and offset != own_output_word]
         primary_words = [argv[offset] for offset in positions]
         if (len(names) != len(set(names)) or primary_words != names
                 or any(offset < 1 or argv[offset - 1] != "--contracts" for offset in positions)
@@ -428,7 +431,7 @@ def check_graph_data(graph):
                 suffix = path.removeprefix(selected[contract][2])
                 needed = expected is not None and expected[0] == contract and (not suffix or suffix in expected[1])
                 actual = {value for value in inputs if Path(artifact_path(value)).name == Path(path).name}
-                named = [arg for arg in argv if Path(arg).name == Path(path).name]
+                named = [arg for arg in input_words if Path(arg).name == Path(path).name]
                 if (actual != ({identifier} if needed else set())
                         or named != ([path] if needed and not suffix else [])
                         or names.count(path) != int(needed and not suffix)):
@@ -632,6 +635,34 @@ def check_graph_fixtures():
     records = check_graph_data(graph)
     if len(records) != len(CLAIMS):
         raise AssertionError("missing finite graph evidence")
+    # The independent finite role matrix distinguishes each producer's own
+    # output from genuine inputs. All ten roles must report the expected
+    # local contracts edges, including zero on the two producers.
+    core = "fang_atuin_core.contracts"
+    tests = "fang_atuin_core.tests.contracts"
+    expected_local = {
+        "fang_atuin_core.theorem": {core, core + ".below", core + ".records"},
+        "fang_atuin_core.tests.theorem": set(),
+        "fang_atuin_core.tests.linked-theorem": {tests, tests + ".below", tests + ".records"},
+        "fang_atuin_core.typing": set(),
+        "health_test_harness.theorem": {tests, tests + ".below"},
+        "health_test_harness.verdict": set(),
+        "fang_atuin_core.tests.contracts": set(),
+        "fang_atuin.theorem": {core, core + ".below"},
+        "fang_atuin.verdict": set(),
+        "fang_atuin_core.contracts": set(),
+    }
+    for record in records:
+        name = Path(record["output"]).name
+        actual = {Path(path).name for path in record["actual_checked_input_paths_and_ids"]
+                  if any(Path(path).name == local or Path(path).name.startswith(local + ".")
+                         for local in (core, tests))}
+        if actual != expected_local[name]:
+            raise AssertionError("wrong finite local contracts input role")
+        outputs = {Path(path).name for path in record.get("actual_contract_side_output_paths_and_ids", {})}
+        expected_outputs = {name + suffix for suffix in (".below", ".records", ".layouts")} if name in (core, tests) else set()
+        if outputs != expected_outputs:
+            raise AssertionError("wrong finite local contracts side output role")
     # Arbitrary nonselected command and environment content must not enter
     # the retained record. Only actual checked paths/IDs and command hashes
     # are kept; this is a finite output-shape control, not a proof action.
