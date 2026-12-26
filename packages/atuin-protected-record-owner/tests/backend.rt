@@ -264,11 +264,15 @@ fn race(pool:&Pool,owner:Arc<StatusOwner>,bearer:LegacyCliToken)->Result<(),Erro
         Err(error)=>{let _=rollback(&mut holder);Err(error)},
     };
     drop(holder);
+    // In the Rust dialect join returns Result<T, Infallible>. The
+    // worker's own Result is still inside that successful join.
     let joined=handle.join();
     outcome?;
-    match joined? {
-        None=>Ok(()),
-        _=>Err(Error::UnexpectedReply),
+    match joined {
+        Ok(Ok(None))=>Ok(()),
+        Ok(Ok(Some(_)))=>Err(Error::UnexpectedReply),
+        Ok(Err(error))=>Err(error),
+        Err(never)=>match never {},
     }
 }
 
