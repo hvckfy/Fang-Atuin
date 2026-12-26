@@ -1,0 +1,4 @@
+#![dialect(Rust)]
+// External consumers must not name or construct the private intermediate.
+use atuin_protected_record_owner::run::PendingStatus;
+fn main() {}

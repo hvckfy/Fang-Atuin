@@ -1,0 +1,259 @@
+#![dialect(Rust)]
+
+use super::{catalog,decode,policy,Error};
+use atuin_record_codec::RecordDocumentLimit;
+use fang_api_auth::{LegacyCliToken,LegacyCliTokenKey};
+use fang_postgres::{Column,Field,QueryResult};
+use fang_session_store::{AccountScope,DigestSelector,KeyId};
+
+fn reply(shape:&[(&[u8],u32)],rows:Vec<Vec<Field>>)->QueryResult {
+    let mut columns=Vec::new();
+    for (name,oid) in shape {columns.push(Column{name:name.to_vec(),oid:*oid});}
+    let mut command=b"SELECT ".to_vec();
+    command.extend_from_slice(rows.len().to_string().as_bytes());
+    QueryResult{columns,rows,command}
+}
+
+#[test]
+fn positive_identity_and_scope_edges() {
+    assert!(!policy::positive_bigint(0), "A3_MUTANT_WITNESS_positive_bigint");
+    assert!(policy::positive_bigint(1));
+    assert!(policy::positive_bigint(9223372036854775807));
+    assert!(!policy::positive_bigint(9223372036854775808));
+    assert!(policy::same_scope(13,101,13,101));
+    assert!(!policy::same_scope(13,101,14,101), "A3_MUTANT_WITNESS_same_scope");
+    assert!(!policy::same_scope(13,101,13,102));
+    assert!(policy::same_number(101,101));
+    assert!(!policy::same_number(101,102), "A3_MUTANT_WITNESS_same_number");
+}
+
+#[test]
+fn stored_issuance_limit_floor_and_signed_edges() {
+    assert!(!policy::issuance_limit(0,600));
+    assert!(policy::issuance_limit(1,600));
+    assert!(policy::issuance_limit(600,600), "A3_MUTANT_WITNESS_issuance_limit");
+    assert!(!policy::issuance_limit(601,600));
+    assert!(!policy::issuance_limit(1,9223372036854775808));
+    assert!(policy::ordered_floor(0,0), "A3_MUTANT_WITNESS_ordered_floor");
+    assert!(policy::ordered_floor(100,100));
+    assert!(!policy::ordered_floor(99,100));
+    assert!(policy::ordered_floor(9223372036854775807,100));
+    assert!(!policy::ordered_floor(9223372036854775808,100));
+}
+
+#[test]
+fn explicit_operator_count_and_order_bounds() {
+    assert!(policy::status_count(0));
+    assert!(policy::status_count(128));
+    assert!(!policy::status_count(129), "A3_MUTANT_WITNESS_status_count");
+    assert!(!policy::body_limit(1,2));
+    assert!(policy::body_limit(2,2));
+    assert!(policy::body_limit(1048576,1048576));
+    assert!(!policy::body_limit(1048576,1048575), "A3_MUTANT_WITNESS_body_limit");
+    assert!(!policy::body_limit(2,1048577));
+    assert!(!policy::pool_capacity(0));
+    assert!(policy::pool_capacity(100));
+    assert!(!policy::pool_capacity(101), "A3_MUTANT_WITNESS_pool_capacity");
+    assert!(policy::byte_before(0,255));
+    assert!(!policy::byte_before(9,9), "A3_MUTANT_WITNESS_byte_before");
+    assert!(!policy::byte_before(255,0));
+}
+
+#[test]
+fn exact_pid_and_xid_shape() {
+    let shape:[(&[u8],u32);2]=[(b"backend_pid",23),(b"xid",25)];
+    let good=reply(&shape,vec![vec![Field::I32(42),Field::Text(b"18446744073709551615".to_vec())]]);
+    assert_eq!(decode::transaction(&good,42).unwrap(),18446744073709551615);
+    assert!(decode::transaction(&good,43).is_err());
+    for x in [b"0".as_slice(),b"01",b"",b"-1",b"18446744073709551616",b"1 "] {
+        let q=reply(&shape,vec![vec![Field::I32(42),Field::Text(x.to_vec())]]);
+        assert!(decode::transaction(&q,42).is_err());
+    }
+}
+
+fn identity_reply()->QueryResult {
+    reply(&[(b"database_name",25),(b"role_name",25),(b"session_role",25),(b"server_version",25),
+        (b"client_encoding",25),(b"server_encoding",25),(b"no_temp",16),(b"no_advisory",16),
+        (b"primary_node",16),(b"tls",16)],
+        vec![vec![Field::Text(catalog::DATABASE.as_bytes().to_vec()),Field::Text(catalog::ROLE.as_bytes().to_vec()),
+            Field::Text(catalog::ROLE.as_bytes().to_vec()),Field::Text(b"170006".to_vec()),
+            Field::Text(b"UTF8".to_vec()),Field::Text(b"UTF8".to_vec()),
+            Field::Bool(true),Field::Bool(true),Field::Bool(true),Field::Bool(true)]])
+}
+#[test]
+fn exact_identity_role_database_tls_and_settings_values() {
+    assert!(decode::identity(&identity_reply()).is_ok());
+    // Each expected text and true flag independently differs.
+    for i in 0..10 {
+        let mut r=identity_reply();
+        r.rows[0][i]=if i<6 {Field::Text(b"wrong".to_vec())} else {Field::Bool(false)};
+        assert!(decode::identity(&r).is_err());
+        let mut r=identity_reply();r.rows[0][i]=Field::Null;
+        assert!(decode::identity(&r).is_err());
+        let mut r=identity_reply();r.columns[i].name=b"wrong".to_vec();
+        assert!(decode::identity(&r).is_err());
+    }
+    let shape:[(&[u8],u32);4]=[(b"isolation",25),(b"read_only",25),(b"path",25),(b"row_security",25)];
+    let got=|| reply(&shape,vec![vec![Field::Text(b"read committed".to_vec()),Field::Text(b"off".to_vec()),
+        Field::Text(b"pg_catalog".to_vec()),Field::Text(b"off".to_vec())]]);
+    assert!(decode::settings(&got()).is_ok());
+    for i in 0..4 {
+        let mut r=got();r.rows[0][i]=Field::Text(b"wrong".to_vec());
+        assert!(decode::settings(&r).is_err());
+    }
+    assert!(decode::pid(&reply(&[(b"backend_pid",23)],vec![vec![Field::I32(42)]])).is_ok());
+    assert!(decode::pid(&reply(&[(b"pid",23)],vec![vec![Field::I32(42)]])).is_err());
+}
+
+fn catalogue_reply()->QueryResult {
+    let shape:[(&[u8],u32);10]=[
+        (b"role_context_ok",16),(b"relations_ok",16),(b"plain_storage_ok",16),
+        (b"columns_ok",16),(b"indexes_ok",16),(b"constraints_ok",16),(b"triggers_ok",16),
+        (b"acl_ok",16),(b"namespace_ok",16),(b"stock_route_anchor_ok",16)];
+    let mut row=Vec::new();
+    for _ in 0..10 {row.push(Field::Bool(true));}
+    reply(&shape,vec![row])
+}
+#[test]
+fn all_ten_catalogue_booleans_and_shape() {
+    assert!(decode::catalogue(&catalogue_reply()).is_ok());
+    for i in 0..10 {
+        let mut r=catalogue_reply();
+        r.rows[0][i]=Field::Bool(false);
+        assert!(matches!(decode::catalogue(&r),Err(Error::Catalogue)));
+        let mut r=catalogue_reply();
+        r.rows[0][i]=Field::Null;
+        assert!(decode::catalogue(&r).is_err());
+        let mut r=catalogue_reply();
+        r.columns[i].oid=20;
+        assert!(decode::catalogue(&r).is_err());
+    }
+}
+
+fn marker_reply()->QueryResult {
+    let shape:[(&[u8],u32);14]=[
+        (b"app_singleton",23),(b"app_version",23),(b"source_sha256",17),(b"stock_ledger_sha256",17),
+        (b"store_singleton",23),(b"store_version",23),(b"installation_id",20),(b"tenant_id",20),
+        (b"max_total_retained",20),(b"max_account_retained",20),(b"max_lifetime_seconds",20),
+        (b"active_profile",23),(b"active_key_id",20),(b"config_generation",20)];
+    reply(&shape,vec![vec![Field::I32(1),Field::I32(2),Field::Bytes(catalog::SOURCE.to_vec()),
+        Field::Bytes(catalog::STOCK_LEDGER.to_vec()),Field::I32(1),Field::I32(3),Field::I64(71),Field::I64(13),
+        Field::I64(32),Field::I64(8),Field::I64(600),Field::I32(2),Field::I64(7),Field::I64(11)]])
+}
+
+#[test]
+fn marker_rejects_each_wrong_or_missing_field() {
+    assert!(decode::marker(&marker_reply()).is_ok());
+    for i in 0..14 {
+        let mut r=marker_reply();
+        r.rows[0][i]=Field::Null;
+        assert!(decode::marker(&r).is_err());
+        let mut r=marker_reply();
+        r.columns[i].name=b"wrong".to_vec();
+        assert!(decode::marker(&r).is_err());
+        let mut r=marker_reply();
+        r.rows[0][i]=match i {0|1|4|5|11=>Field::I32(99),2|3=>Field::Bytes(vec![0u8;32]),_=>Field::I64(999)};
+        assert!(decode::marker(&r).is_err());
+    }
+    let mut r=marker_reply();r.rows[0][10]=Field::I64(601);
+    assert!(decode::marker(&r).is_err());
+    let mut r=marker_reply();r.rows[0][2]=Field::Bytes(vec![0u8;32]);
+    assert!(decode::marker(&r).is_err());
+}
+
+fn account_reply(epoch:i64,revision:i64,floor:i64)->QueryResult {
+    reply(&[(b"tenant_id",20),(b"account_id",20),(b"credential_epoch",20),(b"verifier_revision",20),
+        (b"clock_floor_seconds",20)],vec![vec![Field::I64(13),Field::I64(101),Field::I64(epoch),Field::I64(revision),Field::I64(floor)]])
+}
+fn binding_reply(stock:i64,actual:i64)->QueryResult {
+    reply(&[(b"tenant_id",20),(b"account_id",20),(b"stock_user_id",20),(b"actual_stock_id",20)],
+        vec![vec![Field::I64(13),Field::I64(101),Field::I64(stock),Field::I64(actual)]])
+}
+
+#[test]
+fn strict_positive_locked_stamp_and_actual_stock_binding() {
+    let scope=AccountScope::new(13,101).unwrap();
+    let a=decode::account(&account_reply(2,3,100),scope).unwrap();
+    let b=decode::account(&account_reply(2,3,100),scope).unwrap();
+    assert!(decode::same_account(&a,&b));
+    let c=decode::account(&account_reply(2,4,100),scope).unwrap();
+    assert!(!decode::same_account(&a,&c));
+    for v in [0,-1] {
+        assert!(decode::account(&account_reply(v,3,100),scope).is_err());
+        assert!(decode::account(&account_reply(2,v,100),scope).is_err());
+    }
+    assert!(decode::account(&account_reply(2,3,-1),scope).is_err());
+    let mut wrong=account_reply(2,3,100);wrong.rows[0][0]=Field::I64(14);
+    assert!(decode::account(&wrong,scope).is_err());
+    assert_eq!(decode::binding(&binding_reply(101,101),scope).unwrap(),101);
+    assert!(decode::binding(&binding_reply(102,102),scope).is_err());
+    assert!(decode::binding(&binding_reply(101,102),scope).is_err());
+}
+
+fn session_reply(digest:&[u8],limit:i64,epoch:i64)->QueryResult {
+    reply(&[(b"session_profile",23),(b"key_id",20),(b"token_digest",17),(b"tenant_id",20),(b"account_id",20),
+        (b"issued_at_seconds",20),(b"expires_at_seconds",20),(b"issued_limit_seconds",20),(b"credential_epoch",20),
+        (b"revoked",16)],vec![vec![Field::I32(2),Field::I64(7),Field::Bytes(digest.to_vec()),
+            Field::I64(13),Field::I64(101),Field::I64(100),Field::I64(160),Field::I64(limit),Field::I64(epoch),Field::Bool(false)]])
+}
+
+#[test]
+fn exact_decoded_row_limit_and_epoch_not_substituted() {
+    let key=LegacyCliTokenKey::import(&[0x6a;32]).unwrap();
+    let token=LegacyCliToken::parse_generated(b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+    let digest=key.digest(&token).unwrap();
+    let selector=DigestSelector::legacy_cli(&digest,KeyId::new(7).unwrap());
+    let scope=AccountScope::new(13,101).unwrap();
+    // Field seven bound larger than marker must not be hidden by the
+    // valid short interval. Zero stored epoch likewise refuses.
+    assert!(decode::projected(&session_reply(digest.as_bytes(),600,1),&selector,&scope).unwrap().is_some());
+    assert!(decode::projected(&session_reply(digest.as_bytes(),601,1),&selector,&scope).is_err());
+    assert!(decode::projected(&session_reply(digest.as_bytes(),600,0),&selector,&scope).is_err());
+    assert!(decode::projected(&session_reply(&[0u8;32],600,1),&selector,&scope).is_err());
+    for i in [0,1,3,4,5,6,7,8,9] {
+        let mut r=session_reply(digest.as_bytes(),600,1);
+        r.rows[0][i]=match i {
+            0=>Field::I32(1),1=>Field::I64(8),3=>Field::I64(14),4=>Field::I64(102),
+            5=>Field::I64(-1),6=>Field::I64(99),7=>Field::I64(0),8=>Field::I64(0),_=>Field::Null,
+        };
+        assert!(decode::projected(&r,&selector,&scope).is_err());
+    }
+    let first=decode::projected(&session_reply(digest.as_bytes(),600,1),&selector,&scope).unwrap().unwrap();
+    let mut r=session_reply(digest.as_bytes(),600,1);r.rows[0][9]=Field::Bool(true);
+    let revoked=decode::projected(&r,&selector,&scope).unwrap().unwrap();
+    assert!(!first.same_lifecycle(&revoked));
+}
+
+fn status_row(user:i64,host:u8,tag:&[u8],idx:i64)->Vec<Field> {
+    vec![Field::I64(user),Field::Bytes(vec![host;16]),Field::Text(tag.to_vec()),Field::I64(idx)]
+}
+fn status(rows:Vec<Vec<Field>>)->QueryResult {
+    reply(&[(b"user_id",20),(b"host",17),(b"tag",25),(b"idx",20)],rows)
+}
+
+#[test]
+fn exact_status_shape_scope_order_count_and_output_limit() {
+    let limit=RecordDocumentLimit::new(1048576).unwrap();
+    let result=status(vec![status_row(101,0,b"a",7),status_row(101,0,b"b",9)]);
+    let want=b"{\"hosts\":{\"00000000-0000-0000-0000-000000000000\":{\"a\":7,\"b\":9}}}";
+    assert_eq!(decode::status_body(&result,101,limit).unwrap().as_slice(),want);
+    assert!(decode::status_body(&result,102,limit).is_err());
+    assert!(decode::status_body(&result,101,RecordDocumentLimit::new(2).unwrap()).is_err());
+    assert!(decode::status_body(&status(vec![status_row(101,0,b"b",9),status_row(101,0,b"a",7)]),101,limit).is_err());
+    assert!(decode::status_body(&status(vec![status_row(101,0,b"ab",9),status_row(101,0,b"aa",7)]),101,limit).is_err());
+    assert!(decode::status_body(&status(vec![status_row(101,0,b"a",7),status_row(101,0,b"a",8)]),101,limit).is_err());
+    assert!(decode::status_body(&status(vec![status_row(101,0,b"a",-1)]),101,limit).is_err());
+    let mut rows=Vec::new();
+    for i in 0..129 {rows.push(status_row(101,i as u8,b"a",0));}
+    assert!(decode::status_body(&status(rows),101,limit).is_err());
+}
+
+#[test]
+fn actual_constructor_rejects_wider_pool_without_checkout() {
+    use super::StatusOwner;
+    use std::net::SocketAddr;
+    let address:SocketAddr="127.0.0.1:15445".parse().unwrap();
+    let key=LegacyCliTokenKey::import(&[0x6a;32]).unwrap();
+    let result=StatusOwner::new(address,"localhost","/disposable-synthetic-ca",b"fixture-only-secret",key,101,1048576);
+    assert!(matches!(result,Err(Error::Configuration)));
+}

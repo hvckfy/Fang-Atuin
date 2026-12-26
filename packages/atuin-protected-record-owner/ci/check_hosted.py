@@ -1,0 +1,873 @@
+#!/usr/bin/env python3
+"""Exact optional A3 native status owner. GitHub-hosted CI only.
+
+Source snapshots and physical graph/ELF receipts are required; no raw
+compiler/SQL/token/credential text leaves the private runner. The
+advanced ignored test is admitted only by the actual test-list and
+materialized direct native harness. No production route or benchmark.
+"""
+import argparse
+import copy
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import tempfile
+from types import ModuleType,SimpleNamespace
+
+HERE=Path(__file__).resolve().parent
+REPO=HERE.parent.parent.parent
+ROOT="atuin_protected_record_owner"
+NAME="atuin-protected-record-owner"
+TEST="protected_record_owner_test"
+FIXTURE="status_owner_fixture"
+FORGE="tests/negative_forge.rt"
+POLICY="src/policy.rt"
+PIN="3237c1496bb7566637d2bacf51c67d8c984d4e56"
+FANG_PIN="1d9f740dca1430ea5ce5086a0c7fe2598274ce6e"
+BASE="0737225e81cff18a02945ea58bfb3a4c2eaea497"
+COMPILER="f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
+RUNNER_SHA="cc9234934ca299099b11badacbebc1a77a7721613fcb1aeb4ab3246d301c4ec2"
+PINS={"flow_logs":"61f99f6bf31e4f3f6443d7d2f5205a271b9257497bc3bcebf6020724915141d5","specialized_logs":"aa5f1f13e91ed7f8a7d2420801a14a4a59848bbb37a6e47704c202793eda717f",
+      "store_hosted":"59d03f3a70096f4565069b15fbd4f21b10c1f685d54032d208987c9cde9b7e40",
+      "store_logs":"9ef209855b4e6d308a55e6ded89bc6d10fa5d5b0915ab1b3b454bb958ef5913b",
+      "store_material":"f10ff45acec4518174ccfad6e8e4808941c20c3c42f924d36207",
+      "shared_material":"2d6b4714139d9f6c0968c1a1f12bd63b134cc72bdc3cf30886879c799761bc49"}
+POSITIVE_QUERY="deps(set(//:"+ROOT+" //:"+TEST+" //:"+FIXTURE+"))"
+NEGATIVE_QUERY="deps(set(//:"+FIXTURE+" //:negative_forge))"
+FLAGS=("--trim_test_configuration=false","--nocache_test_results","--test_output=all",
+       "--flaky_test_attempts=1","--runs_per_test=1","--test_sharding_strategy=disabled")
+SAFE_PATH="/usr/local/bin:/usr/bin:/bin"
+STAGE="identity"
+EVIDENCE=None
+GRAPH=PHYSICAL=FANG=UPSTREAM=CALL_TABLE=SHARED=MATERIAL=LOGS=STORE_LOGS=HELPER=LABELS=PART=PROVIDER=ENV=CODEC_ROWS=None
+
+
+def require(ok,reason):
+    if not ok:
+        raise AssertionError(reason)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def blob(data):
+    return hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
+
+
+def stage(value):
+    global STAGE
+    require(re.fullmatch(r"[a-z0-9-]{1,60}",value) is not None,"wrong fixed stage")
+    STAGE=value
+
+
+def regular(path,maximum):
+    info=path.lstat()
+    require(stat.S_ISREG(info.st_mode) and not path.is_symlink() and 0<info.st_size<=maximum,
+            "wrong exact regular source")
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        actual=os.fstat(fd)
+        require(stat.S_ISREG(actual.st_mode) and (actual.st_dev,actual.st_ino,actual.st_size)==
+                (info.st_dev,info.st_ino,info.st_size),"changed opened leaf")
+        with os.fdopen(fd,"rb",closefd=False) as read:
+            data=read.read(maximum+1)
+        final=os.fstat(fd)
+        require(len(data)==info.st_size and (actual.st_dev,actual.st_ino,actual.st_size,actual.st_mtime_ns,actual.st_ctime_ns)==
+                (final.st_dev,final.st_ino,final.st_size,final.st_mtime_ns,final.st_ctime_ns),
+                "changed bounded regular leaf")
+        require(path.lstat().st_ino==actual.st_ino,"changed final leaf identity")
+        return data,info
+    finally:
+        os.close(fd)
+
+
+def exact_module(name,path,wanted=None):
+    raw,_=regular(path,1024*1024)
+    if wanted is not None:
+        require(sha(raw)==wanted,"changed reviewed helper source")
+    spec=importlib.util.spec_from_file_location(name,path)
+    require(spec is not None and spec.loader is not None,"missing exact module loader")
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def logs_module():
+    path=REPO/"packages/atuin-protected-auth-flow/ci/check_logs.py"
+    data,_=regular(path,65536)
+    require(sha(data)==PINS["flow_logs"],"changed exact reviewed flow logs")
+    updated=data.replace(b"atuin_protected_auth_flow",b"atuin_protected_record_owner").replace(b"protected_flow_test",b"protected_record_owner_test")
+    require(sha(updated)==PINS["specialized_logs"],"wrong exact log-name specialization")
+    obj=ModuleType("native_owner_logs")
+    exec(compile(updated,str(path),"exec"),obj.__dict__)
+    return obj
+
+
+def receipt(name,obj):
+    require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,80}\.json",name) is not None,"wrong safe evidence name")
+    path=EVIDENCE/name
+    data=(json.dumps(obj,sort_keys=True,indent=2)+"\n").encode()
+    require(len(data)<=32*1024*1024,"bounded sanitized evidence exceeded")
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"wb") as file:
+        file.write(data)
+
+
+def capture(argv,work,limit=64*1024*1024,timeout=3600,env=None,separate=False):
+    # Bounded concurrent pipes, not a process-wide file-size cap on
+    # Bazel's real outputs or compiler proof artifacts. On overflow/
+    # timeout the run fails closed without retaining any raw stream.
+    import selectors
+    import time
+    proc=subprocess.Popen(argv,cwd=work,stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if separate else subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,env=env)
+    data={1:bytearray(),2:bytearray()}
+    deadline=time.monotonic()+timeout
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout,selectors.EVENT_READ,1)
+            if separate:
+                selector.register(proc.stderr,selectors.EVENT_READ,2)
+            while selector.get_map():
+                remaining=deadline-time.monotonic()
+                require(remaining>0,"bounded hosted command timeout")
+                for key,_ in selector.select(min(remaining,1)):
+                    chunk=os.read(key.fd,65536)
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    data[key.data].extend(chunk)
+                    require(len(data[key.data])<=limit,"bounded hosted output exceeded")
+        code=proc.wait(timeout=max(1,deadline-time.monotonic()))
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+        proc.stdout.close()
+        if separate:
+            proc.stderr.close()
+    return SimpleNamespace(returncode=code,stdout=bytes(data[1]),stderr=bytes(data[2]))
+
+
+def git(root,*args):
+    run=capture(["git","-C",str(root),*args],root,limit=32*1024*1024,timeout=60,env=ENV,separate=True)
+    require(run.returncode==0 and not run.stderr,"wrong exact Git identity transaction")
+    return run.stdout
+
+
+def labels():
+    require(os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.environ.get("RUNNER_OS")=="Linux" and
+            os.environ.get("GITHUB_ACTIONS")=="true","wrong isolated hosted runner")
+    head=os.environ.get("ATUIN_HEAD","")
+    base=os.environ.get("ATUIN_BASE","")
+    run=os.environ.get("GITHUB_RUN_ID","")
+    attempt=os.environ.get("GITHUB_RUN_ATTEMPT","")
+    require(re.fullmatch(r"[0-9a-f]{40}",head) and base in (BASE,head) and
+            re.fullmatch(r"[1-9][0-9]{0,19}",run) and re.fullmatch(r"[1-9][0-9]{0,7}",attempt),
+            "wrong exact run source identifiers")
+    require(git(REPO,"rev-parse","HEAD")==head.encode()+b"\n" and
+            git(REPO,"rev-parse",BASE+"^{commit}")==BASE.encode()+b"\n" and
+            git(REPO,"merge-base",BASE,head)==BASE.encode()+b"\n" and
+            git(REPO,"diff","--exit-code","HEAD","--")==b"","wrong clean actual checkout/base")
+    tree=git(REPO,"rev-parse","HEAD^{tree}").decode("ascii").strip()
+    require(re.fullmatch(r"[0-9a-f]{40}",tree),"wrong exact Git tree shape")
+    return {"head":head,"base":base,"tree":tree,"run_id":run,"run_attempt":attempt,"provider":PROVIDER,"part":PART}
+
+
+def source_rows():
+    raw=git(REPO,"ls-tree","-r","-z","--full-tree","HEAD","--","packages/"+NAME,
+        "packages/atuin-record-codec")
+    require(raw.endswith(b"\0"),"missing committed exact snapshot roster")
+    rows={}
+    for item in raw[:-1].split(b"\0"):
+        meta,path=item.decode("utf-8").split("\t",1)
+        mode,kind,digest=meta.split(" ")
+        require(mode in ("100644","100755") and kind=="blob" and re.fullmatch(r"[0-9a-f]{40}",digest)
+                and re.fullmatch(r"packages/[A-Za-z0-9_.+/-]+",path) and ".." not in path.split("/")
+                and path not in rows,"wrong exact source roster")
+        value,info=regular(REPO/path,16*1024*1024)
+        require(blob(value)==digest and bool(info.st_mode&stat.S_IXUSR)==(mode=="100755"),
+                "working source differs from committed identity")
+        rows[path]=(mode,kind,digest)
+    codec={path.removeprefix("packages/atuin-record-codec/"):row for path,row in rows.items()
+           if path.startswith("packages/atuin-record-codec/")}
+    prior=git(REPO,"ls-tree","-r","-z","--full-tree",BASE,"--","packages/atuin-record-codec")
+    expected={}
+    for line in prior[:-1].split(b"\0"):
+        meta,path=line.decode("utf-8").split("\t",1)
+        expected[path.removeprefix("packages/atuin-record-codec/")]=tuple(meta.split(" "))
+    require(prior.endswith(b"\0") and codec==expected and len(codec)==19,"wrong exact merged codec scope")
+    return rows,codec
+
+
+def snapshot(location,rows):
+    for path,(mode,kind,digest) in rows.items():
+        data,_=regular(REPO/path,16*1024*1024)
+        require(blob(data)==digest,"committed snapshot source changed")
+        target=location/path
+        target.parent.mkdir(parents=True,exist_ok=True)
+        with target.open("xb") as file:
+            file.write(data)
+        target.chmod(0o755 if mode=="100755" else 0o644)
+    return location/"packages"/NAME
+
+
+def snapshot_sha(location,rows,policy=None):
+    result=[]
+    for path,(mode,kind,digest) in sorted(rows.items()):
+        data,info=regular(location/path,16*1024*1024)
+        expected=policy if path=="packages/"+NAME+"/"+POLICY and policy is not None else None
+        require((sha(data)==expected if expected is not None else blob(data)==digest) and
+                bool(info.st_mode&stat.S_IXUSR)==(mode=="100755"),"snapshot changed outside exact selected input")
+        result.append((path,mode,sha(data)))
+    return sha(json.dumps(result,separators=(",",":")).encode())
+
+
+def bazel_args(action):
+    root,roles=FANG[0],PHYSICAL.FANG_ROLES
+    overrides=["--override_module="+name+"="+str(root/relative) for name,relative in roles.items()]
+    return ["bazel",action,"--override_module=rattle="+str(UPSTREAM[0]),*overrides,
+            "--@fang_openssl_backend//:mode="+PROVIDER,"--sandbox_default_allow_network=false","--strip=never",
+            "--color=no","--curses=no",*FLAGS]
+
+
+def bazel(work,action,*args,split=False):
+    return capture([*bazel_args(action),*args],work,limit=256*1024*1024 if action=="aquery" else 64*1024*1024,
+                   timeout=3600,env=ENV,separate=split)
+
+
+def info(work,key):
+    require(key in ("execution_root","install_base","release"),"unknown exact Bazel info key")
+    run=capture(["bazel","info",key,"--color=no","--curses=no"],work,limit=65536,timeout=60,env=ENV,separate=True)
+    require(run.returncode==0 and run.stdout.count(b"\n")==1 and run.stdout.endswith(b"\n") and
+        not any(STORE_LOGS.BROKEN.search(x) for x in run.stderr.decode("utf-8").split("\n")),
+        "wrong exact Bazel info response")
+    return run.stdout.decode("utf-8").removesuffix("\n")
+
+
+def graph_value(work,query,label):
+    require(query in (POSITIVE_QUERY,NEGATIVE_QUERY),"wrong fixed graph query")
+    actual=bazel(work,"aquery","--include_artifacts","--include_commandline","--include_param_files",
+        "--include_file_write_contents","--output=jsonproto",query,split=True)
+    details={"stdout_sha256":sha(actual.stdout),"stdout_bytes":len(actual.stdout),
+             "stderr_sha256":sha(actual.stderr),"stderr_bytes":len(actual.stderr),"actual_exit":actual.returncode}
+    receipt(label+"-aquery-stdio.json",dict(LABELS,**details))
+    value=HELPER.aquery_payload(actual.returncode,actual.stdout,actual.stderr,STORE_LOGS,
+        stdout_cap=256*1024*1024,stderr_cap=8*1024*1024)
+    require(type(value.get("configuration")) is list and value["configuration"],"missing actual configured graph")
+    return value,details
+
+
+def physical(work,report):
+    execution=Path(info(work,"execution_root"))
+    install=Path(info(work,"install_base"))
+    require(execution.is_absolute() and execution.is_dir() and install.is_absolute() and install.is_dir(),
+            "missing actual configured Bazel paths")
+    return PHYSICAL.physical(work,report,execution,install,UPSTREAM,CALL_TABLE,FANG,CODEC_ROWS)
+
+
+def selected_download(report):
+    d=report["directory"]
+    selected=[d+"/"+GRAPH.RATTLE+"/rattle"]
+    for name in GRAPH.ALL:
+        selected.extend(d+"/"+name+suffix for suffix in (".verdict",".verdict.axioms","","_image","_image_root.rs",".imports.o"))
+        selected.extend(report["images"][name]["shims"].values())
+        selected.extend(report["images"][name]["provider_archives"])
+    lib=d+"/"+ROOT
+    selected.extend(lib+x for x in (".contracts",".theorem",".typing",".tests.theorem",
+        ".tests.contracts",".tests.linked-theorem",".tests.test-list",".rti",".rtc",".rtb",".rtg",
+        ".tests.rti",".tests.rtc",".tests.rtb",".tests.rtg"))
+    selected.append(d+"/"+GRAPH.LAUNCHER)
+    # Interface/codegen side files are actual producer outputs, not
+    # necessarily record keys. Keep the finite configured roster exact.
+    selected.extend(path for row in report["records"].values() for path in row["outputs"]
+                    if path.endswith((".rti",".rtc")))
+    products={path for row in report["records"].values() for path in row["outputs"]}
+    root_material={lib+suffix for suffix in (".rti",".rtc",".rtb",".rtg",".contracts",".theorem",".typing",
+        ".tests.theorem",".tests.rti",".tests.rtc",".tests.rtb",".tests.rtg",".tests.contracts",".tests.linked-theorem")}
+    require(root_material<=products and root_material<=set(selected),"detached exact required root material roster")
+    selected=sorted(set(selected))
+    require(len(selected)<=4096 and all(x.startswith(d+"/") for x in selected),"wrong bounded exact download roster")
+    return "--remote_download_regex=^(?:"+"|".join(re.escape(x) for x in selected)+")$"
+
+
+def text_run(run):
+    return SimpleNamespace(returncode=run.returncode,stdout=run.stdout.decode("utf-8",errors="strict"))
+
+
+BUILD_TERMINAL=re.compile(r"^\s*INFO:\s*Build\s+(?:completed|did)\b",re.IGNORECASE|re.ASCII)
+BUILD_SUCCESS=re.compile(r"INFO: Build completed successfully, [1-9][0-9]* total actions?")
+
+
+def exact_build(run):
+    text=run.stdout.decode("utf-8",errors="strict")
+    require(run.returncode==0 and text.endswith("\n") and not STORE_LOGS.NATIVE_BAD_BYTES.search(text),
+            "actual full proof/publication build framing/status refused")
+    lines=text[:-1].split("\n")
+    terminals=[line for line in lines if BUILD_TERMINAL.match(line)]
+    require(len(terminals)==1 and BUILD_SUCCESS.fullmatch(terminals[0]) is not None and
+            not any(STORE_LOGS.BROKEN.search(line) for line in lines if line!=terminals[0]),
+            "actual full proof/publication build terminal refused")
+    return sha(run.stdout)
+
+
+def build_controls(run):
+    digest=exact_build(run)
+    actual=run.stdout
+    terminal=next(line for line in actual.splitlines(keepends=True)
+                  if BUILD_SUCCESS.fullmatch(line[:-1].decode("utf-8")))
+    variants=(
+        (1,actual),(0,actual.replace(terminal,b"",1)),(0,actual+terminal),
+        (0,actual+b"INFO: Build completed successfully\n"),
+        (0,actual+b"INFO: Build completed successfully, 01 total actions\n"),
+        (0,actual+b"INFO: Build completed successfully, nonsense\n"),
+        (0,actual+b"INFO: Build completed, 1 test FAILED, 8 total actions\n"),
+        (0,actual+b"INFO: Build did NOT complete successfully\n"),
+        (0,actual+b"  INFO: Build completed successfully, 8 total actions\n"),
+        (0,actual+b"info: Build completed successfully, 8 total actions\n"),
+        (0,actual+b"INFO: fatal: unrelated failure\n"),
+        (0,actual.replace(terminal,terminal.rstrip(b"\n")+b" extra\n",1)),
+        (0,actual.replace(terminal,terminal.rstrip(b"\n")+b"\r\n",1)),
+        (0,actual[:-1]))
+    require(len(variants)==len(set(variants))==14,"wrong exact build corruption inventory")
+    for code,changed in variants:
+        require(code!=0 or changed!=actual,"no-op build terminal control")
+        try:
+            exact_build(SimpleNamespace(returncode=code,stdout=changed))
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("corrupt actual build terminal accepted")
+    # Actual terminal remains canonical even if a benign process line
+    # follows it; do not infer relative process/terminal ordering.
+    require(exact_build(SimpleNamespace(returncode=0,stdout=actual+b"INFO: 1 process: 1 internal.\n"))==
+            sha(actual+b"INFO: 1 process: 1 internal.\n"),"equivalent successful process order refused")
+    require(exact_build(run)==digest,"restored actual build terminal differed")
+    return len(variants)
+
+
+def native_list(raw):
+    require(raw.endswith(b"\n") and b"\r" not in raw and len(raw)<=8192,"wrong exact native list bytes")
+    result={}
+    for row in raw[:-1].split(b"\n"):
+        m=re.fullmatch(rb"([0-9a-f]{16}) (atuin_protected_record_owner::(?:[A-Za-z_][A-Za-z0-9_]*::)*[A-Za-z_][A-Za-z0-9_]*)( ignored)?",row)
+        require(m is not None,"wrong exact native list row")
+        identifier,name,ignored=m[1].decode(),m[2].decode(),m[3] is not None
+        require(name not in result and identifier not in [r[0] for r in result.values()] and
+            ignored==(name==GRAPH.IGNORED),"wrong independent native ignore/name/ID shape")
+        result[name]=(identifier,ignored)
+    require(set(result)=={*GRAPH.TEST_NAMES,GRAPH.IGNORED} and len(result)==len(GRAPH.TEST_NAMES)+1,
+            "wrong exact ordinary/ignored test-list inventory")
+    return result
+
+
+def filtered_native(raw):
+    report=list(LOGS.REPORT.finditer(raw))
+    require(len(report)==1,"wrong raw exact native report count")
+    mark="ignored "+GRAPH.IGNORED+"\n"
+    body=report[0][1]
+    require(body.count(mark)==1 and raw.count(mark)==1 and
+            sum(1 for line in raw.split("\n") if line.startswith("ignored "))==1,
+            "wrong exact ignored test report framing")
+    return raw[:report[0].start(1)]+body.replace(mark,"",1)+raw[report[0].end(1):]
+
+
+def list_controls(raw):
+    baseline=native_list(raw)
+    lines=raw.splitlines(keepends=True)
+    selected=next(line for line in lines if line.endswith(b" ignored\n"))
+    ordinary=next(line for line in lines if line!=selected)
+    variants=(raw.replace(selected,b"",1),raw+selected,raw.replace(selected,selected.replace(b" ignored",b""),1),
+        raw.replace(ordinary,ordinary[:-1]+b" ignored\n",1),raw.replace(selected,selected.replace(b" ignored",b" ignored extra"),1),
+        raw.replace(selected,selected[:16]+b" "+ordinary[17:],1),raw[:-1],raw.replace(selected,selected.replace(b" ignored",b"  ignored"),1))
+    for value in variants:
+        require(value!=raw,"no-op native-list control")
+        try:
+            native_list(value)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("corrupt actual native list accepted")
+    require(native_list(b"".join(reversed(lines)))==baseline,"equivalent exact native list ordering refused")
+    return len(variants)
+
+
+def ignored_controls(raw):
+    mark="ignored "+GRAPH.IGNORED+"\n"
+    clean=filtered_native(raw)
+    variants=(raw.replace(mark,"",1),raw.replace(mark,mark+mark,1),
+        raw.replace(mark,"ok      "+GRAPH.IGNORED+"\n",1),raw.replace(mark,"ignored wrong::test\n",1),
+        raw.replace(mark,"",1)+mark,mark+raw,raw.replace(mark,"ignored "+GRAPH.TEST_NAMES[0]+"\n",1))
+    for value in variants:
+        require(value!=raw,"no-op ignored-row control")
+        try:
+            filtered_native(value)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("corrupt actual ignored test report accepted")
+    require(filtered_native(raw)==clean,"restored actual ignored test report differs")
+    return len(variants)
+
+
+def native_material(work,report,run,controls):
+    d=report["directory"]
+    root,alias=work/d,work/"bazel-bin"
+    generated,_=SHARED.leaf(root,alias,GRAPH.LIST,8192)
+    rows=native_list(generated)
+    launcher,_=SHARED.leaf(root,alias,GRAPH.LAUNCHER,4096,True)
+    require(launcher==GRAPH.WRAPPER.encode(),"wrong actual exact native launcher")
+    runfiles=root/(GRAPH.LAUNCHER+".runfiles")
+    runner=runfiles/"rattle+"/"bazel"/"run_tests.sh"
+    pinned=UPSTREAM[0]/"bazel"/"run_tests.sh"
+    evidence={}
+    if run is not None:
+        require(runner.is_file() and runner.samefile(pinned) and sha(runner.read_bytes())==RUNNER_SHA,
+                "wrong exact configured native runfiles runner")
+        for filename in (*GRAPH.NATIVE,GRAPH.LIST,GRAPH.LAUNCHER):
+            actual=runfiles/"_main"/filename
+            require(actual.is_file() and actual.samefile(root/filename),"detached exact configured runfiles")
+        raw=run.stdout.decode("utf-8",errors="strict")
+        filtered=SimpleNamespace(returncode=run.returncode,stdout=filtered_native(raw))
+        actual=LOGS.require_native(filtered,GRAPH.TEST_NAMES)
+        require(set(actual)==set(GRAPH.TEST_NAMES),"wrong exact ordinary test names")
+        # Match the raw actual test report, including the ignored row,
+        # to its producer's configured physical test.log.
+        loop=LOGS.REPORT.search(raw)
+        log_path=work/report["test_log"]
+        alias_log=work/("bazel-testlogs/"+TEST+"/test.log")
+        log,_=SHARED.leaf(log_path.parent,alias_log.parent,"test.log",1024*1024)
+        header=(b'exec '+b'$'+b'{PAGER:-/usr/bin/less} "$0" || exit 1\nExecuting tests from //:'+TEST.encode()+b'\n'+b"-"*77+b"\n")
+        require(loop is not None and log==header+loop[1].encode(),"actual native report/test.log identity differs")
+        status,_=SHARED.leaf(log_path.parent,alias_log.parent,"test.cache_status",65536)
+        require(bool(status),"missing actual configured test cache status")
+        for name,(identifier,ignored) in rows.items():
+            if not ignored:
+                SHARED.direct_plain((root/GRAPH.NATIVE[0]).resolve(strict=True),identifier)
+        evidence={"actual_test_names":sorted(actual),"native_stdout_sha256":sha(run.stdout),
+                  "test_log_sha256":sha(log),"cache_status_sha256":sha(status),
+                  "ordinary_direct_ids":len(GRAPH.TEST_NAMES),"ignored_controls":ignored_controls(raw) if controls else 0,
+                  "native_log_controls":LOGS.native_controls(filtered,GRAPH.TEST_NAMES) if controls else 0,
+                  "runner_sha256":RUNNER_SHA}
+    return dict(evidence,test_list_sha256=sha(generated),launcher_sha256=sha(launcher),
+            ignored_name=GRAPH.IGNORED,ignored_id=rows[GRAPH.IGNORED][0],
+            ordinary_ids={name:identifier for name,(identifier,ignored) in rows.items() if not ignored},
+            list_controls=list_controls(generated) if controls else 0)
+
+
+def proof_material(work,report):
+    d=report["directory"]
+    lib=d+"/"+ROOT
+    paths=[lib+x for x in (".rti",".rtc",".rtb",".rtg",".contracts",".theorem",".typing",".tests.theorem",
+                           ".tests.rti",".tests.rtc",".tests.rtb",".tests.rtg",".tests.contracts",".tests.linked-theorem")]
+    expected={x for row in report["records"].values() for x in row["outputs"]}
+    require(set(paths)<=expected,"materialized root proof detached")
+    result={}
+    for path in paths:
+        rel=Path(path.removeprefix(d+"/"))
+        data,_=SHARED.leaf(work/d/rel.parent,work/"bazel-bin"/rel.parent,rel.name,128*1024*1024)
+        require(bool(data),"empty actual root proof/compiler evidence")
+        result[path]={"sha256":sha(data),"bytes":len(data)}
+    return result
+
+
+def positive(work,label,source,controls=False,native=True):
+    stage("graph")
+    value,streams=graph_value(work,POSITIVE_QUERY,label)
+    report=GRAPH.checked(value)
+    corrupt=GRAPH.controls(value,report) if controls else []
+    del value
+    receipt(label+"-graph.json",dict(LABELS,source_sha256=source,graph_stdio=streams,corrupt_controls=corrupt,**report))
+    stage("build")
+    download=selected_download(report)
+    targets=["//:"+x for x in (*GRAPH.ALL,*(x+"_image" for x in GRAPH.ALL),ROOT,TEST)]
+    build=bazel(work,"build",download,*targets)
+    build_sha=exact_build(build)
+    build_checks=build_controls(build) if controls else 0
+    stage("physical-source")
+    actual_sources=physical(work,report)
+    receipt(label+"-sources.json",dict(LABELS,source_sha256=source,**actual_sources))
+    stage("native")
+    tests=bazel(work,"test",download,"//:"+TEST) if native else None
+    marks=native_material(work,report,tests,controls)
+    stage("materialize")
+    pairs=copy.deepcopy(report)
+    pairs["mode"]="authority-pairs"
+    records=MATERIAL.validate(work,pairs,PROVIDER,GRAPH.store,controls)
+    proofs=proof_material(work,report)
+    result={"source_sha256":source,"graph_sha256":streams["stdout_sha256"],"build_log_sha256":build_sha,
+            "actual_build_terminal_controls":build_checks,
+            "native":marks,"materialized":records,"root_proof_bytes":proofs}
+    receipt(label+"-materialized.json",dict(LABELS,**result))
+    return report,result
+
+def negative_graph_controls(graph,value,selected):
+    result=[]
+    output=selected["outputs"][0]
+    def refused(label,edit,reason):
+        raw=copy.deepcopy(value)
+        g=graph.Graph(raw)
+        a=g.makers[g.id(output)][0]
+        edit(raw,g,a)
+        try:
+            graph.negative_body(raw)
+        except AssertionError as error:
+            require(str(error)==reason,"wrong negative graph refusal")
+            result.append(label)
+        else:
+            raise AssertionError("corrupt actual negative graph accepted")
+    def remove(path):
+        def edit(raw,g,a):
+            have=g.inputs(a)
+            require(g.id(path) in have,"missing actual negative input anchor")
+            number=max(g.deps,default=0)+1
+            raw["depSetOfFiles"].append({"id":str(number),"directArtifactIds":[str(x) for x in sorted(have-{g.id(path)})]})
+            a["inputDepSetIds"]=[str(number)]
+        return edit
+    for label,path in (("source",FORGE),("compiler",selected["inputs"][0]),
+                       ("root-interface",next(x for x in selected["inputs"] if x.endswith("/"+ROOT+".rti"))),
+                       ("codegen",selected["inputs"][-1])):
+        refused(label,remove(path),"wrong complete action input closure")
+    refused("root",lambda raw,g,a:a.update(arguments=g.args(a)[:-1]+["src/main.rt"],paramFiles=[]),
+            "wrong exact ordered action command")
+    equivalent=copy.deepcopy(value)
+    for field in ("actions","depSetOfFiles","artifacts","pathFragments","targets"):
+        equivalent[field].reverse()
+    require(graph.negative_body(equivalent)==selected,"equivalent actual negative graph refused")
+    return result
+
+def forge_expected(source):
+    text=source.decode("utf-8")
+    row="use atuin_protected_record_owner::run::PendingStatus;"
+    require(text.splitlines()[2]==row,"wrong exact private import source")
+    column=row.index("run::")+1
+    # Pinned resolve/error.rt 7c28a16d Error::Private::message_about.
+    # This source-derived exact renderer shape must be established in the
+    # hosted compiler (not inferred from a generic nonzero exit).
+    tick=chr(96)
+    suffix=("\n --> "+FORGE+":3:"+str(column)+"\n  |\n3 | "+row+"\n  |"+" "*column+"^^^\n\nfound 1 error\n")
+    # The pinned interface may omit the inaccessible module entirely or
+    # retain its private declaration. Either precise name-resolution
+    # refusal has the same exact run token, location and one-error frame.
+    return tuple(("error: "+reason+suffix).encode() for reason in (
+        tick+"run"+tick+" is private","nothing named "+tick+"run"+tick+" is in scope"))
+
+
+def forge_result(run,expected):
+    require(run.returncode==1 and run.stdout in expected and run.stderr==b"","wrong exact private-module diagnostic")
+    return sha(run.stdout)
+
+
+def forge(work,baseline):
+    stage("forge")
+    value,stdio=graph_value(work,NEGATIVE_QUERY,"forge")
+    selected=GRAPH.negative_body(value)
+    controls=negative_graph_controls(GRAPH,value,selected)
+    del value
+    execution=Path(info(work,"execution_root"))
+    source=work/FORGE
+    original,_=regular(source,65536)
+    require((execution/FORGE).samefile(source),"wrong actual negative source identity")
+    hashes={}
+    for path in selected["inputs"]:
+        require(not Path(path).is_absolute() and ".." not in Path(path).parts,"wrong selected relative negative input")
+        data,_=regular((execution/path).resolve(strict=True),256*1024*1024)
+        hashes[path]=sha(data)
+    require(hashes[selected["inputs"][0]]==COMPILER,"wrong actual negative compiler")
+    outputs=[execution/x for x in selected["outputs"]]
+    require(not any(x.exists() or x.is_symlink() for x in outputs),"stale negative compiler output")
+    expected=forge_expected(original)
+    repaired=b"#![dialect(Rust)]\nuse atuin_protected_record_owner::StatusOwner;\nfn main() {}\n"
+    command_env={"PATH":"/usr/bin:/bin","LANG":"C","LC_ALL":"C","TZ":"UTC",**GRAPH.MALLOC}
+    try:
+        run=capture(selected["words"],execution,limit=65536,timeout=300,env=command_env,separate=True)
+        digest=forge_result(run,expected)
+        require(not any(x.exists() or x.is_symlink() for x in outputs),"negative compiler left output")
+        actual=run.stdout
+        variants=[(0,actual,b""),(2,actual,b""),(1,actual.replace(b"run",b"other",1),b""),
+            (1,actual.replace(b"^^^",b"^^",1),b""),(1,actual+b"warning: unrelated\n",b""),
+            (1,actual[:-1],b""),(1,actual,b"unexpected")]
+        for status,data,err in variants:
+            try: forge_result(SimpleNamespace(returncode=status,stdout=data,stderr=err),expected)
+            except AssertionError: pass
+            else: raise AssertionError("corrupt actual private-module diagnostic accepted")
+        source.write_bytes(repaired)
+        fixed=capture(selected["words"],execution,limit=65536,timeout=300,env=command_env,separate=True)
+        require(fixed.returncode==0 and not fixed.stdout and not fixed.stderr,"positive repaired external import refused")
+        repair_hashes=[sha(regular(path.resolve(strict=True),64*1024*1024)[0]) for path in outputs]
+        require(all(path.is_file() and path.stat().st_size>0 for path in outputs),"empty actual external repair products")
+    finally:
+        source.write_bytes(original)
+        for path in outputs:
+            if path.exists() and not path.is_symlink():
+                path.unlink()
+    restored=capture(selected["words"],execution,limit=65536,timeout=300,env=command_env,separate=True)
+    require(forge_result(restored,expected)==digest and not any(x.exists() or x.is_symlink() for x in outputs),
+            "restored exact private import refused incorrectly")
+    require(proof_material(work,baseline[0])==baseline[1]["root_proof_bytes"],"external compile changed selected proof output")
+    receipt("forge.json",dict(LABELS,graph={k:v for k,v in selected.items() if k!="words"},
+        graph_stdio=stdio,graph_controls=controls,actual_input_hashes=hashes,
+        actual_diagnostic_sha256=digest,restored_diagnostic_sha256=sha(restored.stdout),repair_output_sha256=repair_hashes,
+        actual_refusal_controls=len(variants),positive_repair=True,restored_original=True))
+
+
+def mutated(pristine,row,matched=False):
+    text=pristine.decode("utf-8")
+    start=list(re.finditer(r"(?m)^pub\(super\) fn "+re.escape(row["theorem"])+r"\b",text))
+    require(len(start)==1,"wrong exact named scalar declaration")
+    a=start[0].start()
+    next_decl=re.search(r"(?m)^pub\(super\) fn ",text[start[0].end():])
+    b=start[0].end()+next_decl.start() if next_decl else len(text)
+    section=text[a:b]
+    require(section.count(row["before"])==1 and row["before"]!=row["after"],"wrong singleton scalar body")
+    edited=section.replace(row["before"],row["after"],1)
+    if matched:
+        require(edited.count(row["matching_contract_before"])==1 and
+            row["matching_contract_before"]!=row["matching_contract_after"],"wrong singleton counterpart contract")
+        edited=edited.replace(row["matching_contract_before"],row["matching_contract_after"],1)
+    return (text[:a]+edited+text[b:]).encode()
+
+
+def panic_result(run,row):
+    expected=(f"panicked at src/tests.rt:{row['native_line']}:5:\n"+row["native_panic"]+"\n").encode()
+    require(run.returncode==-signal.SIGILL and run.stdout==b"" and run.stderr==expected,
+            "wrong exact named native assertion refusal")
+    return sha(expected)
+
+
+def matched_native(work,report,result,row):
+    require(row["native"] in {name.rsplit("::",1)[-1] for name in GRAPH.TEST_NAMES},"wrong selected exact native witness")
+    name=ROOT+"::tests::"+row["native"]
+    identifier=result["native"]["ordinary_ids"][name]
+    root=work/report["directory"]
+    binary=root/GRAPH.NATIVE[0]
+    contents,_=regular(binary,128*1024*1024)
+    require(sha(contents)==result["materialized"][GRAPH.NATIVE[0]]["published_sha256"],"wrong actual matched native ELF")
+    source=(work/"src/tests.rt").read_text(encoding="utf-8").splitlines()
+    require(source[row["native_line"]-1].strip()==row["native_assert"] and row["native_panic"] in row["native_assert"],
+            "wrong actual named native assertion anchor")
+    run=capture([str(binary.resolve(strict=True)),identifier],work,limit=65536,timeout=60,
+        env={"PATH":"/usr/bin:/bin","LC_ALL":"C","LANG":"C","TZ":"UTC"},separate=True)
+    verdict=panic_result(run,row)
+    for code,stdout,stderr in ((0,b"",run.stderr),(-signal.SIGTRAP,b"",run.stderr),
+        (-signal.SIGILL,b"",run.stderr+b"unexpected\n"),(-signal.SIGILL,b"x",run.stderr),
+        (-signal.SIGILL,b"",run.stderr.replace(row["native_panic"].encode(),b"other witness",1)),
+        (-signal.SIGILL,b"",run.stderr.replace(f":{row['native_line']}:".encode(),b":0:",1))):
+        try: panic_result(SimpleNamespace(returncode=code,stdout=stdout,stderr=stderr),row)
+        except AssertionError: pass
+        else: raise AssertionError("corrupt actual named native assertion accepted")
+    require(sha(regular(binary,128*1024*1024)[0])==sha(contents),"actual matched native executable changed")
+    return {"name":name,"id":identifier,"actual_exit":run.returncode,"exact_panic_sha256":verdict,
+        "actual_assertion_controls":6,"published_sha256":sha(contents)}
+
+
+def mutations(work,location,rows,baseline):
+    manifest=json.loads(regular(work/"ci/mutations.json",32768)[0])
+    policy=work/POLICY
+    pristine=regular(policy,65536)[0]
+    require(sha(pristine)==manifest["pristine_policy_sha256"] and len(manifest["mutants"])==9 and
+            len(manifest["equivalents"])==2 and manifest["native_exact_names"]==[name.rsplit("::",1)[-1] for name in GRAPH.TEST_NAMES],
+            "wrong exact finite scalar/native manifest")
+    verified=[]
+    for row in manifest["mutants"]:
+        name=row["id"]
+        stage("original-contract-defect")
+        wrong=mutated(pristine,row)
+        require(sha(wrong)==row["proof_defect_sha256"],"wrong exact proof defect source")
+        policy.write_bytes(wrong)
+        try:
+            source=snapshot_sha(location,rows,policy=sha(wrong))
+            value,streams=graph_value(work,POSITIVE_QUERY,"proof-defect-"+name)
+            report=GRAPH.checked(value)
+            del value
+            physical_source=physical(work,report)
+            receipt("proof-defect-"+name+"-graph.json",dict(LABELS,source_sha256=source,graph_stdio=streams,**report))
+            receipt("proof-defect-"+name+"-sources.json",dict(LABELS,source_sha256=source,**physical_source))
+            run=bazel(work,"build","--keep_going","//:"+ROOT)
+            actual=text_run(run)
+            try:
+                owners=LOGS.require_mutation(actual,row["theorem"],wrong.decode("utf-8"))
+                corrupt=LOGS.mutation_controls(actual,row["theorem"],wrong.decode("utf-8"))
+            except Exception as error:
+                receipt("proof-defect-"+name+"-refused.json",dict(LABELS,shape=LOGS.mutation_failure_shape(run,row["theorem"],wrong.decode("utf-8"),error)))
+                raise AssertionError("exact original-contract defect proof refused incorrectly") from None
+            checks=LOGS.mutation_reporter_controls(run,row["theorem"],wrong.decode("utf-8"))
+            require(set(owners)=={"//:"+ROOT,"//:"+ROOT+".tests"} and corrupt>=19,"missing exact dual-owner defect evidence")
+            proof={"source_sha256":source,"actual_dual_owners":owners,"actual_log_sha256":sha(run.stdout),
+                "corrupt_controls":corrupt,"projection_controls":checks}
+        finally:
+            policy.write_bytes(pristine)
+        # Separate paired diagnostic: original bad-body+original-contract
+        # must already have failed both proof owners. Here alone the
+        # matching wrong contract may prove that wrong semantics, still
+        # same real no-fallback graph/axiom limit, then exact named native
+        # assertion must refuse. No altered contract is exported.
+        stage("matched-native-defect")
+        matched=mutated(pristine,row,matched=True)
+        require(sha(matched)==row["native_matched_sha256"],"wrong exact matched native source")
+        policy.write_bytes(matched)
+        try:
+            source=snapshot_sha(location,rows,policy=sha(matched))
+            report,result=positive(work,"matched-"+name,source,native=False)
+            witness=matched_native(work,report,result,row)
+        finally:
+            policy.write_bytes(pristine)
+        record={"id":name,"original_contract_proof_defect":proof,"separate_matched_contract_native_defect":witness}
+        verified.append(record)
+        receipt("mutation-"+name+".json",dict(LABELS,**record))
+    require(len(verified)==9,"wrong final exact finite defect roster")
+    for row in manifest["equivalents"]:
+        changed=mutated(pristine,row)
+        require(sha(changed)==row["source_sha256"],"wrong exact equivalent source")
+        policy.write_bytes(changed)
+        try:
+            source=snapshot_sha(location,rows,policy=sha(changed))
+            positive(work,"equivalent-"+row["id"],source)
+        finally:
+            policy.write_bytes(pristine)
+    clean=snapshot_sha(location,rows)
+    restored=positive(work,"restored",clean)
+    require(clean==baseline[1]["source_sha256"] and restored[1]["root_proof_bytes"]==baseline[1]["root_proof_bytes"] and
+            restored[1]["native"]["actual_test_names"]==baseline[1]["native"]["actual_test_names"],"restored proof/native identity differs")
+    for target in GRAPH.ALL:
+        for field in ("published_sha256","verdict_sha256","ledger_sha256"):
+            require(restored[1]["materialized"][target][field]==baseline[1]["materialized"][target][field],
+                    "restored actual publication/ledger differs")
+    receipt("mutation-aggregate.json",dict(LABELS,results=verified,actual_equivalents=2,restored_exact=True))
+
+
+def copy_verified(work,report,result):
+    stage("installed-native-identity")
+    parent=Path(os.environ["RUNNER_TEMP"])/"fang-a3-native-verified"
+    parent.mkdir(mode=0o700)
+    identities={}
+    for name in (FIXTURE,GRAPH.NATIVE[0]):
+        root=work/report["directory"]
+        values,stamp=SHARED.leaf(root,work/"bazel-bin",name,128*1024*1024,True)
+        approved=result["materialized"][name]
+        require(sha(values)==approved["published_sha256"]==approved["verdict_sha256"] and
+                len(values)==approved["bytes"] and values.startswith(b"\x7fELF\x02\x01"),"wrong installed actual proof-bound ELF")
+        dest=parent/name
+        fd=os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o700)
+        with os.fdopen(fd,"wb") as file:
+            file.write(values)
+        physical,meta=regular(dest,128*1024*1024)
+        require(physical==values and stat.S_IMODE(meta.st_mode)==0o700 and
+                not dest.samefile(root/name),"wrong independent installed executable bytes/inode")
+        identities[name]={"sha256":sha(physical),"bytes":len(physical)}
+    receipt("installed-native.json",dict(LABELS,actual_proof_bound_images=identities,
+         ignored_id=result["native"]["ignored_id"],ignored_name=GRAPH.IGNORED))
+    return identities
+
+
+def main():
+    global EVIDENCE,GRAPH,PHYSICAL,FANG,UPSTREAM,CALL_TABLE,SHARED,MATERIAL,LOGS,STORE_LOGS,HELPER,LABELS,PART,PROVIDER,ENV,CODEC_ROWS
+    parser=argparse.ArgumentParser()
+    parser.add_argument("part",choices=("positive","mutations"))
+    parser.add_argument("provider",choices=("isolated","system"))
+    args=parser.parse_args()
+    PART,PROVIDER=args.part,args.provider
+    runner=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    EVIDENCE=runner/(NAME+"-"+PROVIDER+"-"+PART)
+    EVIDENCE.mkdir(mode=0o700)
+    ENV={"PATH":SAFE_PATH,"HOME":os.environ["HOME"],"LANG":"C.UTF-8","LC_ALL":"C.UTF-8","TZ":"UTC",
+         "RATTLE_WORKSPACE":os.environ["RATTLE_WORKSPACE"],"RATTLE_COMMIT":os.environ["RATTLE_COMMIT"],
+         "GITHUB_ACTIONS":"true","CI":"true","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
+    LABELS=labels()
+    stage("source-pins")
+    PHYSICAL=exact_module("physical_native_owner",HERE/"physical_graph.py")
+    fang_root=Path(os.environ["FANG_SOURCE_ROOT"])
+    require(fang_root==REPO/"fang-reference","wrong exact Fang checkout root")
+    FANG=PHYSICAL.fang_source(fang_root)
+    source_identity=exact_module("native_owner_source_identity",HERE/"source_identity.py")
+    pins=source_identity.verify(REPO,FANG[0])
+    GRAPH=exact_module("native_owner_graph",HERE/"check_graph.py")
+    LOGS=logs_module()
+    STORE_LOGS=exact_module("fixed_store_logs",FANG[0]/"packages/fang-session-store/ci/check_logs.py",PINS["store_logs"])
+    HELPER=exact_module("fixed_store_hosted",FANG[0]/"packages/fang-session-store/ci/check_hosted.py",PINS["store_hosted"])
+    MATERIAL=exact_module("fixed_store_material",FANG[0]/"packages/fang-session-store/ci/materialize.py",PINS["store_material"])
+    SHARED=exact_module("fixed_session_material",FANG[0]/"packages/fang-session/ci/materialize.py",PINS["shared_material"])
+    rows,CODEC_ROWS=source_rows()
+    receipt("source.json",dict(LABELS,rows=rows,fang=FANG_PIN,rattle=PIN,source_marker=pins["source_marker_sha256"]))
+    stage("pinned-tools")
+    UPSTREAM=PHYSICAL.root_from_setup()
+    CALL_TABLE=PHYSICAL.generated_calls(UPSTREAM)
+    require(os.environ["RATTLE_COMMIT"]==PIN,"wrong exact setup Rattle commit")
+    with tempfile.TemporaryDirectory(prefix="a3-native-status-") as raw:
+        location=Path(raw)
+        work=snapshot(location,rows)
+        clean=snapshot_sha(location,rows)
+        require(regular(work/".bazelversion",32)[0]==b"9.3.1\n","wrong actual Bazel pin")
+        version=capture(["bazel","--version"],work,limit=512,timeout=60,env=ENV,separate=True)
+        shape=HELPER.version_shape(version.returncode,version.stdout.decode("utf-8"),version.stderr.decode("utf-8"))
+        require(info(work,"release")=="release 9.3.1","wrong actual Bazel release")
+        receipt("toolchain.json",dict(LABELS,compiler_sha256=COMPILER,bazel="9.3.1",version_shape=shape,
+            version_controls=HELPER.version_controls(),aquery_controls=HELPER.aquery_controls(STORE_LOGS),call_table_count=len(CALL_TABLE)))
+        try:
+            baseline=positive(work,"baseline",clean,controls=True)
+            if PART=="mutations":
+                mutations(work,location,rows,baseline)
+            else:
+                forge(work,baseline)
+                require(snapshot_sha(location,rows)==clean,"external negative changed actual source")
+                images=copy_verified(work,*baseline)
+                # Rechecked exact source/graph/physical proof/native bytes
+                # on this actual job. The same-job PG runner reads only the
+                # two installed, independently materialized ELF identities.
+                stage("actual-disposable-postgres")
+                controller=REPO/"packages"/NAME/"ci/disposable-native.py"
+                child_env={"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","TZ":"UTC",
+                    "RUNNER_ENVIRONMENT":"github-hosted","RUNNER_TEMP":str(runner)}
+                result=capture(["python3","-I","-B",str(controller),"--workspace",str(REPO),
+                    "--reference",str(REPO/"atuin-reference"),"--head",LABELS["head"],"--base",LABELS["base"],
+                    "--label",LABELS["run_id"]+"-"+LABELS["run_attempt"],"--native-sha256",images[FIXTURE]["sha256"],
+                    "--harness-sha256",images[GRAPH.NATIVE[0]]["sha256"],"--ignored-test-id",baseline[1]["native"]["ignored_id"]],
+                    REPO,limit=65536,timeout=1500,env=child_env,separate=True)
+                safe_stage="none" if not result.stderr else "other"
+                m=re.fullmatch(rb"fixed A3 native fixture refused at ([a-z0-9-]{1,60})\n",result.stderr)
+                known={"entry","verified-native-elf","exact-merged-sql-fixture","actual-sql-preconditions",
+                    "actual-native-status-owner","actual-native-owner-retirement","actual-native-advanced",
+                    "advanced-late-expiry","advanced-late-cancel","advanced-precommit-cancel","advanced-precommit-loss",
+                    "advanced-commit-uncertain","advanced-local-deadline","actual-native-restored-catalogue","safe-native-receipt"}
+                if m is not None and m[1].decode("ascii") in known:
+                    safe_stage=m[1].decode("ascii")
+                receipt("postgres-command.json",dict(LABELS,actual_exit=result.returncode,stdout_sha256=sha(result.stdout),
+                    stdout_bytes=len(result.stdout),stderr_sha256=sha(result.stderr),stderr_bytes=len(result.stderr),safe_refusal_stage=safe_stage))
+                require(result.returncode==0 and not result.stdout and not result.stderr,"actual disposable A3 native PG refused")
+                pg_root=runner/"fang-a3-empty-catalogue-evidence"
+                pg_raw,_=regular(pg_root/"native-report.json",131072)
+                sql_raw,_=regular(pg_root/"report.json",131072)
+                pg=json.loads(pg_raw)
+                require(pg["head"]==LABELS["head"] and pg["base"]==LABELS["base"] and
+                    pg["run_attempt"]==LABELS["run_id"]+"-"+LABELS["run_attempt"] and
+                    pg["native_sha256"]==images[FIXTURE]["sha256"] and
+                    pg["harness_sha256"]==images[GRAPH.NATIVE[0]]["sha256"] and
+                    pg["sql_fixture_report_sha256"]==sha(sql_raw) and len(pg["advanced_actual_cases"])==6 and
+                    pg["ignored_direct_test_id"]==baseline[1]["native"]["ignored_id"],
+                    "wrong exact graph/native/PG association")
+                receipt("postgres.json",dict(LABELS,native_report=pg,sql_report_sha256=sha(sql_raw)))
+            require(snapshot_sha(location,rows)==clean and source_rows()[0]==rows,"restored committed source mismatch")
+        finally:
+            shut=capture(["bazel","shutdown"],work,limit=16384,timeout=120,env=ENV,separate=True)
+            require(shut.returncode==0,"exact isolated Bazel cleanup refused")
+    stage("complete")
+    receipt("complete.json",dict(LABELS,source_sha256=clean,actual_native=True,actual_proof=True,
+        actual_postgres=PART=="positive",actual_mutations=PART=="mutations",no_production_or_benchmark=True))
+    print("Exact hosted A3 native status owner scope complete",flush=True)
+
+
+if __name__=="__main__":
+    try:
+        main()
+    except Exception as error:
+        if EVIDENCE is not None and EVIDENCE.is_dir() and not EVIDENCE.is_symlink():
+            receipt("failure.json",{"stage":STAGE,"kind":type(error).__name__})
+        raise SystemExit("Exact hosted A3 native status owner refused at "+STAGE) from None

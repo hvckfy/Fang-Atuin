@@ -1,0 +1,96 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test", "rattle_binary")
+
+rattle_library(
+    name = "atuin_protected_record_owner",
+    deps = [
+        "@fang_api_auth//:fang_api_auth",
+        "@fang_postgres//:fang_postgres",
+        "@fang_postgres_secure//:fang_postgres_secure",
+        "@fang_session_store//:fang_session_store",
+        "@fang_tls_openssl//:fang_tls_openssl",
+        "@atuin_record_codec//:atuin_record_codec",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+rattle_test(
+    name = "protected_record_owner_test",
+    crate = ":atuin_protected_record_owner",
+    cc_deps = [],
+    axioms = [
+        "fang_tls_openssl::ffi::fang_crypto_hmac_sha256",
+        "fang_tls_openssl::ffi::fang_crypto_random_fill",
+        "fang_tls_openssl::ffi::fang_crypto_constant_time_eq",
+        "fang_tls_openssl::ffi::fang_crypto_cleanse",
+        "fang_tls_openssl::ffi::fang_tls_open",
+        "fang_tls_openssl::ffi::fang_tls_read",
+        "fang_tls_openssl::ffi::fang_tls_write",
+        "fang_tls_openssl::ffi::fang_tls_close",
+        "fang_tls_openssl::ffi::fang_crypto_sha256",
+        "fang_tls_openssl::ffi::fang_crypto_pbkdf2_sha256",
+    ],
+    foreign_stack = 524288,
+    fallback = False,
+)
+
+# Independent executable, for the disposable hosted database only.
+rattle_binary(
+    name = "status_owner_fixture",
+    root = "tests/backend.rt",
+    srcs = ["tests/backend.rt"],
+    proofs = [],
+    deps = [
+        ":atuin_protected_record_owner",
+        "@fang_api_auth//:fang_api_auth",
+        "@fang_postgres//:fang_postgres",
+        "@fang_postgres_secure//:fang_postgres_secure",
+        "@fang_session_store//:fang_session_store",
+        "@atuin_record_codec//:atuin_record_codec",
+        "@rattle//library/std",
+        "@fang_tls_openssl//:fang_tls_openssl",
+    ],
+    cc_deps = [],
+    axioms = [
+        "fang_tls_openssl::ffi::fang_crypto_hmac_sha256",
+        "fang_tls_openssl::ffi::fang_crypto_random_fill",
+        "fang_tls_openssl::ffi::fang_crypto_constant_time_eq",
+        "fang_tls_openssl::ffi::fang_crypto_cleanse",
+        "fang_tls_openssl::ffi::fang_tls_open",
+        "fang_tls_openssl::ffi::fang_tls_read",
+        "fang_tls_openssl::ffi::fang_tls_write",
+        "fang_tls_openssl::ffi::fang_tls_close",
+        "fang_tls_openssl::ffi::fang_crypto_sha256",
+        "fang_tls_openssl::ffi::fang_crypto_pbkdf2_sha256",
+    ],
+    foreign_stack = 524288,
+    fallback = False,
+    tags = ["manual"],
+)
+
+rattle_binary(
+    name = "negative_forge",
+    root = "tests/negative_forge.rt",
+    srcs = ["tests/negative_forge.rt"],
+    proofs = [],
+    deps = [
+        ":atuin_protected_record_owner",
+        "@rattle//library/std",
+    ],
+    cc_deps = [],
+    axioms = [
+        "fang_tls_openssl::ffi::fang_crypto_hmac_sha256",
+        "fang_tls_openssl::ffi::fang_crypto_random_fill",
+        "fang_tls_openssl::ffi::fang_crypto_constant_time_eq",
+        "fang_tls_openssl::ffi::fang_crypto_cleanse",
+        "fang_tls_openssl::ffi::fang_tls_open",
+        "fang_tls_openssl::ffi::fang_tls_read",
+        "fang_tls_openssl::ffi::fang_tls_write",
+        "fang_tls_openssl::ffi::fang_tls_close",
+        "fang_tls_openssl::ffi::fang_crypto_sha256",
+        "fang_tls_openssl::ffi::fang_crypto_pbkdf2_sha256",
+    ],
+    foreign_stack = 524288,
+    fallback = False,
+    tags = ["manual"],
+)

@@ -1,0 +1,254 @@
+#![dialect(Rust)]
+
+// Private exact typed decoders. No public factory for the locked state.
+use atuin_record_codec::{RecordDocumentLimit, StatusTail, encode_status};
+use fang_postgres::{Field, QueryResult};
+use fang_session_store::{AccountScope, CredentialStamp, DigestSelector, StoredSessionObservation,
+    decode_projected_session};
+use super::{catalog,policy,Error};
+
+pub(super) fn positive(value:i64)->bool {
+    value>=0 && policy::positive_bigint(value as u64)
+}
+
+fn columns(reply:&QueryResult,expected:&[(&[u8],u32)])->bool {
+    if reply.columns.len()!=expected.len() {return false;}
+    for i in 0..expected.len() {
+        let c=&reply.columns[i];
+        if c.name.as_slice()!=expected[i].0 || c.oid!=expected[i].1 {return false;}
+    }
+    true
+}
+
+fn at_most_one<'a>(reply:&'a QueryResult,expected:&[(&[u8],u32)])->Result<Option<&'a [Field]>,Error> {
+    if !columns(reply,expected) {return Err(Error::UnexpectedReply);}
+    if reply.rows.is_empty() {
+        if reply.command.as_slice()!=b"SELECT 0" {return Err(Error::UnexpectedReply);}
+        return Ok(None);
+    }
+    if reply.command.as_slice()!=b"SELECT 1" {return Err(Error::UnexpectedReply);}
+    match reply.rows.as_slice() {
+        [row] if row.len()==expected.len()=>Ok(Some(row.as_slice())),
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+
+fn one<'a>(reply:&'a QueryResult,expected:&[(&[u8],u32)])->Result<&'a [Field],Error> {
+    at_most_one(reply,expected)?.ok_or(Error::UnexpectedReply)
+}
+
+pub(super) fn identity(reply:&QueryResult)->Result<(),Error> {
+    match one(reply,&[
+        (b"database_name".as_slice(),25),(b"role_name".as_slice(),25),(b"session_role".as_slice(),25),
+        (b"server_version".as_slice(),25),(b"client_encoding".as_slice(),25),(b"server_encoding".as_slice(),25),
+        (b"no_temp".as_slice(),16),(b"no_advisory".as_slice(),16),(b"primary_node".as_slice(),16),(b"tls".as_slice(),16)])? {
+        [Field::Text(db),Field::Text(role),Field::Text(session),Field::Text(version),
+            Field::Text(client),Field::Text(server),Field::Bool(true),Field::Bool(true),Field::Bool(true),Field::Bool(true)]
+            if db.as_slice()==catalog::DATABASE.as_bytes() && role.as_slice()==catalog::ROLE.as_bytes()
+                && session.as_slice()==catalog::ROLE.as_bytes() && version.as_slice()==b"170006"
+                && client.as_slice()==b"UTF8" && server.as_slice()==b"UTF8"=>Ok(()),
+        _=>Err(Error::Identity),
+    }
+}
+
+pub(super) fn pid(reply:&QueryResult)->Result<i32,Error> {
+    match one(reply,&[(b"backend_pid",23)])? {
+        [Field::I32(value)] if *value>0=>Ok(*value),
+        _=>Err(Error::Identity),
+    }
+}
+
+fn canonical_u64(bytes:&[u8])->Option<u64> {
+    if bytes.is_empty() || bytes.len()>20 || bytes[0]==b'0' {return None;}
+    let mut value=0u64;
+    for byte in bytes {
+        let c=*byte;
+        if c<b'0' || c>b'9' {return None;}
+        value=value.checked_mul(10)?.checked_add((c-b'0') as u64)?;
+    }
+    Some(value)
+}
+
+pub(super) fn transaction(reply:&QueryResult,expected_pid:i32)->Result<u64,Error> {
+    match one(reply,&[(b"backend_pid",23),(b"xid",25)])? {
+        [Field::I32(p),Field::Text(x)] if *p>0 && expected_pid>0 &&
+            policy::same_number(*p as u64,expected_pid as u64)=>canonical_u64(x).ok_or(Error::Identity),
+        _=>Err(Error::Identity),
+    }
+}
+
+pub(super) fn settings(reply:&QueryResult)->Result<(),Error> {
+    match one(reply,&[(b"isolation".as_slice(),25),(b"read_only".as_slice(),25),(b"path".as_slice(),25),
+        (b"row_security".as_slice(),25)])? {
+        [Field::Text(iso),Field::Text(readonly),Field::Text(path),Field::Text(rls)]
+            if iso.as_slice()==b"read committed" && readonly.as_slice()==b"off"
+                && path.as_slice()==b"pg_catalog" && rls.as_slice()==b"off"=>Ok(()),
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+
+pub(super) fn lock(reply:&QueryResult)->Result<(),Error> {
+    match one(reply,&[(b"locked",16)])? {
+        [Field::Bool(true)]=>Ok(()),
+        [Field::Bool(false)]=>Err(Error::LockBusy),
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+
+pub(super) fn catalogue(reply:&QueryResult)->Result<(),Error> {
+    let shape:[(&[u8],u32);10]=[
+        (b"role_context_ok",16),(b"relations_ok",16),(b"plain_storage_ok",16),
+        (b"columns_ok",16),(b"indexes_ok",16),(b"constraints_ok",16),(b"triggers_ok",16),
+        (b"acl_ok",16),(b"namespace_ok",16),(b"stock_route_anchor_ok",16),
+    ];
+    let row=one(reply,&shape)?;
+    for v in row {
+        match v {
+            Field::Bool(true)=>(),
+            Field::Bool(false)=>return Err(Error::Catalogue),
+            _=>return Err(Error::UnexpectedReply),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn marker(reply:&QueryResult)->Result<(),Error> {
+    let shape:[(&[u8],u32);14]=[
+        (b"app_singleton",23),(b"app_version",23),(b"source_sha256",17),(b"stock_ledger_sha256",17),
+        (b"store_singleton",23),(b"store_version",23),(b"installation_id",20),(b"tenant_id",20),
+        (b"max_total_retained",20),(b"max_account_retained",20),(b"max_lifetime_seconds",20),
+        (b"active_profile",23),(b"active_key_id",20),(b"config_generation",20),
+    ];
+    match one(reply,&shape)? {
+        [Field::I32(1),Field::I32(2),Field::Bytes(source),Field::Bytes(ledger),Field::I32(1),Field::I32(3),
+            Field::I64(installation),Field::I64(tenant),Field::I64(total),Field::I64(account),
+            Field::I64(lifetime),Field::I32(2),Field::I64(key),Field::I64(generation)]
+            if source.as_slice()==catalog::SOURCE.as_slice() && ledger.as_slice()==catalog::STOCK_LEDGER.as_slice()
+                && *installation==catalog::INSTALLATION && *tenant==catalog::TENANT
+                && *total==catalog::TOTAL_CAP && *account==catalog::ACCOUNT_CAP && *lifetime==catalog::LIFETIME
+                && *key==catalog::KEY_ID && *generation==catalog::GENERATION=>Ok(()),
+        _=>Err(Error::Marker),
+    }
+}
+
+pub(super) fn hint(reply:&QueryResult,tenant:i64)->Result<Option<AccountScope>,Error> {
+    match at_most_one(reply,&[(b"tenant_id",20),(b"account_id",20)])? {
+        None=>Ok(None),
+        Some([Field::I64(t),Field::I64(a)]) if *t==tenant && positive(*t) && positive(*a)=>
+            Ok(Some(AccountScope::new(*t,*a).ok_or(Error::UnexpectedReply)?)),
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+
+pub(super) struct LockedAccount {
+    pub(super) scope:AccountScope,
+    pub(super) epoch:i64,
+    pub(super) revision:i64,
+    pub(super) floor:i64,
+    pub(super) stamp:CredentialStamp,
+}
+
+pub(super) fn account(reply:&QueryResult,expected:AccountScope)->Result<LockedAccount,Error> {
+    match one(reply,&[(b"tenant_id",20),(b"account_id",20),(b"credential_epoch",20),
+        (b"verifier_revision",20),(b"clock_floor_seconds",20)])? {
+        [Field::I64(t),Field::I64(a),Field::I64(epoch),Field::I64(revision),Field::I64(floor)]
+            if positive(*t) && positive(*a) && positive(*epoch) && positive(*revision) && *floor>=0
+            && policy::same_scope(expected.tenant() as u64,expected.account() as u64,*t as u64,*a as u64)=>{
+                let stamp=CredentialStamp::from_observed(expected,*epoch,*revision).ok_or(Error::UnexpectedReply)?;
+                Ok(LockedAccount{scope:expected,epoch:*epoch,revision:*revision,floor:*floor,stamp})
+            },
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+
+pub(super) fn same_account(before:&LockedAccount,after:&LockedAccount)->bool {
+    policy::same_scope(before.scope.tenant() as u64,before.scope.account() as u64,
+        after.scope.tenant() as u64,after.scope.account() as u64)
+    && policy::same_number(before.epoch as u64,after.epoch as u64)
+    && policy::same_number(before.revision as u64,after.revision as u64)
+    && policy::same_number(before.floor as u64,after.floor as u64)
+}
+
+pub(super) fn binding(reply:&QueryResult,expected:AccountScope)->Result<i64,Error> {
+    match one(reply,&[(b"tenant_id",20),(b"account_id",20),(b"stock_user_id",20),(b"actual_stock_id",20)])? {
+        [Field::I64(t),Field::I64(a),Field::I64(stock),Field::I64(actual)]
+            if positive(*t) && positive(*a) && positive(*stock) && positive(*actual)
+            && policy::same_scope(expected.tenant() as u64,expected.account() as u64,*t as u64,*a as u64)
+            && policy::same_number(*a as u64,*stock as u64) && policy::same_number(*stock as u64,*actual as u64)=>Ok(*stock),
+        _=>Err(Error::Refused),
+    }
+}
+
+pub(super) struct FinalSession {
+    pub(super) observation:StoredSessionObservation,
+    issued:i64,
+    expires:i64,
+    limit:i64,
+    epoch:i64,
+    revoked:bool,
+}
+impl FinalSession {
+    pub(super) fn same_lifecycle(&self,other:&Self)->bool {
+        self.issued==other.issued && self.expires==other.expires && self.limit==other.limit
+            && self.epoch==other.epoch && self.revoked==other.revoked
+    }
+}
+
+pub(super) fn projected(reply:&QueryResult,selector:&DigestSelector<'_>,scope:&AccountScope)->Result<Option<FinalSession>,Error> {
+    let Some(observation)=decode_projected_session(selector,scope,reply).map_err(|_|Error::Refused)?
+        else {return Ok(None);};
+    // The existing decoder verified the exact current shape and constant
+    // time digest comparison. Inspect the same row's nonsecret fields;
+    // no substituted bound or unexposed observation accessor.
+    match reply.rows.as_slice() {
+        [row]=>match row.as_slice() {
+            [_,_,_,_,_,Field::I64(issued),Field::I64(expires),Field::I64(limit),Field::I64(epoch),Field::Bool(revoked)]
+                if *issued>=0 && positive(*expires) && positive(*limit) && positive(*epoch)
+                    && policy::issuance_limit(*limit as u64,catalog::LIFETIME as u64)=>
+                Ok(Some(FinalSession{observation,issued:*issued,expires:*expires,limit:*limit,epoch:*epoch,revoked:*revoked})),
+            _=>Err(Error::Refused),
+        },
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+
+fn before(left:&[u8],right:&[u8])->bool {
+    let common=left.len().min(right.len());
+    for i in 0..common {
+        if policy::byte_before(left[i],right[i]) {return true;}
+        if policy::byte_before(right[i],left[i]) {return false;}
+    }
+    left.len()<right.len()
+}
+
+fn tail_before(left:&StatusTail<'_>,right:&StatusTail<'_>)->bool {
+    if left.host()!=right.host() {return before(left.host().as_slice(),right.host().as_slice());}
+    before(left.tag(),right.tag())
+}
+
+pub(super) fn status_body(reply:&QueryResult,user_id:i64,limit:RecordDocumentLimit)->Result<Vec<u8>,Error> {
+    let shape:[(&[u8],u32);4]=[(b"user_id",20),(b"host",17),(b"tag",25),(b"idx",20)];
+    if !positive(user_id) || !columns(reply,&shape) || !policy::status_count(reply.rows.len()) {
+        return Err(Error::UnexpectedReply);
+    }
+    let mut expected=b"SELECT ".to_vec();
+    expected.extend_from_slice(reply.rows.len().to_string().as_bytes());
+    if reply.command!=expected {return Err(Error::UnexpectedReply);}
+    let mut tails:Vec<StatusTail<'_>>=Vec::new();
+    for row in &reply.rows {
+        let tail=match row.as_slice() {
+            [Field::I64(id),Field::Bytes(host),Field::Text(tag),Field::I64(idx)]
+                if positive(*id) && policy::same_number(*id as u64,user_id as u64) && host.len()==16=>{
+                    let mut bytes=[0u8;16];
+                    bytes.copy_from_slice(host.as_slice());
+                    StatusTail::new(bytes,tag.as_slice(),*idx).map_err(|_|Error::UnexpectedReply)?
+                },
+            _=>return Err(Error::UnexpectedReply),
+        };
+        if let Some(previous)=tails.last() {
+            if !tail_before(previous,&tail) {return Err(Error::UnexpectedReply);}
+        }
+        tails.push(tail);
+    }
+    encode_status(&tails,limit).map_err(|_|Error::Output)
+}

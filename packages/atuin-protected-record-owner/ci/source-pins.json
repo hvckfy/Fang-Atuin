@@ -1,0 +1,105 @@
+{
+  "base": "0737225e81cff18a02945ea58bfb3a4c2eaea497",
+  "fang": "1d9f740dca1430ea5ce5086a0c7fe2598274ce6e",
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "bazel": "9.3.1",
+  "catalogue": {
+    "path": "packages/atuin-protected-auth-v2-schema/fixtures/catalogue.sql",
+    "sha256": "3d2a4ab60d871033528052ac6492f6aa2d929d5701c8f490a04ca48068b08f0e",
+    "git": "41c77e341a47f42754ad9a72b408d01442928df4",
+    "len": 48676
+  },
+  "marker": {
+    "path": "packages/atuin-protected-auth-v2-schema/fixtures/marker-read.sql",
+    "sha256": "564f409a44844ae1d3e55a062666be434b1377bbdd6435d02979aa660d002acf",
+    "git": "a270f506d5f317ae8148cab4c9e87646ac25bbfe",
+    "len": 849
+  },
+  "status_sql": {
+    "path": "packages/atuin-postgres-records/src/lib.rt",
+    "blob": "ad2e0a378142f9fe5083abd6da9f334eb34c96a3",
+    "literal": "SELECT user_id, pg_catalog.uuid_send(host) AS host, tag, MAX(idx) AS idx FROM public.store WHERE user_id = $1 GROUP BY user_id, host, tag ORDER BY pg_catalog.uuid_send(host), tag COLLATE pg_catalog.\"C\" LIMIT $2",
+    "sha256": "ba7b06f634c10a06cb585d5aef95cbbf71288511cf247d8f5418fea1fb7ed90e",
+    "git": "914453ad4be427acd96829624fc220c4dd77034c",
+    "len": 210
+  },
+  "identity_sql": {
+    "repo": "hvckfy/Rattle-Fang",
+    "path": "packages/fang-session-store-postgres-ops/src/catalog.rt",
+    "blob": "e065f5ac9631c71dd4d70bf6d018601241a74b6f",
+    "literal": "SELECT pg_catalog.current_database()::pg_catalog.text AS database_name, CURRENT_USER::pg_catalog.text AS role_name, SESSION_USER::pg_catalog.text AS session_role, pg_catalog.current_setting('server_version_num') AS server_version, pg_catalog.current_setting('client_encoding') AS client_encoding, pg_catalog.current_setting('server_encoding') AS server_encoding, pg_catalog.pg_my_temp_schema() OPERATOR(pg_catalog.=) 0::pg_catalog.oid AS no_temp, NOT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid() AND locktype OPERATOR(pg_catalog.=) 'advisory'::pg_catalog.text) AS no_advisory, NOT pg_catalog.pg_is_in_recovery() AS primary_node, EXISTS (SELECT 1 FROM pg_catalog.pg_stat_ssl WHERE pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid() AND ssl AND (version OPERATOR(pg_catalog.=) 'TLSv1.2'::pg_catalog.text OR version OPERATOR(pg_catalog.=) 'TLSv1.3'::pg_catalog.text)) AS tls",
+    "sha256": "87915e5f20a7edce83f03f0d97159d1c88141da7aa19f7569a828e8919226b1e",
+    "git": "d9426218e8228604606cc20ef4974cd1d45b11df",
+    "len": 933
+  },
+  "merged_sql_fixture": {
+    "path": "packages/atuin-protected-auth-v2-schema/ci/check-pg.py",
+    "blob": "32cb0fbc271ea5a081471ac3dcbe5a0f55edcaca",
+    "sha256": "1d98a13d3526e9e8b7e55963dd78754f0a07db0b205e2cbd1353c418110b93f0",
+    "len": 91260
+  },
+  "modules": [
+    {
+      "path": "F:packages/fang-tls-openssl/MODULE.bazel",
+      "blob": "b6522d8354b6ca665c1c11b9437091dc33fb6597"
+    },
+    {
+      "path": "F:packages/fang-session/MODULE.bazel",
+      "blob": "cc1fb8a672edf560c01d0596d4ce90ab6605f2f4"
+    },
+    {
+      "path": "F:packages/fang-crypto/MODULE.bazel",
+      "blob": "1801369de5bdad6b5c19f1a952d25cacf1d7f23d"
+    },
+    {
+      "path": "F:packages/fang-postgres-secure/MODULE.bazel",
+      "blob": "37da7a419423e06d5fbf501eff1144d256750649"
+    },
+    {
+      "path": "F:packages/fang-openssl-backend/MODULE.bazel",
+      "blob": "0c9c2dd54bc75ae311955e3d265d375ab322cec4"
+    },
+    {
+      "path": "F:packages/fang-postgres/MODULE.bazel",
+      "blob": "61e65b5c3b6ff041c4f23f91947d0108ca2a493d"
+    },
+    {
+      "path": "F:MODULE.bazel",
+      "blob": "d0bf398fec93f8ad27c0f5162b434bf5d50a9843"
+    },
+    {
+      "path": "F:packages/fang-api-auth/MODULE.bazel",
+      "blob": "18dfc816c0b7fb10c7bbb341f63d46c4bc7594a0"
+    },
+    {
+      "path": "F:packages/fang-session-store/MODULE.bazel",
+      "blob": "de29e8e7f620fe81fc18484a64fb3d2a4c390e57"
+    },
+    {
+      "path": "A:packages/atuin-postgres-records/MODULE.bazel",
+      "blob": "1d107eca46f2bce318090cbd9f17a480fd2608a4"
+    },
+    {
+      "path": "A:packages/atuin-record-codec/MODULE.bazel",
+      "blob": "7b09c45a4d797e74fa321286641b4a83639ebf19"
+    },
+    {
+      "path": "A:packages/atuin-secure-startup/MODULE.bazel",
+      "blob": "bd85715df8ffd54aeaab487aac0a6f9f7c05f782"
+    },
+    {
+      "path": "A:packages/atuin-protected-auth-flow/MODULE.bazel",
+      "blob": "6efbef20518e8c95fcd68de6c9c9d6e420b7af24"
+    },
+    {
+      "path": "F:packages/fang-uuid/MODULE.bazel",
+      "blob": "b651e455a869faafca2d2f81b12c551a6d26c61b"
+    },
+    {
+      "path": "A:packages/atuin-record-codec/BUILD.bazel",
+      "blob": "57b6efb55aac14bd4750241c7ff3d0653ca0e232"
+    }
+  ],
+  "source_marker_sha256": "4d4ad578453588c0e55efb2cfdfd35db1e29620c45198d682dc0976a9202690e",
+  "stock_ledger_sha256": "c5817097c29de923873574322234ece98bc1d0d1fdb3431751d43027943aab97"
+}
