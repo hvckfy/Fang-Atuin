@@ -673,6 +673,253 @@ BUILD_TERMINAL=re.compile(r"^\s*INFO:\s*Build\s+(?:completed|did)\b",re.IGNORECA
 BUILD_SUCCESS=re.compile(r"INFO: Build completed successfully, [1-9][0-9]* total actions?")
 
 
+
+# Diagnostic-only combined build stream projection. No raw text is
+# retained. Preserve the actual merged stream and exact_build gate.
+BUILD_DIAG_BYTES=64*1024*1024
+BUILD_DIAG_ROW_CAP=2048
+BUILD_DIAG_SCAN_LINES=32768
+BUILD_DIAG_EDGE_ROWS=12
+BUILD_DIAG_FIRST_FOCUS=40
+BUILD_DIAG_LAST_FOCUS=20
+BUILD_DIAG_CONTEXT=3
+BUILD_DIAG_FOCUS=re.compile(rb"^[ \t]*(?:(?:ERROR|WARNING|FATAL|error|warning|fatal|note|help)(?:\[[^\]\r\n]{1,30}\])?:|-->|:::|INFO:\s*Build\s+(?:completed|did)\b)")
+BUILD_DIAG_ARROW=re.compile(r"^[ \t]*(?:-->|:::)[ \t]+([^:\r\n]{1,2048}):([1-9][0-9]{0,5}):([1-9][0-9]{0,5})[ \t]*$")
+BUILD_DIAG_TERMS={
+    "resolution":("nothing named","not in scope","unresolved","cannot resolve","not found","no such"),
+    "visibility":("is private","private module","private item","not accessible"),
+    "type":("type mismatch","mismatched type","expected type","incompatible type","type error","type checking"),
+    "argument":("arguments","argument count","parameter","wrong number"),
+    "borrow":("borrow","borrowed","move out","moved value","after move","lifetime","cannot move"),
+    "mutable":("mutable","mutability","mutably","cannot assign"),
+    "method-field":("no method","no field","method named","field named","associated item"),
+    "trait":("trait","not implemented","implementation"),
+    "syntax":("unexpected token","syntax error","expected token","parse error","parsing"),
+    "contract":("contract","requires","ensures","precondition","postcondition"),
+    "proof":("the goal does not follow","failed to prove","proof failed","proving","theorem"),
+    "proof-tactic":("grind_qf","grind","tactic","failsat"),
+    "typing":("rattletyping","typing error","typecheck","type checking"),
+    "compiler":("rattleinterface","rattlebodies","rattlecontracts","rattletheorem","rattletyping",
+        "rattleobject","rattleverdict","rattlepublish","rattle compilation"),
+    "foreign":("rustc","foreign code","foreign function","shims"),
+    "link":("undefined reference","linker","linking","cannot find -l","file format not recognized"),
+    "download":("failed to download","error downloading","checksum","certificate","timed out"),
+    "resource":("out of memory","no space left","killed","resource temporarily unavailable","stack overflow"),
+    "action":("failed: (exit","action failed","process exited","non-zero exit","exit code"),
+    "panic":("panic","panicked"),
+    "fallback":("fallback","axiom"),
+}
+# The compiler often reports crate-relative paths. Only an exact
+# package-root suffix labels an owner; bare paths are explicitly
+# ambiguous, regardless of their filename.
+BUILD_DIAG_LOCAL={
+    "src/lib.rt":"lib","src/catalog.rt":"catalog","src/decode.rt":"decode",
+    "src/policy.rt":"policy","src/run.rt":"run","src/run/hosted.rt":"hosted",
+    "src/tests.rt":"tests","tests/backend.rt":"backend","tests/negative_forge.rt":"forge",
+    "proofs/Lib.antt":"proof"
+}
+BUILD_DIAG_GATES={
+    "actual full proof/publication build framing/status refused":"framing-status",
+    "actual full proof/publication build terminal refused":"terminal",
+    "bounded hosted output exceeded":"capture-overflow",
+    "bounded hosted command timeout":"capture-timeout",
+    "wrong exact pinned nightly toolchain selection":"channel-selection",
+}
+
+
+def build_failure_gate(error):
+    if isinstance(error,AssertionError):
+        return BUILD_DIAG_GATES.get(str(error),"other-assertion")
+    if isinstance(error,UnicodeError):
+        return "encoding"
+    if isinstance(error,subprocess.TimeoutExpired):
+        return "capture-process-timeout"
+    if isinstance(error,OSError):
+        return "capture-os"
+    return "other"
+
+
+def build_source(line):
+    arrow=BUILD_DIAG_ARROW.fullmatch(line)
+    if arrow is not None:
+        path,row,col=arrow.groups()
+    else:
+        located=AQUERY_DIAG_LOCATION.match(line)
+        if located is None:
+            return None
+        path,row,col=located.groups()
+    role="other"
+    for leaf,name in BUILD_DIAG_LOCAL.items():
+        if path==leaf:
+            role="relative-"+name
+            break
+        if path.endswith("/packages/atuin-protected-record-owner/"+leaf):
+            role="owner-"+name
+            break
+    if role=="other":
+        role=diagnostic_source(path)
+    return {"role":role,"line":int(row),"column":int(col or 0)}
+
+
+def build_line(raw,ordinal):
+    if len(raw)>BUILD_DIAG_ROW_CAP:
+        return {"ordinal":ordinal,"bytes":len(raw),"sha256":sha(raw),"overlong":True}
+    try:
+        line=raw.decode("utf-8",errors="strict")
+    except UnicodeError:
+        return {"ordinal":ordinal,"bytes":len(raw),"sha256":sha(raw),"utf8":False}
+    result=diagnostic_line(raw,ordinal)
+    require(result is not None,"wrong diagnostic row cap")
+    lower=line.lower()
+    result["compiler_categories"]=sorted(role for role,phrases in BUILD_DIAG_TERMS.items()
+        if any(phrase in lower for phrase in phrases))
+    result["compiler_source"]=build_source(line)
+    result["terminal_like"]=BUILD_TERMINAL.match(line) is not None
+    result["canonical_success"]=BUILD_SUCCESS.fullmatch(line) is not None
+    result["failure_marker"]=STORE_LOGS.BROKEN.search(line) is not None
+    result["known"]=bool(result["known"] or result["compiler_categories"] or
+        (result["compiler_source"] and result["compiler_source"]["role"]!="other")
+        or result["terminal_like"] or result["failure_marker"])
+    return result
+
+
+def build_diagnostic(raw):
+    require(type(raw) is bytes and len(raw)<=BUILD_DIAG_BYTES,"wrong bounded build diagnostic stream")
+    out={"schema":1,"stream":"combined-build","bytes":len(raw),"sha256":sha(raw),
+        "final_lf":raw.endswith(b"\n"),"lf_count":raw.count(b"\n"),"utf8":True,
+        "bad_native_bytes":None,"line_count":0,"terminal_like":0,"canonical_success":0,
+        "other_broken_lines":0,"focus_anchors":0,"focused_rows":0,"omitted_focused_rows":0,
+        "omitted_rows":0,"overlong_rows":0,"invalid_utf8_rows":0,"rows":[],
+        "scan_complete":True,"examined_rows":0,"omitted_scan_rows":0}
+    try:
+        decoded=raw.decode("utf-8",errors="strict")
+    except UnicodeError:
+        out["utf8"]=False
+    else:
+        out["bad_native_bytes"]=STORE_LOGS.NATIVE_BAD_BYTES.search(decoded) is not None
+        del decoded
+    total=out["lf_count"]+int(bool(raw) and not out["final_lf"])
+    out["line_count"]=total
+    if total<=BUILD_DIAG_SCAN_LINES:
+        rows=raw.split(b"\n") if raw else []
+        if out["final_lf"]:
+            rows.pop()
+        require(len(rows)==total,"wrong exact diagnostic whole-stream framing")
+        segments=((1,rows),)
+    else:
+        # Bounded first/last scan even for an adversarial newline flood.
+        # Full original bytes/hash/LF count and omission counts remain exact.
+        out["scan_complete"]=False
+        half=BUILD_DIAG_SCAN_LINES//2
+        head=raw.split(b"\n",half)[:half]
+        tail=raw.rsplit(b"\n",half+int(out["final_lf"]))[1:]
+        if out["final_lf"]:
+            require(tail and tail[-1]==b"","wrong exact diagnostic tail LF")
+            tail.pop()
+        require(len(head)==len(tail)==half,"wrong bounded diagnostic scan framing")
+        segments=((1,head),(total-half+1,tail))
+    examined={}
+    focus=set()
+    for start,rows in segments:
+        for index,line in enumerate(rows):
+            ordinal=start+index
+            examined[ordinal]=line
+            anchor=BUILD_DIAG_FOCUS.match(line[:BUILD_DIAG_ROW_CAP]) is not None
+            if len(line)>BUILD_DIAG_ROW_CAP:
+                out["overlong_rows"]+=1
+            try:
+                decoded=line.decode("utf-8",errors="strict")
+            except UnicodeError:
+                out["invalid_utf8_rows"]+=1
+                anchor=True
+            else:
+                terminal=BUILD_TERMINAL.match(decoded) is not None
+                if terminal:
+                    out["terminal_like"]+=1
+                if BUILD_SUCCESS.fullmatch(decoded) is not None:
+                    out["canonical_success"]+=1
+                if not terminal and STORE_LOGS.BROKEN.search(decoded) is not None:
+                    out["other_broken_lines"]+=1
+                    anchor=True
+            if anchor:
+                out["focus_anchors"]+=1
+                focus.update(range(start+max(0,index-BUILD_DIAG_CONTEXT),
+                    start+min(len(rows),index+BUILD_DIAG_CONTEXT+1)))
+    out["examined_rows"]=len(examined)
+    require(len(examined)==min(total,BUILD_DIAG_SCAN_LINES),"wrong exact bounded examined roster")
+    out["omitted_scan_rows"]=total-len(examined)
+    focused=sorted(focus)
+    chosen_focus=set(focused[:BUILD_DIAG_FIRST_FOCUS]+focused[-BUILD_DIAG_LAST_FOCUS:])
+    all_rows=sorted(examined)
+    selected=chosen_focus|set(all_rows[:BUILD_DIAG_EDGE_ROWS]+all_rows[-BUILD_DIAG_EDGE_ROWS:])
+    out["focused_rows"]=len(focused)
+    out["omitted_focused_rows"]=len(focused)-len(chosen_focus)
+    out["omitted_rows"]=total-len(selected)
+    require(len(selected)<=2*BUILD_DIAG_EDGE_ROWS+BUILD_DIAG_FIRST_FOCUS+BUILD_DIAG_LAST_FOCUS,
+        "wrong bounded build diagnostic roster")
+    out["rows"]=[build_line(examined[index],index) for index in sorted(selected)]
+    return out
+
+
+def build_diagnostic_controls():
+    token=b"SYNTHETIC_PRIVATE_A3_BUILD_PROJECTION_CANARY"
+    good=b"INFO: Build completed successfully, 12 total actions\n"
+    raw=(b"INFO: progress "+token+b"\n"+b"working\n"*200+
+        b"ERROR: RattleTyping failed: (Exit 1) "+token+b"\n"+
+        b"error: type mismatch "+token+b"\n"+
+        b" --> src/run/hosted.rt:31:5\n"+
+        b" ::: /tmp/"+token+b"/packages/atuin-protected-record-owner/src/decode.rt:19:2\n"+
+        b"note: the goal does not follow "+token+b"\n"+b"working\n"*200+
+        b"INFO: Build did NOT complete successfully\n")
+    result=build_diagnostic(raw)
+    require(result["sha256"]==sha(raw) and result["bytes"]==len(raw) and
+        result["terminal_like"]==1 and result["canonical_success"]==0 and
+        result["omitted_rows"]>0 and result["focus_anchors"]>=5,
+        "missing whole-stream diagnostic anchors")
+    rows=result["rows"]
+    require(any("typing" in row.get("compiler_categories",()) for row in rows) and
+        any("type" in row.get("compiler_categories",()) for row in rows) and
+        any("proof" in row.get("compiler_categories",()) for row in rows) and
+        any(row.get("compiler_source")=={"role":"relative-hosted","line":31,"column":5} for row in rows) and
+        any(row.get("compiler_source")=={"role":"owner-decode","line":19,"column":2} for row in rows),
+        "missing exact safe compiler diagnostic role")
+    count=1
+    examples=(
+        (good,{"terminal_like":1,"canonical_success":1,"final_lf":True}),
+        (good+good,{"terminal_like":2,"canonical_success":2}),
+        (good+b"INFO: Build completed successfully, 01 total actions\n",{"terminal_like":2,"canonical_success":1}),
+        (good[:-1],{"terminal_like":1,"canonical_success":1,"final_lf":False}),
+        (b"",{"line_count":0,"rows":[],"final_lf":False}),
+        (b"\xff"+token+b"\n",{"utf8":False,"invalid_utf8_rows":1}),
+        (b"INFO: "+b"\0"+token+b"\n",{"utf8":True,"bad_native_bytes":True}),
+        (b"X"*(BUILD_DIAG_ROW_CAP+1)+token+b"\n",{"overlong_rows":1}),
+        (b"ERROR: "+token+b"\n"+ (b"ERROR: unknown "+token+b"\n")*100,
+            {"focus_anchors":101,"focused_rows":101,"omitted_focused_rows":41}),
+        (b" --> src/run/hosted.rt:031:5\n",{"focus_anchors":1}),
+        (b" --> /tmp/"+token+b"/other/src/run/hosted.rt:31:5\n",{"focus_anchors":1}),
+        (b"x\n"*BUILD_DIAG_SCAN_LINES+good,{"scan_complete":False,"examined_rows":BUILD_DIAG_SCAN_LINES,
+            "omitted_scan_rows":1,"line_count":BUILD_DIAG_SCAN_LINES+1,"canonical_success":1}),
+    )
+    for sample,expected in examples:
+        found=build_diagnostic(sample)
+        require(all(found[key]==value for key,value in expected.items()) and
+            token.decode() not in json.dumps(found),"wrong bounded build diagnostic control")
+        if sample.startswith(b" --> ") and b":031:" in sample:
+            require(found["rows"][0]["compiler_source"] is None,"malformed compiler coordinate admitted")
+        if sample.startswith(b" --> /tmp/"):
+            require(found["rows"][0]["compiler_source"]["role"]=="other","unbound path assigned owner role")
+        count+=1
+    require(token.decode() not in json.dumps(result),"raw combined build diagnostic leaked")
+    for message,kind in BUILD_DIAG_GATES.items():
+        require(build_failure_gate(AssertionError(message))==kind,"wrong fixed build diagnostic category")
+        count+=1
+    require(build_failure_gate(AssertionError(token.decode()))=="other-assertion" and
+            build_failure_gate(RuntimeError(token.decode()))=="other" and
+            build_failure_gate(subprocess.TimeoutExpired(token.decode(),1))=="capture-process-timeout" and
+            build_failure_gate(OSError(token.decode()))=="capture-os","arbitrary build failure text classified")
+    return count+4
+
+
 def exact_build(run):
     text=run.stdout.decode("utf-8",errors="strict")
     require(run.returncode==0 and text.endswith("\n") and not STORE_LOGS.NATIVE_BAD_BYTES.search(text),
@@ -852,11 +1099,30 @@ def positive(work,label,source,controls=False,native=True):
     corrupt=GRAPH.controls(value,report) if controls else []
     del value
     receipt(label+"-graph.json",dict(LABELS,source_sha256=source,graph_stdio=streams,corrupt_controls=corrupt,**report))
-    stage("build")
+    stage("build-selection")
     download=selected_download(report)
     targets=["//:"+x for x in (*GRAPH.ALL,*(x+"_image" for x in GRAPH.ALL),ROOT,TEST)]
-    build=bazel(work,"build",download,*targets)
-    build_sha=exact_build(build)
+    stage("build-command")
+    try:
+        build=bazel(work,"build",download,*targets)
+    except Exception as error:
+        receipt(label+"-build-command-refused.json",dict(LABELS,gate=build_failure_gate(error)))
+        raise
+    details={"actual_exit":build.returncode,"merged_stdout_bytes":len(build.stdout),
+        "merged_stdout_sha256":sha(build.stdout),"stderr_bytes":len(build.stderr),"stderr_sha256":sha(build.stderr)}
+    receipt(label+"-build-stdio.json",dict(LABELS,**details))
+    stage("build-admission")
+    try:
+        build_sha=exact_build(build)
+    except Exception as error:
+        try:
+            diagnostic=build_diagnostic(build.stdout)
+        except Exception:
+            diagnostic={"schema":1,"bytes":details["merged_stdout_bytes"],"sha256":details["merged_stdout_sha256"],
+                "projection":"fixed-build-reporter-refused"}
+        receipt(label+"-build-rejected.json",dict(LABELS,gate=build_failure_gate(error),**details,diagnostic=diagnostic))
+        raise
+    stage("build-controls")
     build_checks=build_controls(build) if controls else 0
     stage("physical-source")
     actual_sources=physical(work,report)
@@ -1190,7 +1456,7 @@ def main():
         receipt("toolchain.json",dict(LABELS,compiler_sha256=COMPILER,bazel="9.3.1",version_shape=shape,
             version_controls=HELPER.version_controls(),aquery_controls=HELPER.aquery_controls(STORE_LOGS),
             aquery_diagnostic_controls=aquery_diagnostic_controls(),call_table_count=len(CALL_TABLE),
-            nightly_selection=nightly_channel_controls(work)))
+            nightly_selection=nightly_channel_controls(work),build_diagnostic_controls=build_diagnostic_controls()))
         try:
             baseline=positive(work,"baseline",clean,controls=True)
             if PART=="mutations":
