@@ -1,0 +1,413 @@
+#![dialect(Rust)]
+
+use super::*;
+
+fn live() -> Live { Live { connected: true, before_deadline: true, correlated: true } }
+fn row() -> Lookup { Lookup::Rows { count: 1, exact: true, positive: true } }
+fn ack() -> Ack { Ack::Acknowledged { count: 1, exact: true, in_tx: true, same_lease: true } }
+fn committed() -> Commit { Commit::Acknowledged { sent: true, exact: true, idle: true, same_lease: true } }
+fn common() -> LockedAccount {
+    LockedAccount { exact: true, in_tx: true, same_lease: true, account_locked: true,
+        same_scope: true, same_verifier: true, same_epoch: true, same_revision: true, active_config: true }
+}
+fn issue() -> IssueLock {
+    IssueLock { account: common(), store_locked: true, prospective_issue_valid: true,
+        provider_released: true, credential_epoch: 3, verifier_revision: 5 }
+}
+fn change() -> ChangeLock {
+    ChangeLock { account: common(), session_current: true, provider_released: true,
+        credential_epoch: 3, verifier_revision: 5, selected_unrevoked: 2, retained_count: 4 }
+}
+fn stamp(write: Ack) -> StampAck {
+    StampAck { write, old_epoch: 3, old_revision: 5, new_epoch: 4, new_revision: 6 }
+}
+fn revoked() -> RevokeAck {
+    RevokeAck::Acknowledged { affected: 2, retained_after: 4, exact: true, in_tx: true, same_lease: true }
+}
+fn issue_final() -> IssueFinal {
+    IssueFinal { floor: ack(), exact_state: true, account_locked: true,
+        clock_nonregressed: true, scope_current: true, new_session_still_valid: true }
+}
+fn change_final() -> ChangeFinal {
+    ChangeFinal { floor: ack(), exact_state: true, account_locked: true,
+        clock_nonregressed: true, scope_current: true, no_unrevoked: true,
+        epoch: 4, revision: 6, retained: 4 }
+}
+fn step(flow: Flow, observation: Observation, next: Next) -> Flow {
+    match flow.advance(live(), observation) {
+        Transition::Continue(value) => { assert_eq!(value.next(), next); value }
+        _ => panic!("protected plan refused correct synthetic observation"),
+    }
+}
+fn done(flow: Flow, owner: Live, event: Observation, outcome: Outcome, cleanup: Cleanup) {
+    match flow.advance(owner, event) {
+        Transition::Terminal(value) => assert_eq!(value, Terminal { outcome, cleanup }),
+        _ => panic!("protected plan accepted prohibited synthetic observation"),
+    }
+}
+fn refused(flow: Flow, event: Observation, reason: Refusal, cleanup: Cleanup) {
+    done(flow, live(), event, Outcome::Refused(reason), cleanup);
+}
+fn login_at(index: usize) -> Flow {
+    let path = [Next::LoginInput, Next::LoginAccount, Next::LoginVerify, Next::LoginEntropy, Next::IssueLock,
+        Next::IssueFloor, Next::IssueInsert, Next::IssueAccountCharge, Next::IssueStoreCharge, Next::IssueFinalFloor,
+        Next::IssueCommit];
+    let mut flow = Flow::fresh_login();
+    for i in 0..index {
+        let event = match path[i] {
+            Next::LoginInput => Observation::LoginInput(Input::Admitted),
+            Next::LoginAccount => Observation::LoginAccount(row()),
+            Next::LoginVerify => Observation::LoginVerify(Verification::Match),
+            Next::LoginEntropy => Observation::LoginEntropy(Provider::Ready),
+            Next::IssueLock => Observation::IssueLock(OpenIssue::Ready(issue())),
+            Next::IssueFloor => Observation::IssueFloor(ack()),
+            Next::IssueInsert => Observation::IssueInsert(ack()),
+            Next::IssueAccountCharge => Observation::IssueAccountCharge(ack()),
+            Next::IssueStoreCharge => Observation::IssueStoreCharge(ack()),
+            Next::IssueFinalFloor => Observation::IssueFinalFloor(issue_final()),
+            _ => panic!("invalid login prefix"),
+        };
+        flow = step(flow, event, path[i + 1]);
+    }
+    assert_eq!(flow.next(), path[index]);
+    flow
+}
+fn change_at(index: usize) -> Flow {
+    let path = [Next::ChangeHeader, Next::ChangeBearer, Next::ChangeInput, Next::ChangeVerify, Next::ChangeHash,
+        Next::ChangeLock, Next::ChangeFloor, Next::ChangeVerifier, Next::ChangeStamp, Next::ChangeRevokeAll,
+        Next::ChangeFinalFloor, Next::ChangeCommit];
+    let mut flow = Flow::password_change();
+    for i in 0..index {
+        let event = match path[i] {
+            Next::ChangeHeader => Observation::ChangeHeader(Header::Admitted),
+            Next::ChangeBearer => Observation::ChangeBearer(row()),
+            Next::ChangeInput => Observation::ChangeInput(Input::Admitted),
+            Next::ChangeVerify => Observation::ChangeVerify(Verification::Match),
+            Next::ChangeHash => Observation::ChangeHash(Provider::Ready),
+            Next::ChangeLock => Observation::ChangeLock(OpenChange::Ready(change())),
+            Next::ChangeFloor => Observation::ChangeFloor(ack()),
+            Next::ChangeVerifier => Observation::ChangeVerifier(ack()),
+            Next::ChangeStamp => Observation::ChangeStamp(stamp(ack())),
+            Next::ChangeRevokeAll => Observation::ChangeRevokeAll(revoked()),
+            Next::ChangeFinalFloor => Observation::ChangeFinalFloor(change_final()),
+            _ => panic!("invalid change prefix"),
+        };
+        flow = step(flow, event, path[i + 1]);
+    }
+    assert_eq!(flow.next(), path[index]);
+    flow
+}
+
+#[test]
+fn fresh_login_requires_new_entropy_issue_charges_and_commit() {
+    done(login_at(10), live(), Observation::IssueCommit(committed()), Outcome::EligibleForAdapterLogin, Cleanup::None);
+    refused(login_at(3), Observation::LoginEntropy(Provider::Unavailable), Refusal::ProviderUnavailable, Cleanup::None);
+    refused(login_at(6), Observation::IssueCommit(committed()), Refusal::WrongPhase, Cleanup::DiscardMayHaveCommitted);
+    refused(login_at(8), Observation::IssueCommit(committed()), Refusal::WrongPhase, Cleanup::DiscardMayHaveCommitted);
+    refused(login_at(4), Observation::IssueLock(OpenIssue::RefusedSynchronized { same_lease: true }),
+        Refusal::Backend, Cleanup::RollbackIfSynchronized);
+    refused(login_at(4), Observation::IssueLock(OpenIssue::Uncertain), Refusal::InvalidObservation, Cleanup::Discard);
+}
+
+#[test]
+fn password_change_auth_order_and_all_current_sessions_revoked() {
+    refused(change_at(0), Observation::ChangeInput(Input::Admitted), Refusal::WrongPhase, Cleanup::None);
+    refused(change_at(0), Observation::ChangeHeader(Header::Missing), Refusal::MissingAuthorization, Cleanup::None);
+    refused(change_at(0), Observation::ChangeHeader(Header::Malformed), Refusal::InvalidAuthorization, Cleanup::None);
+    refused(change_at(1), Observation::ChangeBearer(Lookup::Rows { count: 0, exact: true, positive: false }),
+        Refusal::SessionNotFound, Cleanup::None);
+    refused(change_at(2), Observation::ChangeInput(Input::Refused), Refusal::InvalidInput, Cleanup::None);
+    refused(change_at(3), Observation::ChangeVerify(Verification::Mismatch), Refusal::PasswordIncorrect, Cleanup::None);
+    refused(change_at(4), Observation::ChangeHash(Provider::Busy), Refusal::Busy, Cleanup::None);
+    refused(change_at(9), Observation::ChangeCommit(committed()), Refusal::WrongPhase, Cleanup::DiscardMayHaveCommitted);
+    done(change_at(11), live(), Observation::ChangeCommit(committed()), Outcome::EligibleForAdapterPasswordChange, Cleanup::None);
+}
+
+fn bad_lock(i: usize) -> LockedAccount {
+    let mut x = common();
+    match i {
+        0 => x.exact = false,
+        1 => x.in_tx = false,
+        2 => x.same_lease = false,
+        3 => x.account_locked = false,
+        4 => x.same_scope = false,
+        5 => x.same_verifier = false,
+        6 => x.same_epoch = false,
+        7 => x.same_revision = false,
+        _ => x.active_config = false,
+    }
+    x
+}
+
+#[test]
+fn every_locked_observation_and_issue_predicate_is_required() {
+    for i in 0..9 {
+        let mut x = issue();
+        x.account = bad_lock(i);
+        refused(login_at(4), Observation::IssueLock(OpenIssue::Ready(x)), Refusal::InvalidObservation, Cleanup::Discard);
+        let mut y = change();
+        y.account = bad_lock(i);
+        refused(change_at(5), Observation::ChangeLock(OpenChange::Ready(y)), Refusal::InvalidObservation, Cleanup::Discard);
+    }
+    for i in 0..3 {
+        let mut x = issue();
+        if i == 0 { x.store_locked = false; }
+        else if i == 1 { x.prospective_issue_valid = false; }
+        else { x.provider_released = false; }
+        refused(login_at(4), Observation::IssueLock(OpenIssue::Ready(x)), Refusal::InvalidObservation, Cleanup::Discard);
+    }
+    for value in [0u64, 9223372036854775808, u64::MAX] {
+        let mut x = issue(); x.credential_epoch = value;
+        refused(login_at(4), Observation::IssueLock(OpenIssue::Ready(x)), Refusal::InvalidObservation, Cleanup::Discard);
+        let mut y = issue(); y.verifier_revision = value;
+        refused(login_at(4), Observation::IssueLock(OpenIssue::Ready(y)), Refusal::InvalidObservation, Cleanup::Discard);
+    }
+}
+
+#[test]
+fn change_requires_fresh_bearer_positive_bounded_selection_and_nonwrapping_stamp() {
+    for i in 0..5 {
+        let mut x = change();
+        match i {
+            0 => x.session_current = false,
+            1 => x.provider_released = false,
+            2 => x.selected_unrevoked = 0,
+            3 => x.selected_unrevoked = 5,
+            _ => x.retained_count = 9223372036854775808,
+        }
+        refused(change_at(5), Observation::ChangeLock(OpenChange::Ready(x)), Refusal::InvalidObservation, Cleanup::Discard);
+    }
+    for value in [0u64, 9223372036854775807, u64::MAX] {
+        let mut x = change(); x.credential_epoch = value;
+        refused(change_at(5), Observation::ChangeLock(OpenChange::Ready(x)), Refusal::InvalidObservation, Cleanup::RollbackIfSynchronized);
+        let mut y = change(); y.verifier_revision = value;
+        refused(change_at(5), Observation::ChangeLock(OpenChange::Ready(y)), Refusal::InvalidObservation, Cleanup::RollbackIfSynchronized);
+    }
+    let mut edge = change(); edge.credential_epoch = 9223372036854775806; edge.verifier_revision = 9223372036854775806;
+    let a = step(change_at(5), Observation::ChangeLock(OpenChange::Ready(edge)), Next::ChangeFloor);
+    let b = step(a, Observation::ChangeFloor(ack()), Next::ChangeVerifier);
+    let c = step(b, Observation::ChangeVerifier(ack()), Next::ChangeStamp);
+    let mut update = stamp(ack());
+    update.old_epoch = 9223372036854775806; update.old_revision = 9223372036854775806;
+    update.new_epoch = 9223372036854775807; update.new_revision = 9223372036854775807;
+    let _later = step(c, Observation::ChangeStamp(update), Next::ChangeRevokeAll);
+}
+
+fn issue_ack_event(index: usize, value: Ack) -> Observation {
+    match index {
+        5 => Observation::IssueFloor(value),
+        6 => Observation::IssueInsert(value),
+        7 => Observation::IssueAccountCharge(value),
+        _ => Observation::IssueStoreCharge(value),
+    }
+}
+fn change_ack_event(index: usize, value: Ack) -> Observation {
+    if index == 6 { Observation::ChangeFloor(value) } else { Observation::ChangeVerifier(value) }
+}
+fn bad_ack(i: usize) -> Ack {
+    Ack::Acknowledged { count: if i == 0 { 0 } else if i == 1 { 2 } else { 1 },
+        exact: i != 2, in_tx: i != 3, same_lease: i != 4 }
+}
+
+#[test]
+fn all_ordinary_dml_acknowledgements_are_exact_one_same_lease() {
+    for index in 5..=8 {
+        for i in 0..5 {
+            refused(login_at(index), issue_ack_event(index, bad_ack(i)), Refusal::InvalidObservation, Cleanup::Discard);
+        }
+        refused(login_at(index), issue_ack_event(index, Ack::RejectedSynchronized { same_lease: true }),
+            Refusal::Backend, Cleanup::RollbackIfSynchronized);
+        refused(login_at(index), issue_ack_event(index, Ack::RejectedSynchronized { same_lease: false }),
+            Refusal::Backend, Cleanup::Discard);
+        refused(login_at(index), issue_ack_event(index, Ack::Uncertain), Refusal::InvalidObservation, Cleanup::Discard);
+    }
+    for index in 6..=7 {
+        for i in 0..5 {
+            refused(change_at(index), change_ack_event(index, bad_ack(i)), Refusal::InvalidObservation, Cleanup::Discard);
+        }
+    }
+}
+
+#[test]
+fn stamp_revoke_exact_count_and_retained_charge_must_match_lock() {
+    for i in 0..4 {
+        let mut x = stamp(ack());
+        match i { 0 => x.old_epoch = 4, 1 => x.old_revision = 6, 2 => x.new_epoch = 3, _ => x.new_revision = 5 }
+        refused(change_at(8), Observation::ChangeStamp(x), Refusal::InvalidObservation, Cleanup::Discard);
+    }
+    for i in 0..5 {
+        refused(change_at(8), Observation::ChangeStamp(stamp(bad_ack(i))), Refusal::InvalidObservation, Cleanup::Discard);
+    }
+    for i in 0..6 {
+        let x = RevokeAck::Acknowledged { affected: if i == 0 { 1 } else if i == 1 { 3 } else { 2 },
+            retained_after: if i == 2 { 2 } else { 4 }, exact: i != 3, in_tx: i != 4, same_lease: i != 5 };
+        refused(change_at(9), Observation::ChangeRevokeAll(x), Refusal::InvalidObservation, Cleanup::Discard);
+    }
+    refused(change_at(9), Observation::ChangeRevokeAll(RevokeAck::RejectedSynchronized { same_lease: true }),
+        Refusal::Backend, Cleanup::RollbackIfSynchronized);
+    refused(change_at(9), Observation::ChangeRevokeAll(RevokeAck::Uncertain), Refusal::InvalidObservation, Cleanup::Discard);
+}
+
+#[test]
+fn late_floor_exact_state_and_retention_required_before_commit() {
+    for i in 0..5 {
+        let mut x = issue_final();
+        match i { 0 => x.exact_state = false, 1 => x.account_locked = false, 2 => x.clock_nonregressed = false,
+            3 => x.scope_current = false, _ => x.new_session_still_valid = false }
+        refused(login_at(9), Observation::IssueFinalFloor(x), Refusal::InvalidObservation, Cleanup::RollbackIfSynchronized);
+    }
+    let mut issue_bad = issue_final(); issue_bad.floor = bad_ack(4);
+    refused(login_at(9), Observation::IssueFinalFloor(issue_bad), Refusal::InvalidObservation, Cleanup::Discard);
+    for i in 0..8 {
+        let mut x = change_final();
+        match i { 0 => x.exact_state = false, 1 => x.account_locked = false, 2 => x.clock_nonregressed = false,
+            3 => x.scope_current = false, 4 => x.no_unrevoked = false, 5 => x.epoch = 3,
+            6 => x.revision = 5, _ => x.retained = 2 }
+        refused(change_at(10), Observation::ChangeFinalFloor(x), Refusal::InvalidObservation, Cleanup::RollbackIfSynchronized);
+    }
+}
+
+#[test]
+fn exact_commit_and_current_delivery_owner_or_discard_uncertain() {
+    for i in 0u8..15 {
+        let x = Commit::Acknowledged { sent: i & 1 != 0, exact: i & 2 != 0, idle: i & 4 != 0, same_lease: i & 8 != 0 };
+        refused(login_at(10), Observation::IssueCommit(x), Refusal::CommitUnknown, Cleanup::DiscardMayHaveCommitted);
+        let y = Commit::Acknowledged { sent: i & 1 != 0, exact: i & 2 != 0, idle: i & 4 != 0, same_lease: i & 8 != 0 };
+        refused(change_at(11), Observation::ChangeCommit(y), Refusal::CommitUnknown, Cleanup::DiscardMayHaveCommitted);
+    }
+    refused(login_at(10), Observation::IssueCommit(Commit::Uncertain), Refusal::CommitUnknown, Cleanup::DiscardMayHaveCommitted);
+    refused(change_at(11), Observation::ChangeCommit(Commit::Uncertain), Refusal::CommitUnknown, Cleanup::DiscardMayHaveCommitted);
+    done(login_at(10), Live { connected: false, before_deadline: true, correlated: true },
+        Observation::IssueCommit(committed()), Outcome::Refused(Refusal::Cancelled), Cleanup::DiscardMayHaveCommitted);
+    done(change_at(11), Live { connected: true, before_deadline: false, correlated: true },
+        Observation::ChangeCommit(committed()), Outcome::Refused(Refusal::Deadline), Cleanup::DiscardMayHaveCommitted);
+    done(login_at(10), Live { connected: true, before_deadline: true, correlated: false },
+        Observation::IssueCommit(committed()), Outcome::Refused(Refusal::Stale), Cleanup::DiscardMayHaveCommitted);
+}
+
+#[test]
+fn wrong_phase_and_interruption_preserve_cleanup_boundary() {
+    for index in 0..=10 {
+        let cleanup = if index == 10 { Cleanup::DiscardMayHaveCommitted } else if index >= 4 { Cleanup::Discard } else { Cleanup::None };
+        refused(login_at(index), Observation::ChangeInput(Input::Admitted), Refusal::WrongPhase, cleanup);
+        refused(login_at(index), Observation::ChangeCommit(committed()), Refusal::WrongPhase, Cleanup::DiscardMayHaveCommitted);
+    }
+    for index in 0..=11 {
+        let cleanup = if index == 11 { Cleanup::DiscardMayHaveCommitted } else if index >= 5 { Cleanup::Discard } else { Cleanup::None };
+        refused(change_at(index), Observation::LoginInput(Input::Admitted), Refusal::WrongPhase, cleanup);
+        refused(change_at(index), Observation::IssueCommit(committed()), Refusal::WrongPhase, Cleanup::DiscardMayHaveCommitted);
+    }
+    done(login_at(6), Live { connected: false, before_deadline: true, correlated: true },
+        Observation::IssueInsert(ack()), Outcome::Refused(Refusal::Cancelled), Cleanup::RollbackIfSynchronized);
+    done(login_at(6), Live { connected: false, before_deadline: true, correlated: false },
+        Observation::IssueInsert(ack()), Outcome::Refused(Refusal::Stale), Cleanup::Discard);
+    done(change_at(9), Live { connected: true, before_deadline: false, correlated: true },
+        Observation::ChangeRevokeAll(revoked()), Outcome::Refused(Refusal::Deadline), Cleanup::RollbackIfSynchronized);
+    done(change_at(9), Live { connected: true, before_deadline: false, correlated: true },
+        Observation::ChangeRevokeAll(RevokeAck::Uncertain), Outcome::Refused(Refusal::Deadline), Cleanup::Discard);
+    done(change_at(8), Live { connected: false, before_deadline: true, correlated: true },
+        Observation::ChangeStamp(StampAck { write: ack(), old_epoch: 2, old_revision: 5, new_epoch: 4, new_revision: 6 }),
+        Outcome::Refused(Refusal::Cancelled), Cleanup::Discard);
+}
+
+fn unexpected_transaction(index: usize) -> Observation {
+    match index {
+        0 => Observation::IssueLock(OpenIssue::Ready(issue())),
+        1 => Observation::IssueFloor(ack()),
+        2 => Observation::IssueInsert(ack()),
+        3 => Observation::IssueAccountCharge(ack()),
+        4 => Observation::IssueStoreCharge(ack()),
+        5 => Observation::IssueFinalFloor(issue_final()),
+        6 => Observation::ChangeLock(OpenChange::Ready(change())),
+        7 => Observation::ChangeFloor(ack()),
+        8 => Observation::ChangeVerifier(ack()),
+        9 => Observation::ChangeStamp(stamp(ack())),
+        10 => Observation::ChangeRevokeAll(revoked()),
+        11 => Observation::ChangeFinalFloor(change_final()),
+        _ => panic!("invalid unexpected transaction case"),
+    }
+}
+
+#[test]
+fn unexpected_actual_transaction_before_planned_lock_never_infers_no_owner() {
+    // All non-commit transactional observations, both flows' pre-lease
+    // stages, correlated live, canceled, expired and detached owners.
+    for event in 0..12 {
+        for phase in 0..4 {
+            refused(login_at(phase), unexpected_transaction(event), Refusal::WrongPhase, Cleanup::Discard);
+            done(login_at(phase), Live { connected: false, before_deadline: true, correlated: true },
+                unexpected_transaction(event), Outcome::Refused(Refusal::Cancelled), Cleanup::Discard);
+            done(login_at(phase), Live { connected: true, before_deadline: false, correlated: true },
+                unexpected_transaction(event), Outcome::Refused(Refusal::Deadline), Cleanup::Discard);
+            done(login_at(phase), Live { connected: false, before_deadline: true, correlated: false },
+                unexpected_transaction(event), Outcome::Refused(Refusal::Stale), Cleanup::Discard);
+        }
+        for phase in 0..5 {
+            refused(change_at(phase), unexpected_transaction(event), Refusal::WrongPhase, Cleanup::Discard);
+            done(change_at(phase), Live { connected: false, before_deadline: true, correlated: true },
+                unexpected_transaction(event), Outcome::Refused(Refusal::Cancelled), Cleanup::Discard);
+            done(change_at(phase), Live { connected: true, before_deadline: false, correlated: true },
+                unexpected_transaction(event), Outcome::Refused(Refusal::Deadline), Cleanup::Discard);
+            done(change_at(phase), Live { connected: false, before_deadline: true, correlated: false },
+                unexpected_transaction(event), Outcome::Refused(Refusal::Stale), Cleanup::Discard);
+        }
+        // Already planned commit uncertainty must outrank wrong DML.
+        refused(login_at(10), unexpected_transaction(event), Refusal::WrongPhase, Cleanup::DiscardMayHaveCommitted);
+        refused(change_at(11), unexpected_transaction(event), Refusal::WrongPhase, Cleanup::DiscardMayHaveCommitted);
+    }
+    done(login_at(0), Live { connected: false, before_deadline: true, correlated: true },
+        Observation::ChangeInput(Input::Admitted), Outcome::Refused(Refusal::Cancelled), Cleanup::None);
+    done(change_at(0), Live { connected: true, before_deadline: false, correlated: false },
+        Observation::LoginInput(Input::Admitted), Outcome::Refused(Refusal::Stale), Cleanup::None);
+    refused(login_at(0), Observation::IssueLock(OpenIssue::Uncertain), Refusal::WrongPhase, Cleanup::Discard);
+    refused(change_at(0), Observation::ChangeLock(OpenChange::RefusedSynchronized { same_lease: true }),
+        Refusal::WrongPhase, Cleanup::Discard);
+    done(login_at(0), Live { connected: false, before_deadline: true, correlated: true },
+        Observation::IssueCommit(Commit::Uncertain), Outcome::Refused(Refusal::Cancelled), Cleanup::DiscardMayHaveCommitted);
+}
+
+#[test]
+fn stock_codec_reason_categories_without_session_reuse() {
+    refused(login_at(0), Observation::LoginInput(Input::Refused), Refusal::InvalidInput, Cleanup::None);
+    refused(login_at(1), Observation::LoginAccount(Lookup::Rows { count: 0, exact: true, positive: false }),
+        Refusal::UserNotFound, Cleanup::None);
+    refused(login_at(1), Observation::LoginAccount(Lookup::Rows { count: 2, exact: true, positive: true }),
+        Refusal::InvalidObservation, Cleanup::None);
+    refused(login_at(1), Observation::LoginAccount(Lookup::Backend), Refusal::Backend, Cleanup::None);
+    refused(login_at(2), Observation::LoginVerify(Verification::Mismatch), Refusal::PasswordIncorrect, Cleanup::None);
+    refused(login_at(2), Observation::LoginVerify(Verification::MalformedStored), Refusal::PasswordIncorrect, Cleanup::None);
+    refused(login_at(2), Observation::LoginVerify(Verification::Unsupported), Refusal::ProviderUnavailable, Cleanup::None);
+}
+
+#[test]
+fn finite_scalar_contract_truth_tables_and_signed_boundaries() {
+    for i in 0u16..512 {
+        assert_eq!(policy::locked(i&1!=0,i&2!=0,i&4!=0,i&8!=0,i&16!=0,i&32!=0,i&64!=0,i&128!=0,i&256!=0), i==511);
+    }
+    for i in 0u8..8 {
+        assert_eq!(policy::live(i&1!=0,i&2!=0,i&4!=0), i==7);
+        assert_eq!(policy::issue_ready(i&1!=0,i&2!=0,i&4!=0), i==7);
+        for n in 0u64..=2 {
+            assert_eq!(policy::write_one(n,i&1!=0,i&2!=0,i&4!=0), n==1 && i==7);
+        }
+    }
+    for i in 0u8..16 {
+        assert_eq!(policy::commit(i&1!=0,i&2!=0,i&4!=0,i&8!=0),i==15);
+        assert_eq!(policy::final_state(i&1!=0,i&2!=0,i&4!=0,i&8!=0),i==15);
+    }
+    for v in [0u64,1,2,9223372036854775806,9223372036854775807,9223372036854775808,u64::MAX] {
+        assert_eq!(policy::positive_version(v),v>=1 && v<=9223372036854775807);
+        let expected = if v>0 && v<9223372036854775807 { Some(v+1) } else { None };
+        assert_eq!(policy::next_version(v),expected);
+    }
+    for selected in 0u64..=3 {
+        for retained in 0u64..=3 {
+            for affected in 0u64..=3 {
+                for after in 0u64..=3 {
+                    assert_eq!(policy::revoke_exact(selected,retained,affected,after,true,true,true),
+                        selected>0 && selected<=retained && affected==selected && after==retained);
+                }
+            }
+        }
+    }
+}

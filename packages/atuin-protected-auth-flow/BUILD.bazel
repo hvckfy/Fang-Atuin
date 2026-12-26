@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test", "rattle_binary")
+
+rattle_library(
+    name = "atuin_protected_auth_flow",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)
+rattle_test(name = "protected_flow_test", crate = ":atuin_protected_auth_flow", fallback = False)
+rattle_binary(
+    name = "protected_flow_fixture",
+    root = "tests/consumer.rt",
+    srcs = ["tests/consumer.rt"],
+    proofs = [],
+    deps = [":atuin_protected_auth_flow", "@rattle//library/std"],
+    fallback = False,
+)

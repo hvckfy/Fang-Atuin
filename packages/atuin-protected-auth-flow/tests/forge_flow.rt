@@ -1,0 +1,8 @@
+#![dialect(Rust)]
+
+use atuin_protected_auth_flow::{Flow, Next};
+
+fn main() {
+    let mut flow = Flow::fresh_login();
+    flow.next = Next::IssueCommit;
+}

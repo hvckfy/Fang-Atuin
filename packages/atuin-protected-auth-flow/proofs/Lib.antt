@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-live-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-unique-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-absent-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-locked-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-issue_ready-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-change_ready-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-positive_version-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-next_version-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-write_one-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-same_version-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-revoke_exact-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-final_state-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-commit-default_tactic

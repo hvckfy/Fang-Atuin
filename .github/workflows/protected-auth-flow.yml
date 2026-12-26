@@ -1,0 +1,70 @@
+name: Protected authentication flow policy
+
+on:
+  pull_request:
+    paths:
+      - 'packages/atuin-protected-auth-flow/**'
+      - '.github/workflows/protected-auth-flow.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/atuin-protected-auth-flow/**'
+      - '.github/workflows/protected-auth-flow.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  policy:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [positive, mutations]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      ATUIN_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      ATUIN_BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Confirm exact checked-out source
+        run: test "$(git rev-parse HEAD)" = "$ATUIN_HEAD"
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - name: Restore standard library proofs from the existing trusted cache
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('packages/atuin-protected-auth-flow/.bazelversion') }}
+      - name: Reuse checked standard library proof cache
+        if: github.event_name == 'pull_request'
+        run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
+      - name: Actual exact source, proof, native and external compiler boundary
+        id: scope
+        working-directory: packages/atuin-protected-auth-flow
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          python3 -I -B ci/check_hosted.py "$PART" "$RUNNER_TEMP/protected-auth-flow-$PART"
+      - name: Retain sanitized actual scoped hosted evidence
+        if: ${{ !cancelled() && steps.scope.outcome != 'skipped' && steps.scope.outcome != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: atuin-protected-auth-flow-${{ matrix.part }}-${{ github.run_attempt }}-proof-evidence
+          path: ${{ runner.temp }}/protected-auth-flow-${{ matrix.part }}/
+          if-no-files-found: error
+          retention-days: 30

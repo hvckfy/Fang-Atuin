@@ -1,0 +1,181 @@
+#![dialect(Rust)]
+
+// External consumer, not an actual credential/database owner. Only fixed
+// synthetic scenario IDs and redacted terminal/cleanup codes leave it.
+use atuin_protected_auth_flow::*;
+use std::io::{self, Write};
+
+fn live() -> Live { Live { connected: true, before_deadline: true, correlated: true } }
+fn row() -> Lookup { Lookup::Rows { count: 1, exact: true, positive: true } }
+fn ack() -> Ack { Ack::Acknowledged { count: 1, exact: true, in_tx: true, same_lease: true } }
+fn commit() -> Commit { Commit::Acknowledged { sent: true, exact: true, idle: true, same_lease: true } }
+fn locked() -> LockedAccount {
+    LockedAccount { exact: true, in_tx: true, same_lease: true, account_locked: true,
+        same_scope: true, same_verifier: true, same_epoch: true, same_revision: true, active_config: true }
+}
+fn issue() -> IssueLock {
+    IssueLock { account: locked(), store_locked: true, prospective_issue_valid: true,
+        provider_released: true, credential_epoch: 7, verifier_revision: 9 }
+}
+fn change() -> ChangeLock {
+    ChangeLock { account: locked(), session_current: true, provider_released: true,
+        credential_epoch: 7, verifier_revision: 9, selected_unrevoked: 3, retained_count: 5 }
+}
+fn stamp() -> StampAck { StampAck { write: ack(), old_epoch: 7, old_revision: 9, new_epoch: 8, new_revision: 10 } }
+fn revoke() -> RevokeAck {
+    RevokeAck::Acknowledged { affected: 3, retained_after: 5, exact: true, in_tx: true, same_lease: true }
+}
+fn issue_final() -> IssueFinal {
+    IssueFinal { floor: ack(), exact_state: true, account_locked: true, clock_nonregressed: true,
+        scope_current: true, new_session_still_valid: true }
+}
+fn change_final() -> ChangeFinal {
+    ChangeFinal { floor: ack(), exact_state: true, account_locked: true, clock_nonregressed: true,
+        scope_current: true, no_unrevoked: true, epoch: 8, revision: 10, retained: 5 }
+}
+fn take(flow: Flow, observation: Observation, next: Next) -> io::Result<Flow> {
+    match flow.advance(live(), observation) {
+        Transition::Continue(value) if value.next() == next => Ok(value),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+fn login_account() -> io::Result<Flow> {
+    take(Flow::fresh_login(), Observation::LoginInput(Input::Admitted), Next::LoginAccount)
+}
+fn login_verify() -> io::Result<Flow> { take(login_account()?, Observation::LoginAccount(row()), Next::LoginVerify) }
+fn login_entropy() -> io::Result<Flow> {
+    take(login_verify()?, Observation::LoginVerify(Verification::Match), Next::LoginEntropy)
+}
+fn login_lock() -> io::Result<Flow> { take(login_entropy()?, Observation::LoginEntropy(Provider::Ready), Next::IssueLock) }
+fn login_insert() -> io::Result<Flow> {
+    let a=take(login_lock()?, Observation::IssueLock(OpenIssue::Ready(issue())), Next::IssueFloor)?;
+    take(a, Observation::IssueFloor(ack()), Next::IssueInsert)
+}
+fn login_store_charge() -> io::Result<Flow> {
+    let a=take(login_insert()?, Observation::IssueInsert(ack()), Next::IssueAccountCharge)?;
+    take(a, Observation::IssueAccountCharge(ack()), Next::IssueStoreCharge)
+}
+fn login_final() -> io::Result<Flow> {
+    take(login_store_charge()?, Observation::IssueStoreCharge(ack()), Next::IssueFinalFloor)
+}
+fn login_commit() -> io::Result<Flow> { take(login_final()?, Observation::IssueFinalFloor(issue_final()), Next::IssueCommit) }
+
+fn change_bearer() -> io::Result<Flow> {
+    take(Flow::password_change(), Observation::ChangeHeader(Header::Admitted), Next::ChangeBearer)
+}
+fn change_verify() -> io::Result<Flow> {
+    let a=take(change_bearer()?, Observation::ChangeBearer(row()), Next::ChangeInput)?;
+    take(a, Observation::ChangeInput(Input::Admitted), Next::ChangeVerify)
+}
+fn change_lock() -> io::Result<Flow> {
+    let a=take(change_verify()?, Observation::ChangeVerify(Verification::Match), Next::ChangeHash)?;
+    take(a, Observation::ChangeHash(Provider::Ready), Next::ChangeLock)
+}
+fn change_stamp() -> io::Result<Flow> {
+    let a=take(change_lock()?, Observation::ChangeLock(OpenChange::Ready(change())), Next::ChangeFloor)?;
+    let b=take(a, Observation::ChangeFloor(ack()), Next::ChangeVerifier)?;
+    take(b, Observation::ChangeVerifier(ack()), Next::ChangeStamp)
+}
+fn change_revoke() -> io::Result<Flow> { take(change_stamp()?, Observation::ChangeStamp(stamp()), Next::ChangeRevokeAll) }
+fn change_complete() -> io::Result<Flow> {
+    take(change_revoke()?, Observation::ChangeRevokeAll(revoke()), Next::ChangeFinalFloor)
+}
+fn change_commit() -> io::Result<Flow> {
+    take(change_complete()?, Observation::ChangeFinalFloor(change_final()), Next::ChangeCommit)
+}
+
+fn emit(out: &mut impl Write, id: u8, flow: Flow, owner: Live, event: Observation) -> io::Result<()> {
+    let Transition::Terminal(value) = flow.advance(owner, event) else { return Err(io::ErrorKind::InvalidData.into()); };
+    let code: u8 = match value.outcome {
+        Outcome::EligibleForAdapterLogin => 1,
+        Outcome::EligibleForAdapterPasswordChange => 2,
+        Outcome::Refused(Refusal::InvalidInput) => 10,
+        Outcome::Refused(Refusal::MissingAuthorization) => 11,
+        Outcome::Refused(Refusal::InvalidAuthorization) => 12,
+        Outcome::Refused(Refusal::UserNotFound) => 13,
+        Outcome::Refused(Refusal::SessionNotFound) => 14,
+        Outcome::Refused(Refusal::PasswordIncorrect) => 15,
+        Outcome::Refused(Refusal::ProviderUnavailable) => 16,
+        Outcome::Refused(Refusal::Busy) => 17,
+        Outcome::Refused(Refusal::Backend) => 18,
+        Outcome::Refused(Refusal::Stale) => 19,
+        Outcome::Refused(Refusal::Cancelled) => 20,
+        Outcome::Refused(Refusal::Deadline) => 21,
+        Outcome::Refused(Refusal::InvalidObservation) => 22,
+        Outcome::Refused(Refusal::WrongPhase) => 23,
+        Outcome::Refused(Refusal::CommitUnknown) => 24,
+    };
+    let cleanup: u8 = match value.cleanup {
+        Cleanup::None => 0, Cleanup::RollbackIfSynchronized => 1,
+        Cleanup::Discard => 2, Cleanup::DiscardMayHaveCommitted => 3,
+    };
+    out.write_all(id.to_string().as_bytes())?;
+    out.write_all(b" ")?;
+    out.write_all(code.to_string().as_bytes())?;
+    out.write_all(b" ")?;
+    out.write_all(cleanup.to_string().as_bytes())?;
+    out.write_all(b"\n")
+}
+
+fn main() -> io::Result<()> {
+    let mut out=io::stdout();
+    emit(&mut out,1,login_commit()?,live(),Observation::IssueCommit(commit()))?;
+    emit(&mut out,2,login_verify()?,live(),Observation::LoginVerify(Verification::Mismatch))?;
+    emit(&mut out,3,login_account()?,live(),Observation::LoginAccount(Lookup::Rows { count:0, exact:true, positive:false }))?;
+    emit(&mut out,4,login_insert()?,live(),Observation::IssueCommit(commit()))?;
+    emit(&mut out,5,login_store_charge()?,live(),Observation::IssueStoreCharge(Ack::Acknowledged {
+        count:0,exact:true,in_tx:true,same_lease:true }))?;
+    emit(&mut out,6,login_commit()?,live(),Observation::IssueCommit(Commit::Uncertain))?;
+    emit(&mut out,7,login_commit()?,Live { connected:false,before_deadline:true,correlated:true },
+        Observation::IssueCommit(commit()))?;
+    emit(&mut out,8,login_commit()?,live(),Observation::IssueCommit(Commit::Acknowledged {
+        sent:true,exact:true,idle:true,same_lease:false }))?;
+    emit(&mut out,9,login_entropy()?,live(),Observation::LoginEntropy(Provider::Busy))?;
+    let mut bad_issue=issue(); bad_issue.store_locked=false;
+    emit(&mut out,10,login_lock()?,live(),Observation::IssueLock(OpenIssue::Ready(bad_issue)))?;
+    let mut expired=issue_final(); expired.new_session_still_valid=false;
+    emit(&mut out,11,login_final()?,live(),Observation::IssueFinalFloor(expired))?;
+    emit(&mut out,12,change_commit()?,live(),Observation::ChangeCommit(commit()))?;
+    emit(&mut out,13,Flow::password_change(),live(),Observation::ChangeHeader(Header::Missing))?;
+    emit(&mut out,14,Flow::password_change(),live(),Observation::ChangeInput(Input::Admitted))?;
+    let mut stale=change(); stale.session_current=false;
+    emit(&mut out,15,change_lock()?,live(),Observation::ChangeLock(OpenChange::Ready(stale)))?;
+    let mut exhausted=change(); exhausted.credential_epoch=9223372036854775807;
+    emit(&mut out,16,change_lock()?,live(),Observation::ChangeLock(OpenChange::Ready(exhausted)))?;
+    let mut wrong_stamp=stamp(); wrong_stamp.new_revision=9;
+    emit(&mut out,17,change_stamp()?,live(),Observation::ChangeStamp(wrong_stamp))?;
+    emit(&mut out,18,change_revoke()?,live(),Observation::ChangeRevokeAll(RevokeAck::Acknowledged {
+        affected:2,retained_after:5,exact:true,in_tx:true,same_lease:true }))?;
+    emit(&mut out,19,change_revoke()?,live(),Observation::ChangeRevokeAll(RevokeAck::Acknowledged {
+        affected:3,retained_after:2,exact:true,in_tx:true,same_lease:true }))?;
+    let mut unrevoked=change_final(); unrevoked.no_unrevoked=false;
+    emit(&mut out,20,change_complete()?,live(),Observation::ChangeFinalFloor(unrevoked))?;
+    emit(&mut out,21,change_commit()?,live(),Observation::ChangeCommit(Commit::Uncertain))?;
+    emit(&mut out,22,change_commit()?,Live { connected:true,before_deadline:true,correlated:false },
+        Observation::ChangeCommit(commit()))?;
+    emit(&mut out,23,change_revoke()?,Live { connected:false,before_deadline:true,correlated:true },
+        Observation::ChangeRevokeAll(revoke()))?;
+    emit(&mut out,24,change_revoke()?,Live { connected:false,before_deadline:true,correlated:false },
+        Observation::ChangeRevokeAll(revoke()))?;
+    emit(&mut out,25,change_verify()?,live(),Observation::ChangeVerify(Verification::Mismatch))?;
+    emit(&mut out,26,Flow::fresh_login(),live(),Observation::IssueLock(OpenIssue::Ready(issue())))?;
+    emit(&mut out,27,login_verify()?,live(),Observation::ChangeRevokeAll(revoke()))?;
+    emit(&mut out,28,Flow::password_change(),live(),Observation::ChangeLock(OpenChange::Ready(change())))?;
+    emit(&mut out,29,change_verify()?,live(),Observation::IssueInsert(ack()))?;
+    emit(&mut out,30,Flow::fresh_login(),Live { connected:false,before_deadline:true,correlated:true },
+        Observation::IssueFloor(ack()))?;
+    emit(&mut out,31,Flow::password_change(),Live { connected:false,before_deadline:true,correlated:false },
+        Observation::ChangeVerifier(ack()))?;
+    emit(&mut out,32,Flow::password_change(),Live { connected:true,before_deadline:false,correlated:true },
+        Observation::IssueLock(OpenIssue::Ready(issue())))?;
+    emit(&mut out,33,Flow::fresh_login(),Live { connected:false,before_deadline:true,correlated:false },
+        Observation::ChangeStamp(stamp()))?;
+    emit(&mut out,34,login_commit()?,live(),Observation::ChangeFloor(ack()))?;
+    emit(&mut out,35,Flow::fresh_login(),Live { connected:false,before_deadline:true,correlated:true },
+        Observation::ChangeInput(Input::Admitted))?;
+    emit(&mut out,36,Flow::password_change(),Live { connected:false,before_deadline:true,correlated:false },
+        Observation::LoginInput(Input::Admitted))?;
+    emit(&mut out,37,Flow::fresh_login(),Live { connected:true,before_deadline:false,correlated:true },
+        Observation::ChangeCommit(Commit::Uncertain))?;
+    Ok(())
+}
