@@ -11,6 +11,7 @@ import sys
 
 TARGETS={
     "record_test_harness":("record_test_harness","atuin_record_codec.tests.linked-theorem"),
+    "record_test_io_harness":("record_test_io_harness","atuin_record_codec.tests.linked-theorem"),
     "record_fixture":("record_fixture","atuin_record_codec.typing"),
     "read_test_harness":("read_test_harness","atuin_postgres_records.tests.linked-theorem"),
     "read_fixture":("read_fixture","atuin_postgres_records.typing"),

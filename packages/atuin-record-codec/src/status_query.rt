@@ -1,11 +1,11 @@
 #![dialect(Rust)]
 
-//! Pure bounded status-response and decoded next-query codecs. No router,
-//! database, tenant authorization, capability advertisement or raw query
-//! percent-decoding. The caller supplies already-authorized typed rows or
-//! already-decoded request pairs from a future bound route.
+//! Bounded status-response and decoded next-query codecs, plus an owned
+//! extraction for the actual Fang Request. No route registration, database,
+//! tenant authorization or capability advertisement. No second percent
+//! decoder: the HTTP adapter uses only Fang's query_pairs.
 use crate::{policy, status_query_policy as admission, FangUuidCodec, UuidCodec, RecordDocumentLimit};
-use fang::JsonWriter;
+use fang::{JsonWriter, Request};
 
 pub const MAX_STATUS_SERIES: usize = 128;
 pub const MAX_NEXT_QUERY_PAIRS: usize = 16;
@@ -227,4 +227,52 @@ pub fn decode_next_query<'a>(pairs: &[(&'a [u8], &'a [u8])], limit: NextPageLimi
         return Err(NextQueryError::Range(NextField::Count));
     }
     Ok(NextQuery { host, tag, start, count: count as usize })
+}
+
+/// Static refusal class from actual HTTP extraction. Decode is the pinned
+/// Fang query-pair decoder's refusal after request admission; malformed
+/// HTTP targets may already be refused before a handler runs. Profile is
+/// the existing, narrower data-layer contract. Neither variant chooses an
+/// HTTP status or includes any submitted bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HttpNextQueryError { Decode, Profile(NextQueryError) }
+
+/// An owned, validated request shape, not an authenticated user or storage
+/// scope. Its tag copies only the bounded value accepted by the existing
+/// decoded codec. It may outlive the Request and temporary decoded pairs.
+pub struct OwnedNextQuery {
+    host: [u8; 16],
+    tag: Vec<u8>,
+    start: Option<i64>,
+    count: usize,
+}
+
+impl OwnedNextQuery {
+    pub fn host(&self) -> &[u8; 16] { &self.host }
+    pub fn tag(&self) -> &[u8] { self.tag.as_slice() }
+    pub fn start(&self) -> Option<i64> { self.start }
+    pub fn count(&self) -> usize { self.count }
+}
+
+/// Decode the admitted HTTP query exactly once using the pinned Fang API,
+/// then apply the existing decoded profile. The HTTP parser has its own
+/// request-line limit; the app's pair/tag/count/aggregate limits remain
+/// independent. No status, route selection, auth, capability or SQL action.
+/// A future caller must bind this data to a trusted, authorized account.
+pub fn extract_next_query(request: &Request, limit: NextPageLimit)
+    -> Result<OwnedNextQuery, HttpNextQueryError> {
+    let decoded = request.query_pairs().map_err(|_| HttpNextQueryError::Decode)?;
+    // Fang admits at most 32 decoded pairs. Apply the existing narrower
+    // app predicate before allocating the temporary borrowed view.
+    if !admission::query_pairs(decoded.len()) {
+        return Err(HttpNextQueryError::Profile(NextQueryError::PairLimit));
+    }
+    let mut pairs: Vec<(&[u8], &[u8])> = Vec::new();
+    for (name, value) in &decoded {
+        pairs.push((name.as_slice(), value.as_slice()));
+    }
+    let view = decode_next_query(&pairs, limit)
+        .map_err(|error| HttpNextQueryError::Profile(error))?;
+    Ok(OwnedNextQuery { host: *view.host(), tag: view.tag().to_vec(),
+        start: view.start(), count: view.count() })
 }

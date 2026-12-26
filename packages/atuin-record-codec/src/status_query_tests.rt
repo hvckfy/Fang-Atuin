@@ -1,9 +1,12 @@
 #![dialect(Rust)]
 
-use crate::{decode_next_query, encode_status, NextField, NextPageLimit, NextQueryError,
-    RecordDocumentLimit, StatusError, StatusTail, MAX_NEXT_PAGE_RECORDS, MAX_NEXT_QUERY_BYTES,
-    MAX_NEXT_QUERY_PAIRS, MAX_STATUS_SERIES};
+use crate::{decode_next_query, encode_status, extract_next_query, HttpNextQueryError, NextField,
+    NextPageLimit, NextQueryError, OwnedNextQuery, RecordDocumentLimit, StatusError, StatusTail,
+    MAX_NEXT_PAGE_RECORDS, MAX_NEXT_QUERY_BYTES, MAX_NEXT_QUERY_PAIRS, MAX_STATUS_SERIES};
 use crate::status_query_policy as admission;
+use fang::{App, ApplicationError, Request, RequestValues, Response, Router};
+use fang::testing::exchange;
+use std::sync::{Arc, Mutex};
 
 fn limit() -> RecordDocumentLimit { RecordDocumentLimit::new(1048576).unwrap() }
 fn page() -> NextPageLimit { NextPageLimit::new(MAX_NEXT_PAGE_RECORDS).unwrap() }
@@ -202,4 +205,240 @@ fn scalar_controls_cover_full_byte_class_and_numeric_edges() {
     for n in 0..=46 {
         assert_eq!(admission::uuid_spelling_bytes(n),matches!(n,32|36|38|45));
     }
+}
+
+// Private compiled HTTP fixture only. It never registers on the actual
+// Atuin service, authenticates a user, advertises a capability or reflects
+// submitted data. A 204 here means only that a test assertion was reached.
+const FIXTURE_PATH: &[u8] = b"/fixture-next";
+const VALID_QUERY: &[u8] = b"?host=00000000-0000-0000-0000-000000000001&tag=a%2Bb&count=01";
+
+fn http_fixture<F>(handler: F) -> Router
+where F: Fn(&Request, &mut RequestValues) -> Result<Response, ApplicationError>
+    + Send + Sync + 'static {
+    let mut app = App::new();
+    app.get(FIXTURE_PATH, handler).unwrap();
+    app.into_router().unwrap()
+}
+
+fn http_wire(query: &[u8]) -> Vec<u8> {
+    let mut raw = b"GET ".to_vec();
+    raw.extend_from_slice(FIXTURE_PATH);
+    raw.extend_from_slice(query);
+    raw.extend_from_slice(b" HTTP/1.1\r\nHost:x\r\n\r\n");
+    raw
+}
+
+fn assert_fixture_response(response: &[u8]) {
+    assert!(response.starts_with(b"HTTP/1.1 204 "));
+    assert!(response.ends_with(b"\r\n\r\n"));
+}
+
+fn http_witness<F>(query: &[u8], handler: F)
+where F: Fn(&Request, &mut RequestValues) -> Result<Response, ApplicationError>
+    + Send + Sync + 'static {
+    let router = http_fixture(handler);
+    let response = exchange(&router, http_wire(query).as_slice()).unwrap();
+    assert_fixture_response(response.as_slice());
+}
+
+fn http_failure(query: &[u8], limit: NextPageLimit, expected: HttpNextQueryError) {
+    http_witness(query, move |request, _| {
+        assert!(matches!(extract_next_query(request, limit), Err(error) if error == expected));
+        Ok(Response::no_content())
+    });
+}
+
+fn http_success(query: &[u8], limit: NextPageLimit, host_end: u8,
+    tag: &'static [u8], start: Option<i64>, count: usize) {
+    http_witness(query, move |request, _| {
+        let got = extract_next_query(request, limit).unwrap();
+        assert!(got.host() == &host(host_end) && got.tag() == tag
+            && got.start() == start && got.count() == count);
+        Ok(Response::no_content())
+    });
+}
+
+fn http_transport_failure(query: &[u8]) {
+    let router = http_fixture(|_, _| panic!("transport rejection entered query extractor"));
+    let response = exchange(&router, http_wire(query).as_slice()).unwrap();
+    // Exact pinned Fang HTTP parser rejection, not an application status.
+    assert!(response.as_slice() ==
+        b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n");
+}
+
+fn raw_query(tag: &[u8], start: Option<&[u8]>, count: &[u8]) -> Vec<u8> {
+    let mut query = b"?host=".to_vec();
+    query.extend_from_slice(HOST);
+    query.extend_from_slice(b"&tag=");
+    query.extend_from_slice(tag);
+    if let Some(value) = start {
+        query.extend_from_slice(b"&start=");
+        query.extend_from_slice(value);
+    }
+    query.extend_from_slice(b"&count=");
+    query.extend_from_slice(count);
+    query
+}
+
+#[test]
+fn http_next_query_decodes_once_and_preserves_owned_result() {
+    // The pinned stock oracle's valid, unknown-field and plus cases.
+    http_success(VALID_QUERY, page(), 1, b"a+b", None, 1);
+    let mut unknown = VALID_QUERY.to_vec();
+    unknown.extend_from_slice(b"&unknown=ignored&unknown=other");
+    http_success(unknown.as_slice(), page(), 1, b"a+b", None, 1);
+
+    // Keep an owned query beyond the actual exchange, wire and router.
+    // Encoded plus, literal plus, percent-encoded percent and UTF-8 must
+    // retain distinct meanings after exactly one decoder invocation.
+    let saved: Arc<Mutex<Option<OwnedNextQuery>>> = Arc::new(Mutex::new(None));
+    let slot = saved.clone();
+    let router = http_fixture(move |request, _| {
+        let got = extract_next_query(request, page()).unwrap();
+        let mut cell = slot.lock().unwrap();
+        assert!(cell.is_none());
+        *cell = Some(got);
+        Ok(Response::no_content())
+    });
+    let wire = http_wire(b"?host=urn%3Auuid%3A00000000-0000-0000-0000-000000000001&tag=Old+%2B+%252F+%E2%98%83&start=0009223372036854775807&count=00100");
+    let response = exchange(&router, wire.as_slice()).unwrap();
+    assert_fixture_response(response.as_slice());
+    drop(wire);
+    drop(response);
+    drop(router);
+    let mut cell = saved.lock().unwrap();
+    let owned = cell.take().unwrap();
+    drop(cell);
+    assert!(owned.host() == &host(1) && owned.tag() == b"Old + %2F \xe2\x98\x83"
+        && owned.start() == Some(i64::MAX) && owned.count() == 100);
+}
+
+#[test]
+fn http_next_query_distinguishes_transport_decode_and_typed_failures() {
+    use HttpNextQueryError::{Decode, Profile};
+    http_failure(b"", page(), Profile(NextQueryError::Missing(NextField::Host)));
+    http_failure(b"?", page(), Profile(NextQueryError::Missing(NextField::Host)));
+    http_failure(b"?tag=x&count=1", page(), Profile(NextQueryError::Missing(NextField::Host)));
+    http_failure(b"?host=00000000-0000-0000-0000-000000000001&count=1",
+        page(), Profile(NextQueryError::Missing(NextField::Tag)));
+    http_failure(b"?host=00000000-0000-0000-0000-000000000001&tag=x",
+        page(), Profile(NextQueryError::Missing(NextField::Count)));
+    http_failure(b"?host=NOTUUID&tag=x&count=1",
+        page(), Profile(NextQueryError::Invalid(NextField::Host)));
+
+    // The parser rejects malformed percent spellings before a Request
+    // exists. Valid percent spellings can still decode forbidden bytes.
+    for query in [b"?q=%".as_slice(), b"?q=%0", b"?q=%zz", b"?q=raw space"] {
+        http_transport_failure(query);
+    }
+    for value in [b"%00".as_slice(), b"%1f", b"%7f"] {
+        http_failure(raw_query(value, None, b"1").as_slice(), page(), Decode);
+    }
+    let mut empty_name = VALID_QUERY.to_vec();
+    empty_name.extend_from_slice(b"&=x");
+    http_failure(empty_name.as_slice(), page(), Decode);
+    http_failure(raw_query(b"%ff", None, b"1").as_slice(),
+        page(), Profile(NextQueryError::Invalid(NextField::Tag)));
+    let mut invalid_name = VALID_QUERY.to_vec();
+    invalid_name.extend_from_slice(b"&%ff=x");
+    http_failure(invalid_name.as_slice(), page(), Profile(NextQueryError::InvalidName));
+
+    // Duplicates are detected after the real percent decoder, never by
+    // matching raw substrings or selecting a first/last submitted value.
+    for (extra, field) in [(b"&%68ost=x".as_slice(), NextField::Host),
+        (b"&%74ag=x".as_slice(), NextField::Tag),
+        (b"&%63ount=2".as_slice(), NextField::Count)] {
+        let mut duplicate = VALID_QUERY.to_vec();
+        duplicate.extend_from_slice(extra);
+        http_failure(duplicate.as_slice(), page(), Profile(NextQueryError::Duplicate(field)));
+    }
+    let mut duplicate_start = VALID_QUERY.to_vec();
+    duplicate_start.extend_from_slice(b"&start=1&%73tart=2");
+    http_failure(duplicate_start.as_slice(), page(),
+        Profile(NextQueryError::Duplicate(NextField::Start)));
+}
+
+#[test]
+fn http_next_query_preserves_exact_numeric_and_uuid_profiles() {
+    use HttpNextQueryError::Profile;
+    for spelling in [b"00000000000000000000000000000001".as_slice(),
+                    b"%7B00000000-0000-0000-0000-000000000001%7D",
+                    b"urn%3Auuid%3A00000000-0000-0000-0000-000000000001",
+                    HOST] {
+        let mut query = b"?host=".to_vec();
+        query.extend_from_slice(spelling);
+        query.extend_from_slice(b"&tag=&start=0000&count=0");
+        http_success(query.as_slice(), page(), 1, b"", Some(0), 0);
+    }
+    // A bare tag field is the empty decoded value; absent start is None,
+    // but an explicitly empty start is not a valid decimal.
+    http_success(b"?host=00000000-0000-0000-0000-000000000001&tag&count=0",
+        page(), 1, b"", None, 0);
+    http_failure(raw_query(b"x", Some(b""), b"1").as_slice(), page(),
+        Profile(NextQueryError::Invalid(NextField::Start)));
+    for (count, value) in [(b"0".as_slice(), 0), (b"64".as_slice(), 64),
+                           (b"65".as_slice(), 65), (b"100".as_slice(), 100)] {
+        http_success(raw_query(b"x", Some(b"9223372036854775807"), count).as_slice(),
+            page(), 1, b"x", Some(i64::MAX), value);
+    }
+    let legacy = NextPageLimit::new(64).unwrap();
+    http_success(raw_query(b"x", None, b"64").as_slice(), legacy, 1, b"x", None, 64);
+    http_failure(raw_query(b"x", None, b"65").as_slice(), legacy,
+        Profile(NextQueryError::Range(NextField::Count)));
+    // Stock parses 101 before checking auth; this bounded app profile
+    // instead refuses it without silently clamping. No status parity here.
+    for count in [b"101".as_slice(), b"9223372036854775807", b"9223372036854775808",
+                  b"18446744073709551616"] {
+        http_failure(raw_query(b"x", None, count).as_slice(), page(),
+            Profile(NextQueryError::Range(NextField::Count)));
+    }
+    http_failure(raw_query(b"x", Some(b"9223372036854775808"), b"1").as_slice(),
+        page(), Profile(NextQueryError::Range(NextField::Start)));
+    for count in [b"".as_slice(), b"-1", b"+1", b"%2B1", b"%201", b"1+",
+                  b"1.0", b"1e0", b"%2531", b"%ff"] {
+        http_failure(raw_query(b"x", None, count).as_slice(), page(),
+            Profile(NextQueryError::Invalid(NextField::Count)));
+    }
+}
+
+#[test]
+fn http_next_query_keeps_pair_and_tag_limits() {
+    let mut query = VALID_QUERY.to_vec();
+    // Three original fields, plus exactly thirteen ignored fields.
+    for _ in 3..MAX_NEXT_QUERY_PAIRS { query.extend_from_slice(b"&ignored=x"); }
+    http_success(query.as_slice(), page(), 1, b"a+b", None, 1);
+    query.extend_from_slice(b"&ignored=x");
+    http_failure(query.as_slice(), page(), HttpNextQueryError::Profile(NextQueryError::PairLimit));
+    // The pinned Fang decoder itself allows 32 pairs, not 33. Preserve
+    // the adapter's independent 16-pair profile when 32 are admitted.
+    for _ in 17..32 { query.extend_from_slice(b"&ignored=x"); }
+    http_failure(query.as_slice(), page(), HttpNextQueryError::Profile(NextQueryError::PairLimit));
+    query.extend_from_slice(b"&ignored=x");
+    http_failure(query.as_slice(), page(), HttpNextQueryError::Decode);
+
+    let exact = vec![b'x'; 1024];
+    http_witness(raw_query(exact.as_slice(), None, b"1").as_slice(), |request, _| {
+        let got = extract_next_query(request, page()).unwrap();
+        assert!(got.tag().len() == 1024 && got.tag().iter().all(|byte| *byte == b'x'));
+        Ok(Response::no_content())
+    });
+    let excess = vec![b'x'; 1025];
+    http_failure(raw_query(excess.as_slice(), None, b"1").as_slice(),
+        page(), HttpNextQueryError::Profile(NextQueryError::Limit(NextField::Tag)));
+}
+
+#[test]
+fn http_next_query_request_line_boundary_is_transport_only() {
+    // Exact pinned HTTP/1 request line cap includes the final CRLF.
+    // The unknown value is intentionally ignored by the application.
+    // The decoded 8192-byte budget is tested in the existing pure
+    // codec; it cannot be reached through this 2048-byte HTTP/1 line.
+    let mut query = VALID_QUERY.to_vec();
+    query.extend_from_slice(b"&padding=");
+    let max_query = 2048 - b"GET ".len() - FIXTURE_PATH.len() - b" HTTP/1.1\r\n".len();
+    query.resize(max_query, b'x');
+    http_success(query.as_slice(), page(), 1, b"a+b", None, 1);
+    query.push(b'x');
+    http_transport_failure(query.as_slice());
 }
