@@ -402,13 +402,167 @@ def mutation_controls(run, function, source):
         text.replace(END, END + "\n" + END, 1),
         text.replace("\n", "\r\n", 1),
     )
-    for changed in transforms:
+    for index, changed in enumerate(transforms, 1):
         if changed == text:
-            raise AssertionError("mutation no-op log control")
+            raise AssertionError("mutation no-op log control " + str(index))
         try:
             require_mutation(SimpleNamespace(returncode=1, stdout=changed), function, source)
         except AssertionError:
             pass
         else:
-            raise AssertionError("corrupted dual-owner log accepted")
+            raise AssertionError("corrupted dual-owner log accepted " + str(index))
     return len(transforms)
+
+
+# Diagnostic projection only. Never return an unknown message, path, source
+# excerpt, command, argument, exception string, or note text. The strict
+# parsers above have no new accepted branches. This receipt is produced
+# only on an actual validator/control rejection.
+def mutation_failure_shape(run, function, source, error):
+    import hashlib
+    from collections import Counter
+
+    try:
+        declaration, _ = expected_declaration(source, function)
+    except AssertionError:
+        declaration = 0
+    want = "error: " + chr(96) + "policy-" + function + chr(96) + " has goals that its tactic doesn't prove"
+    actual = run.stdout
+    if isinstance(actual, bytes):
+        try:
+            text = actual.decode("utf-8", errors="strict")
+            utf8 = True
+        except UnicodeError:
+            text = actual.decode("utf-8", errors="replace")
+            utf8 = False
+    else:
+        text, utf8 = actual, True
+
+    # Inspect at most the first 512 LF records. Counts indicate truncation;
+    # outside-the-budget information never becomes a new acceptance rule.
+    original = source.splitlines()
+    record_count = text.count("\n") + 1
+    lines = text.split("\n", 512)[:512]
+    kinds = Counter()
+    frames = []
+    trouble = (
+        ("failure", r"\b(?:error|errors|fail|fails|failed|failure|failures|fatal)\b"),
+        ("not-proved", r"\b(?:cannot|could not|unable|did not|unexpected)\b"),
+        ("runtime", r"\b(?:panic\w*|crash\w*|killed|segfault|segmentation|traceback|exception|internal|abort\w*)\b"),
+        ("resource", r"\b(?:overflow\w*|out of memory|timed? out|timeout|signal|terminated)\b"),
+        ("warning", r"\bwarning\b"),
+    )
+
+    def classify(line):
+        action=ACTION.fullmatch(line)
+        if action:
+            return ("owner-action", {"owner":"ordinary" if action[1]==OWNERS[0] else "tests"})
+        if line == END:
+            return ("negative-terminal", {})
+        if line.startswith("INFO: Build completed successfully"):
+            return ("positive-terminal", {})
+        if line.startswith("error: "):
+            return ("named-goal" if line==want else "other-error", {})
+        place=PLACE.fullmatch(line)
+        if place:
+            valid=place[1]=="src/policy.rt" and len(place[2])<=4 and len(place[3])<=4
+            row,col=(int(place[2]),int(place[3])) if valid else (0,0)
+            valid=valid and 1<=row<=len(original) and 1<=col<=len(original[row-1])+1
+            return ("place", {"selected_path":place[1]=="src/policy.rt",
+                "line":row if valid else 0,"column":col if valid else 0,
+                "exact_declaration":valid and row==declaration and col==1})
+        excerpt=EXCERPT.fullmatch(line)
+        if excerpt:
+            row=int(excerpt[1]) if len(excerpt[1])<=4 else 0
+            return ("excerpt", {"selected_line":row if 1<=row<=len(original) else 0,
+                "exact_source":1<=row<=len(original) and excerpt[2]==original[row-1]})
+        if MARK.fullmatch(line):
+            return ("exact-caret", {})
+        if BAR.fullmatch(line):
+            return ("bar", {})
+        count=FOOTER.fullmatch(line)
+        if count:
+            number=int(count[1]) if len(count[1])<=4 else 0
+            return ("footer", {"count":number,"canonical_singular":line=="found 1 error"})
+        if not line.strip():
+            return ("blank", {})
+        if line==HINT or MEMORY.fullmatch(line):
+            return ("known-compiler-hint", {})
+        if FAILED_BUILD.fullmatch(line):
+            return ("expected-failed-build-summary", {})
+        if ORDINARY.fullmatch(line):
+            return ("ordinary-with-marker" if BROKEN.search(line) else "ordinary", {})
+        if NOTE.fullmatch(line):
+            cleaned=PHRASES.sub("",line)
+            return ("note-forbidden" if INNER.search(cleaned) else "note-shape",
+                {"known_goal_phrase":"the goal fails, where it asks for " in line,
+                 "known_unexamined_phrase":"It did not look into " in line,
+                 "trouble_classes":[name for name,pattern in trouble if re.search(pattern,cleaned,re.IGNORECASE)]})
+        return ("unclassified", {"diagnostic_marker":bool(BROKEN.search(line)),
+                                    "inner_marker":bool(INNER.search(PHRASES.sub("",line)))})
+
+    for number,line in enumerate(lines,1):
+        category, data=classify(line) if len(line)<=8192 else ("record-too-long", {})
+        kinds[category]+=1
+        # The sequence preserves the frame boundary and unknown line
+        # identity without disclosing any verbatim line.
+        frames.append({"record":number,"category":category,"bytes":len(line.encode("utf-8")),
+            "indent":len(line)-len(line.lstrip(" ")),"sha256":hashlib.sha256(line.encode("utf-8")).hexdigest(),
+            **data})
+
+    message=str(error)
+    control=re.fullmatch(r"(mutation no-op log control|corrupted dual-owner log accepted) ([1-9][0-9]{0,2})",message)
+    predicate, anchor = "unclassified-predicate", None
+    if control:
+        predicate="control-no-op" if control[1]=="mutation no-op log control" else "control-accepted"
+    elif message=="wrong exact dual-owner goal":
+        predicate="wrong-exact-goal"
+    elif message=="wrong proof declaration anchor":
+        predicate="wrong-declaration-anchor"
+    else:
+        prefix="no targeted proof rejection for "+function+": "
+        if message.startswith(prefix):
+            rest=message[len(prefix):]
+            mappings=(("exit code ","compiler-status"),("noncanonical output records","noncanonical-records"),
+                      ("both production and test theorem must reject it, and nothing after them: ","owner-or-terminal-count"),
+                      ("unattributed or repeated: ","unattributed-line"),
+                      ("the output has no end","missing-terminal"))
+            for start, label in mappings:
+                if rest.startswith(start):
+                    predicate=label
+                    if label=="unattributed-line":
+                        anchor=rest[len(start):]
+                    break
+            for owner in OWNERS:
+                if rest.startswith(owner+" reports an error without its place in a source: "):
+                    predicate="diagnostic-place"
+                    anchor=rest[len(owner+" reports an error without its place in a source: "):]
+                elif rest.startswith(owner+" reports "):
+                    predicate="diagnostic-count"
+                elif rest.startswith("unexpected output of "+owner+": "):
+                    predicate="diagnostic-interior"
+                    anchor=rest[len("unexpected output of "+owner+": "):]
+    return {"predicate":predicate,"control_index":int(control[2]) if control else 0,
+            "anchor_records":[i for i,line in enumerate(lines,1) if anchor is not None and line==anchor][:4],
+            "returncode":run.returncode,"utf8":utf8,"ends_lf":text.endswith("\n"),
+            "non_lf_control":bool(NATIVE_NON_LF_CONTROL.search(text)),
+            "record_count":record_count,"retained_records":len(lines),"exact_declaration_line":declaration,
+            "category_counts":dict(sorted(kinds.items())),"records":frames}
+
+
+def mutation_reporter_controls(run, function, source):
+    import json
+    from types import SimpleNamespace
+    canary="PRIVATE_SYNTHETIC_PROJECTION_CANARY"
+    prefix="no targeted proof rejection for "+function+": unattributed or repeated: "
+    shape=mutation_failure_shape(SimpleNamespace(returncode=1,stdout=canary+"\n"),function,source,
+                                 AssertionError(prefix+canary))
+    if shape["predicate"]!="unattributed-line" or shape["anchor_records"]!=[1] or canary in json.dumps(shape):
+        raise AssertionError("wrong private mutation diagnostic projection")
+    for message,predicate,index in (("mutation no-op log control 4","control-no-op",4),
+              ("corrupted dual-owner log accepted 8","control-accepted",8),
+              (canary,"unclassified-predicate",0)):
+        result=mutation_failure_shape(run,function,source,AssertionError(message))
+        if (result["predicate"],result["control_index"])!=(predicate,index) or canary in json.dumps(result):
+            raise AssertionError("wrong private mutation predicate projection")
+    return 4

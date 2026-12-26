@@ -599,10 +599,27 @@ def mutations(work,evidence,info,rows,baseline,upstream):
             stage("mutation-theorem")
             run=bazel(work,"build","--keep_going","//:"+ROOT)
             receipt(evidence/("mutation-"+name+"-stdio.json"),dict(info,**output_shape(run)))
-            owners=logs.require_mutation(text_run(run),name,changed.decode())
-            corrupt=logs.mutation_controls(text_run(run),name,changed.decode())
-            records.append(dict(info,goal=name,source_sha256=sha(changed),raw_graph_sha256=report["raw_graph_sha256"],
-                actual_log_sha256=sha(run.stdout),native_witness=row["named_native"],owners=owners,corrupt_controls=corrupt))
+            stage("mutation-owner-validation")
+            try:
+                owners=logs.require_mutation(text_run(run),name,changed.decode())
+                stage("mutation-log-controls")
+                corrupt=logs.mutation_controls(text_run(run),name,changed.decode())
+            except Exception as error:
+                # The actual failure is still a failure. Only finite
+                # safe categories and record identities leave the runner.
+                shape=logs.mutation_failure_shape(run,name,changed.decode(),error)
+                receipt(evidence/("mutation-"+name+"-failure-shape.json"),
+                    dict(info,goal=name,raw_graph_sha256=report["raw_graph_sha256"],
+                         actual_log_sha256=sha(run.stdout),failed_stage=STAGE,shape=shape))
+                raise AssertionError("strict mutation validation or log control refused") from None
+            checks=logs.mutation_reporter_controls(run,name,changed.decode())
+            accepted=dict(info,goal=name,source_sha256=sha(changed),raw_graph_sha256=report["raw_graph_sha256"],
+                actual_log_sha256=sha(run.stdout),native_witness=row["named_native"],owners=owners,
+                corrupt_controls=corrupt,projection_controls=checks)
+            # A later refusal cannot erase earlier individually verified
+            # dual-owner mutations. Final aggregate remains mandatory.
+            receipt(evidence/("mutation-"+name+"-verified.json"),accepted)
+            records.append(accepted)
         finally:
             (work/POLICY).write_bytes(pristine)
     require(len(records)==13,"wrong actual dual-owner mutation receipt count")
