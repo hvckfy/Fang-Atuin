@@ -46,6 +46,7 @@ STAGE="entry"
 COMMAND_ENV=None
 READINESS=None
 PROVISION_DIAGNOSTIC=None
+FRESH_DIAGNOSTIC=None
 
 
 class Refused(ValueError):
@@ -584,13 +585,14 @@ def seed_stock(binary,directory,cid,gateway,role,db):
 
 class Psql:
     """One exact TLS psql connection; fixed sentinel and real SQLSTATE."""
-    def __init__(self,cid,role,db,directory):
+    def __init__(self,cid,role,db,directory,*,fresh_diagnostic=False):
+        self.fresh_diagnostic=fresh_diagnostic
         need(role in ALL_ROLES and db==(REFERENCE_DB if role==REFERENCE_OWNER else DB))
         self.logpath=directory/(role+"-"+secrets.token_hex(8)+".psql-private")
         self.err=self.logpath.open("xb")
         self.proc=subprocess.Popen(["docker","exec","-i","-u","0:0","-e","PGPASSFILE=/credentials/"+role+".pgpass",
             "-e","PGCONNECT_TIMEOUT=5","-e","LANG=C","-e","LC_ALL=C",cid,"psql","-X","-A","-t","-F","\t","-w",
-            "-v","ON_ERROR_STOP=1","-v","VERBOSITY=terse","-v","SHOW_CONTEXT=never",
+            "-v","ON_ERROR_STOP=1","-v","VERBOSITY="+("sqlstate" if fresh_diagnostic else "terse"),"-v","SHOW_CONTEXT=never",
             "-d",f"host=localhost hostaddr=127.0.0.1 port=5432 dbname={db} user={role} sslmode=verify-full sslrootcert=/certs/ca.pem gssencmode=disable"],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.err,env=COMMAND_ENV)
         self.pending=b""
@@ -615,13 +617,49 @@ class Psql:
         finally:
             self.err.close()
 
+    def fresh_observe(self,phase,**fields):
+        if self.fresh_diagnostic:
+            FRESH_DIAGNOSTIC.update(probe=phase,**fields)
+
+    def fresh_failure(self,offset):
+        # Fresh controls require no named-error text. PG17.6 sqlstate
+        # verbosity renders a server error as severity + five ASCII
+        # SQLSTATE characters; any other bytes stay private.
+        try:
+            rc=self.proc.poll()
+            with self.logpath.open("rb") as log:
+                log.seek(offset)
+                raw=log.read(8193)
+            states=set(re.findall(rb"(?m)^(?:psql:<stdin>:[1-9][0-9]{0,8}: )?(?:ERROR|FATAL|PANIC):  ([0-9A-Z]{5})$",raw))
+            FRESH_DIAGNOSTIC.update(process_exit=(rc if rc is not None and -255<=rc<=255 else
+                ("running" if rc is None else "other")),stderr_delta_capped8193=len(raw),
+                stderr_sqlstate=next(iter(states)).decode("ascii") if len(states)==1 else
+                    ("none" if not states else "multiple"))
+        except Exception:
+            FRESH_DIAGNOSTIC["stderr_probe"]="unavailable"
+
     def frame(self,sql,expect="00000",timeout=30):
+        global FRESH_DIAGNOSTIC
+        if not self.fresh_diagnostic:
+            return self._frame(sql,expect,timeout)
+        # Expected SQLSTATE is a fixed fixture choice, not a row value.
+        FRESH_DIAGNOSTIC={"probe":"frame-start","expected_sqlstate":expect}
+        offset=self.logpath.stat().st_size
+        try:
+            return self._frame(sql,expect,timeout)
+        except Exception:
+            self.fresh_failure(offset)
+            raise
+
+    def _frame(self,sql,expect="00000",timeout=30):
         need(self.proc.poll() is None and "\0" not in sql and len(sql.encode())<=256*1024)
         marker=("FANG_A3_"+secrets.token_hex(16)).encode()
         before=self.logpath.stat().st_size
         payload=sql.encode()+b"\n\\echo "+marker+b" :SQLSTATE :ROW_COUNT :ERROR\n"
+        self.fresh_observe("frame-send")
         need(self.proc.stdin.write(payload)==len(payload))
         self.proc.stdin.flush()
+        self.fresh_observe("frame-wait")
         until=time.monotonic()+timeout
         lines=[]
         total=0
@@ -630,31 +668,51 @@ class Psql:
                 line,_,self.pending=self.pending.partition(b"\n")
                 if line.startswith(marker+b" "):
                     parts=line.split(b" ")
+                    if self.fresh_diagnostic:
+                        observed_state=(parts[1].decode("ascii") if len(parts)>1 and
+                            re.fullmatch(rb"[0-9A-Z]{5}",parts[1]) is not None else "invalid")
+                        observed_count=(min(int(parts[2]),10001) if len(parts)>2 and
+                            re.fullmatch(rb"(0|[1-9][0-9]{0,8})",parts[2]) is not None else "invalid")
+                        observed_flag=("true" if len(parts)>3 and parts[3]==b"true" else
+                            "false" if len(parts)>3 and parts[3]==b"false" else "invalid")
+                        self.fresh_observe("frame-marker",marker_fields_capped5=min(len(parts),5),
+                            actual_sqlstate=observed_state,row_count_capped10001=observed_count,
+                            error_flag=observed_flag,stdout_rows_capped10001=min(len(lines),10001))
                     need(len(parts)==4 and parts[0]==marker and parts[1]==expect.encode() and
                          re.fullmatch(rb"(0|[1-9][0-9]{0,8})",parts[2]) is not None and
                          parts[3]==(b"false" if expect=="00000" else b"true"))
                     after=self.logpath.stat().st_size
+                    self.fresh_observe("frame-stderr",stderr_delta_capped8193=min(max(after-before,0),8193))
                     need(after<=LIMIT and (after==before if expect=="00000" else after>before))
+                    self.fresh_observe("frame-tail",pending_bytes_capped4097=min(len(self.pending),4097))
                     need(not self.pending)
                     return lines,int(parts[2])
+                self.fresh_observe("frame-row",stdout_rows_capped10001=min(len(lines),10001))
                 need(not line.startswith(b"FANG_A3_") and len(lines)<10000)
                 lines.append(line)
             ready,_,_=select.select([self.proc.stdout],[],[],max(0,until-time.monotonic()))
             if not ready:
                 break
             block=os.read(self.proc.stdout.fileno(),65536)
+            self.fresh_observe("frame-read",last_block_bytes_capped4097=min(len(block),4097))
             need(bool(block))
             total+=len(block)
             need(total<=4*LIMIT)
             self.pending+=block
+        self.fresh_observe("frame-timeout")
         raise Refused("fixed SQL framing timeout")
 
     def tags(self,sql,tags):
         rows,_=self.frame(sql)
+        if self.fresh_diagnostic:
+            self.fresh_observe("tags-exact",expected_tags=len(tags),actual_rows_capped10001=min(len(rows),10001),
+                differing_positions=[i for i,(a,b) in enumerate(zip(rows,tags)) if a!=b.encode()][:32])
         need(rows==[x.encode() for x in tags])
 
     def query(self,sql,count=None):
         rows,n=self.frame(sql)
+        self.fresh_observe("query-count",expected_count=count,marker_count_capped10001=min(n,10001),
+            actual_rows_capped10001=min(len(rows),10001))
         need(n==len(rows) and (count is None or n==count))
         return rows
 
@@ -669,6 +727,9 @@ class Psql:
                        "inet_client_addr()='127.0.0.1'::inet,"
                        "EXISTS(SELECT 1 FROM pg_catalog.pg_stat_ssl WHERE pid=pg_backend_pid() "
                        "AND ssl AND version IN ('TLSv1.2','TLSv1.3'));",1)[0].split(b"\t")
+        if self.fresh_diagnostic:
+            self.fresh_observe("identity-shape",fields_capped7=min(len(row),7),
+                expected_peer_role_db_tls=(len(row)==6 and row[2:]==[self.role.encode(),self.db.encode(),b"t",b"t"]))
         need(len(row)==6 and re.fullmatch(rb"[1-9][0-9]*",row[0]) is not None and
              re.fullmatch(rb"[1-9][0-9]*",row[1]) is not None and row[2:]==
              [self.role.encode(),self.db.encode(),b"t",b"t"])
@@ -682,6 +743,7 @@ class Psql:
         self.tags("SAVEPOINT a3_negative;",["SAVEPOINT"])
         before=self.logpath.stat().st_size
         rows,n=self.frame("\\set ON_ERROR_STOP off\n"+sql,expect=state)
+        self.fresh_observe("negative-empty",actual_rows_capped10001=min(len(rows),10001),marker_count_capped10001=min(n,10001))
         need(rows==[] and n==0)
         if constraint is not None:
             need(re.fullmatch(r"[a-z0-9_]{1,63}",constraint) is not None)
@@ -763,62 +825,92 @@ def empty(conn,files):
     need(conn.query(files["verify-empty.sql"],1)==[b"\t".join([b"t"]*6)])
 
 
+def fresh_step(value):
+    global FRESH_DIAGNOSTIC
+    stage("actual-fresh-"+value)
+    FRESH_DIAGNOSTIC={}
+
+
 def fresh_guard_controls(cid,directory,files,ledger):
+    fresh_step("source-shape")
     fresh=files["fresh-guard.sql"]
     blocks=re.findall(r"(?ms)^DO \$guard\$\n.*?^\$guard\$;\n",fresh)
     schema_guard=re.findall(r"(?ms)^DO \$fixture_guard\$\n.*?^\$fixture_guard\$;\n",files["schema.sql"])
     need(len(blocks)==2 and len(schema_guard)==1)
     first,second=blocks
     tested=[]
-    with Psql(cid,REFERENCE_OWNER,REFERENCE_DB,directory) as ref:
+    fresh_step("wrong-db-begin")
+    with Psql(cid,REFERENCE_OWNER,REFERENCE_DB,directory,fresh_diagnostic=True) as ref:
         ident=ref.begin(maintenance=False)
+        fresh_step("wrong-db-refusal")
         ref.negative(first,"P0001")
+        fresh_step("wrong-db-restore")
         ref.identity(ident)
         ref.tags("ROLLBACK;",["ROLLBACK"])
         tested.append("wrong-database-and-owner")
-    with Psql(cid,OWNER,DB,directory) as owner:
+    fresh_step("missing-lock-begin")
+    with Psql(cid,OWNER,DB,directory,fresh_diagnostic=True) as owner:
         ident=owner.begin(maintenance=False)
+        fresh_step("missing-lock-refusal")
         owner.negative(schema_guard[0],"P0001")
+        fresh_step("missing-lock-restore")
         owner.identity(ident)
         owner.tags("ROLLBACK;",["ROLLBACK"])
         tested.append("missing-maintenance-and-stock-lock")
-    with Psql(cid,OWNER,DB,directory) as holder:
+    fresh_step("holder-begin")
+    with Psql(cid,OWNER,DB,directory,fresh_diagnostic=True) as holder:
         held=holder.begin()
+        fresh_step("holder-refusal")
         holder.negative(first,"P0001")
         tested.append("preexisting-advisory-lock")
         # A distinct actual owned backend cannot claim maintenance while
         # the holder is still alive with its exact transaction lock.
-        with Psql(cid,OWNER,DB,directory) as contender:
+        fresh_step("contender-begin")
+        with Psql(cid,OWNER,DB,directory,fresh_diagnostic=True) as contender:
             other=contender.begin(maintenance=False)
+            fresh_step("contender-distinct-owner-lock")
             need(other[0]!=held[0])
             need(contender.query("SELECT count(*)=1 FROM pg_catalog.pg_locks WHERE "
                 "pid="+held[0].decode("ascii")+"::pg_catalog.int4 AND locktype='advisory' AND "
                 "database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()) AND "
                 "classid=1178684999::pg_catalog.oid AND objid=1397965105::pg_catalog.oid AND objsubid=1 "
                 "AND mode='ExclusiveLock' AND granted;",1)==[b"t"])
+            fresh_step("contender-refusal")
             contender.negative(first,"P0001")
+            fresh_step("contender-restore")
             contender.identity(other)
             contender.tags("ROLLBACK;",["ROLLBACK"])
             tested.append("actual-maintenance-contention")
+        fresh_step("holder-restore")
         holder.identity(held)
         holder.tags("ROLLBACK;",["ROLLBACK"])
-    with Psql(cid,OWNER,DB,directory) as owner:
+    fresh_step("positive-begin")
+    with Psql(cid,OWNER,DB,directory,fresh_diagnostic=True) as owner:
         ident=owner.begin(maintenance=False)
+        fresh_step("positive-guard")
         owner.tags(fresh,["SET"]*4+["DO","LOCK TABLE","DO"])
+        fresh_step("positive-ledger")
         clean_ledger=ledger_rows(owner,ledger)
+        fresh_step("nonempty-stock-plant")
         owner.tags("SAVEPOINT a3_fresh_drift;",["SAVEPOINT"])
         owner.tags("INSERT INTO public.users(id,username,email,password) VALUES"
                    "(109,'a3-ci-unused-guard','a3-ci-unused-guard@example.invalid','synthetic-unused-guard');",["INSERT 0 1"])
+        fresh_step("nonempty-stock-refusal")
         owner.negative(second,"P0001")
+        fresh_step("nonempty-stock-restore")
         owner.tags("ROLLBACK TO SAVEPOINT a3_fresh_drift; RELEASE SAVEPOINT a3_fresh_drift;",["ROLLBACK","RELEASE"])
         tested.append("nonempty-original-stock")
         version=ledger["migrations"][0]["version"]
         need(type(version) is int and version>0)
         owner.tags("SAVEPOINT a3_ledger_drift;",["SAVEPOINT"])
+        fresh_step("ledger-count-plant")
         owner.tags(f"DELETE FROM public._sqlx_migrations WHERE version={version};",["DELETE 1"])
+        fresh_step("ledger-count-refusal")
         owner.negative(second,"P0001")
+        fresh_step("ledger-count-restore")
         owner.tags("ROLLBACK TO SAVEPOINT a3_ledger_drift; RELEASE SAVEPOINT a3_ledger_drift;",["ROLLBACK","RELEASE"])
         tested.append("wrong-ledger-count")
+        fresh_step("ledger-digest-plant")
         owner.tags("SAVEPOINT a3_ledger_drift;",["SAVEPOINT"])
         owner.tags(f"UPDATE public._sqlx_migrations SET checksum=pg_catalog.decode(pg_catalog.repeat('00',48),'hex') WHERE version={version};",
                    ["UPDATE 1"])
@@ -826,10 +918,12 @@ def fresh_guard_controls(cid,directory,files,ledger):
         # flags/descriptions remain identical except the selected exact
         # version's SHA-384 bytes. A transport/framing/count failure
         # cannot satisfy the expected digest-mismatch witness.
+        fresh_step("ledger-digest-exact")
         observed_drift=actual_ledger_rows(owner)
         expected_drift=expected_ledger_rows(ledger,changed_version=version)
         need(observed_drift==expected_drift and observed_drift!=expected_ledger_rows(ledger) and
              sha(b"\n".join(observed_drift)+b"\n")!=clean_ledger)
+        fresh_step("ledger-digest-restore")
         owner.tags("ROLLBACK TO SAVEPOINT a3_ledger_drift; RELEASE SAVEPOINT a3_ledger_drift;",["ROLLBACK","RELEASE"])
         need(ledger_rows(owner,ledger)==clean_ledger)
         tested.append("same-count-wrong-ledger-digest")
@@ -1375,4 +1469,6 @@ if __name__=="__main__":
                 map(str,READINESS["tcp"]))+" container-state="+READINESS["state"]
         elif STAGE.startswith("postgres-provision-") and PROVISION_DIAGNOSTIC is not None:
             detail=" fixed-provision-diagnostic="+json.dumps(PROVISION_DIAGNOSTIC,separators=(",",":"),sort_keys=True)
+        elif STAGE.startswith("actual-fresh-") and FRESH_DIAGNOSTIC is not None:
+            detail=" fixed-fresh-diagnostic="+json.dumps(FRESH_DIAGNOSTIC,separators=(",",":"),sort_keys=True)
         raise SystemExit("A3 disposable SQL fixture refused at "+STAGE+detail) from None
