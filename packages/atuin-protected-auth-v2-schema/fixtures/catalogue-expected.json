@@ -1,0 +1,1744 @@
+{
+  "schema": 1,
+  "scope": "Exact disposable A3/protected-v2 profile catalog independent source expectation. No production authorization or migration. Full stock structural baseline independently required.",
+  "postgres_server_version_num": 170006,
+  "stock_pin": "d57805f70157da858c3d7fb6644315cc7720f1dc",
+  "database": "fang_atuin_v2_ci",
+  "owner": "fang_at_v2_owner",
+  "services": [
+    "fang_at_v2_credential",
+    "fang_at_v2_preview",
+    "fang_at_v2_issue",
+    "fang_at_v2_record_read",
+    "fang_at_v2_record_write",
+    "fang_at_v2_record_reset",
+    "fang_at_v2_password_change",
+    "fang_at_v2_self_revoke"
+  ],
+  "maintenance_key": "5062413524388757809",
+  "schemas": [
+    "fang_session_store_a3",
+    "fang_atuin_protected_auth_v2"
+  ],
+  "relations": {
+    "tables": [
+      {
+        "schema": "fang_session_store_a3",
+        "name": "store_meta",
+        "columns": [
+          [
+            "singleton",
+            23
+          ],
+          [
+            "schema_version",
+            23
+          ],
+          [
+            "installation_id",
+            20
+          ],
+          [
+            "tenant_id",
+            20
+          ],
+          [
+            "total_retained",
+            20
+          ],
+          [
+            "max_total_retained",
+            20
+          ],
+          [
+            "max_account_retained",
+            20
+          ],
+          [
+            "max_lifetime_seconds",
+            20
+          ],
+          [
+            "active_profile",
+            23
+          ],
+          [
+            "active_key_id",
+            20
+          ],
+          [
+            "config_generation",
+            20
+          ]
+        ]
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "name": "account_scope",
+        "columns": [
+          [
+            "tenant_id",
+            20
+          ],
+          [
+            "account_id",
+            20
+          ],
+          [
+            "credential_epoch",
+            20
+          ],
+          [
+            "verifier_revision",
+            20
+          ],
+          [
+            "clock_floor_seconds",
+            20
+          ],
+          [
+            "retained_count",
+            20
+          ]
+        ]
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "name": "session_digest",
+        "columns": [
+          [
+            "session_profile",
+            23
+          ],
+          [
+            "key_id",
+            20
+          ],
+          [
+            "token_digest",
+            17
+          ],
+          [
+            "tenant_id",
+            20
+          ],
+          [
+            "account_id",
+            20
+          ],
+          [
+            "issued_at_seconds",
+            20
+          ],
+          [
+            "expires_at_seconds",
+            20
+          ],
+          [
+            "issued_limit_seconds",
+            20
+          ],
+          [
+            "credential_epoch",
+            20
+          ],
+          [
+            "revoked",
+            16
+          ]
+        ]
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "name": "schema_version",
+        "columns": [
+          [
+            "singleton",
+            23
+          ],
+          [
+            "version",
+            23
+          ],
+          [
+            "source_sha256",
+            17
+          ],
+          [
+            "stock_ledger_sha256",
+            17
+          ]
+        ]
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "name": "user_binding",
+        "columns": [
+          [
+            "tenant_id",
+            20
+          ],
+          [
+            "account_id",
+            20
+          ],
+          [
+            "stock_user_id",
+            20
+          ]
+        ]
+      }
+    ],
+    "indexes": [
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_pkey",
+        "primary": true,
+        "unique": true,
+        "keys": [
+          1
+        ],
+        "classes": [
+          "int4_ops"
+        ],
+        "types": [
+          23
+        ]
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_tenant_key",
+        "primary": false,
+        "unique": true,
+        "keys": [
+          4
+        ],
+        "classes": [
+          "int8_ops"
+        ],
+        "types": [
+          20
+        ]
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "account_scope",
+        "name": "account_scope_pkey",
+        "primary": true,
+        "unique": true,
+        "keys": [
+          1,
+          2
+        ],
+        "classes": [
+          "int8_ops",
+          "int8_ops"
+        ],
+        "types": [
+          20,
+          20
+        ]
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_pkey",
+        "primary": true,
+        "unique": true,
+        "keys": [
+          1,
+          2,
+          3
+        ],
+        "classes": [
+          "int4_ops",
+          "int8_ops",
+          "bytea_ops"
+        ],
+        "types": [
+          23,
+          20,
+          17
+        ]
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "schema_version",
+        "name": "schema_version_pkey",
+        "primary": true,
+        "unique": true,
+        "keys": [
+          1
+        ],
+        "classes": [
+          "int4_ops"
+        ],
+        "types": [
+          23
+        ]
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "user_binding",
+        "name": "user_binding_pkey",
+        "primary": true,
+        "unique": true,
+        "keys": [
+          1,
+          2
+        ],
+        "classes": [
+          "int8_ops",
+          "int8_ops"
+        ],
+        "types": [
+          20,
+          20
+        ]
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "user_binding",
+        "name": "user_binding_stock_key",
+        "primary": false,
+        "unique": true,
+        "keys": [
+          3
+        ],
+        "classes": [
+          "int8_ops"
+        ],
+        "types": [
+          20
+        ]
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_cleanup",
+        "primary": false,
+        "unique": false,
+        "keys": [
+          4,
+          5,
+          7,
+          1,
+          2,
+          3
+        ],
+        "classes": [
+          "int8_ops",
+          "int8_ops",
+          "int8_ops",
+          "int4_ops",
+          "int8_ops",
+          "bytea_ops"
+        ],
+        "types": [
+          20,
+          20,
+          20,
+          23,
+          20,
+          17
+        ]
+      }
+    ],
+    "stock": {
+      "tables": [
+        "_sqlx_migrations",
+        "history",
+        "users",
+        "sessions",
+        "records",
+        "store"
+      ],
+      "sequences": [
+        "history_id_seq",
+        "history_user_id_seq",
+        "users_id_seq",
+        "sessions_id_seq",
+        "sessions_user_id_seq"
+      ],
+      "indexes": [
+        "_sqlx_migrations_pkey",
+        "history_pkey",
+        "history_client_id_key",
+        "history_deleted_index",
+        "users_pkey",
+        "users_username_key",
+        "users_email_key",
+        "users_password_key",
+        "email_unique_idx",
+        "username_unique_idx",
+        "sessions_pkey",
+        "sessions_token_key",
+        "records_pkey",
+        "store_pkey",
+        "record_uniq"
+      ]
+    }
+  },
+  "constraints": {
+    "keys": [
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_pkey",
+        "kind": "p",
+        "keys": [
+          1
+        ]
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_tenant_key",
+        "kind": "u",
+        "keys": [
+          4
+        ]
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "account_scope",
+        "name": "account_scope_pkey",
+        "kind": "p",
+        "keys": [
+          1,
+          2
+        ]
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_pkey",
+        "kind": "p",
+        "keys": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "schema_version",
+        "name": "schema_version_pkey",
+        "kind": "p",
+        "keys": [
+          1
+        ]
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "user_binding",
+        "name": "user_binding_pkey",
+        "kind": "p",
+        "keys": [
+          1,
+          2
+        ]
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "user_binding",
+        "name": "user_binding_stock_key",
+        "kind": "u",
+        "keys": [
+          3
+        ]
+      }
+    ],
+    "checks": [
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_singleton",
+        "keys": [
+          1
+        ],
+        "expression": "(singleton = 1)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_version",
+        "keys": [
+          2
+        ],
+        "expression": "(schema_version = 3)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_installation",
+        "keys": [
+          3
+        ],
+        "expression": "(installation_id > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_tenant",
+        "keys": [
+          4
+        ],
+        "expression": "(tenant_id > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_retained",
+        "keys": [
+          5
+        ],
+        "expression": "(total_retained >= 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_total_limit_positive",
+        "keys": [
+          6
+        ],
+        "expression": "(max_total_retained > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_account_limit_positive",
+        "keys": [
+          7
+        ],
+        "expression": "(max_account_retained > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_limit_order",
+        "keys": [
+          7,
+          6
+        ],
+        "expression": "(max_account_retained <= max_total_retained)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_charge_bounded",
+        "keys": [
+          5,
+          6
+        ],
+        "expression": "(total_retained <= max_total_retained)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_lifetime_positive",
+        "keys": [
+          8
+        ],
+        "expression": "(max_lifetime_seconds > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_cli_profile",
+        "keys": [
+          9
+        ],
+        "expression": "(active_profile = 2)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_key",
+        "keys": [
+          10
+        ],
+        "expression": "(active_key_id > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "store_meta",
+        "name": "store_meta_generation",
+        "keys": [
+          11
+        ],
+        "expression": "(config_generation > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "account_scope",
+        "name": "account_scope_tenant",
+        "keys": [
+          1
+        ],
+        "expression": "(tenant_id > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "account_scope",
+        "name": "account_scope_account",
+        "keys": [
+          2
+        ],
+        "expression": "(account_id > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "account_scope",
+        "name": "account_scope_epoch",
+        "keys": [
+          3
+        ],
+        "expression": "(credential_epoch > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "account_scope",
+        "name": "account_scope_revision",
+        "keys": [
+          4
+        ],
+        "expression": "(verifier_revision > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "account_scope",
+        "name": "account_scope_floor",
+        "keys": [
+          5
+        ],
+        "expression": "(clock_floor_seconds >= 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "account_scope",
+        "name": "account_scope_retained",
+        "keys": [
+          6
+        ],
+        "expression": "(retained_count >= 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_cli_profile",
+        "keys": [
+          1
+        ],
+        "expression": "(session_profile = 2)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_key",
+        "keys": [
+          2
+        ],
+        "expression": "(key_id > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_width",
+        "keys": [
+          3
+        ],
+        "expression": "(octet_length(token_digest) = 32)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_tenant",
+        "keys": [
+          4
+        ],
+        "expression": "(tenant_id > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_account",
+        "keys": [
+          5
+        ],
+        "expression": "(account_id > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_issued",
+        "keys": [
+          6
+        ],
+        "expression": "(issued_at_seconds >= 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_expiry",
+        "keys": [
+          7,
+          6
+        ],
+        "expression": "(expires_at_seconds > issued_at_seconds)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_limit",
+        "keys": [
+          8
+        ],
+        "expression": "(issued_limit_seconds > 0)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_window",
+        "keys": [
+          7,
+          6,
+          8
+        ],
+        "expression": "(((expires_at_seconds)::numeric - (issued_at_seconds)::numeric) <= (issued_limit_seconds)::numeric)"
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_epoch",
+        "keys": [
+          9
+        ],
+        "expression": "(credential_epoch > 0)"
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "schema_version",
+        "name": "schema_version_singleton",
+        "keys": [
+          1
+        ],
+        "expression": "(singleton = 1)"
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "schema_version",
+        "name": "schema_version_v2",
+        "keys": [
+          2
+        ],
+        "expression": "(version = 2)"
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "schema_version",
+        "name": "schema_version_source_width",
+        "keys": [
+          3
+        ],
+        "expression": "(octet_length(source_sha256) = 32)"
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "schema_version",
+        "name": "schema_version_ledger_width",
+        "keys": [
+          4
+        ],
+        "expression": "(octet_length(stock_ledger_sha256) = 32)"
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "user_binding",
+        "name": "user_binding_tenant",
+        "keys": [
+          1
+        ],
+        "expression": "(tenant_id > 0)"
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "user_binding",
+        "name": "user_binding_account",
+        "keys": [
+          2
+        ],
+        "expression": "(account_id > 0)"
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "user_binding",
+        "name": "user_binding_stock_positive",
+        "keys": [
+          3
+        ],
+        "expression": "(stock_user_id > 0)"
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "user_binding",
+        "name": "user_binding_exact_id",
+        "keys": [
+          2,
+          3
+        ],
+        "expression": "(account_id = stock_user_id)"
+      }
+    ],
+    "foreign_keys": [
+      {
+        "schema": "fang_session_store_a3",
+        "table": "account_scope",
+        "name": "account_scope_store_tenant",
+        "keys": [
+          1
+        ],
+        "ref_schema": "fang_session_store_a3",
+        "ref_table": "store_meta",
+        "ref_keys": [
+          4
+        ],
+        "ref_index": "store_meta_tenant_key",
+        "equality_type": 20,
+        "on_update": "RESTRICT",
+        "on_delete": "RESTRICT",
+        "match": "SIMPLE",
+        "deferrable": false
+      },
+      {
+        "schema": "fang_session_store_a3",
+        "table": "session_digest",
+        "name": "session_digest_scope",
+        "keys": [
+          4,
+          5
+        ],
+        "ref_schema": "fang_session_store_a3",
+        "ref_table": "account_scope",
+        "ref_keys": [
+          1,
+          2
+        ],
+        "ref_index": "account_scope_pkey",
+        "equality_type": 20,
+        "on_update": "RESTRICT",
+        "on_delete": "RESTRICT",
+        "match": "SIMPLE",
+        "deferrable": false
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "schema_version",
+        "name": "schema_version_store",
+        "keys": [
+          1
+        ],
+        "ref_schema": "fang_session_store_a3",
+        "ref_table": "store_meta",
+        "ref_keys": [
+          1
+        ],
+        "ref_index": "store_meta_pkey",
+        "equality_type": 23,
+        "on_update": "RESTRICT",
+        "on_delete": "RESTRICT",
+        "match": "SIMPLE",
+        "deferrable": false
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "user_binding",
+        "name": "user_binding_scope",
+        "keys": [
+          1,
+          2
+        ],
+        "ref_schema": "fang_session_store_a3",
+        "ref_table": "account_scope",
+        "ref_keys": [
+          1,
+          2
+        ],
+        "ref_index": "account_scope_pkey",
+        "equality_type": 20,
+        "on_update": "RESTRICT",
+        "on_delete": "RESTRICT",
+        "match": "SIMPLE",
+        "deferrable": false
+      },
+      {
+        "schema": "fang_atuin_protected_auth_v2",
+        "table": "user_binding",
+        "name": "user_binding_stock",
+        "keys": [
+          3
+        ],
+        "ref_schema": "public",
+        "ref_table": "users",
+        "ref_keys": [
+          1
+        ],
+        "ref_index": "users_pkey",
+        "equality_type": 20,
+        "on_update": "RESTRICT",
+        "on_delete": "RESTRICT",
+        "match": "SIMPLE",
+        "deferrable": false
+      }
+    ],
+    "ri_per_fk": [
+      {
+        "function": "RI_FKey_check_ins",
+        "type": 5,
+        "child": true,
+        "cardinality_per_fk": 1,
+        "name_prefix": "RI_ConstraintTrigger_c_",
+        "name_suffix": "actual trigger OID",
+        "index_binding": "same FK supporting index",
+        "empty_arguments": true,
+        "null_transition_tables": true
+      },
+      {
+        "function": "RI_FKey_check_upd",
+        "type": 17,
+        "child": true,
+        "cardinality_per_fk": 1,
+        "name_prefix": "RI_ConstraintTrigger_c_",
+        "name_suffix": "actual trigger OID",
+        "index_binding": "same FK supporting index",
+        "empty_arguments": true,
+        "null_transition_tables": true
+      },
+      {
+        "function": "RI_FKey_restrict_del",
+        "type": 9,
+        "child": false,
+        "cardinality_per_fk": 1,
+        "name_prefix": "RI_ConstraintTrigger_a_",
+        "name_suffix": "actual trigger OID",
+        "index_binding": "same FK supporting index",
+        "empty_arguments": true,
+        "null_transition_tables": true
+      },
+      {
+        "function": "RI_FKey_restrict_upd",
+        "type": 17,
+        "child": false,
+        "cardinality_per_fk": 1,
+        "name_prefix": "RI_ConstraintTrigger_a_",
+        "name_suffix": "actual trigger OID",
+        "index_binding": "same FK supporting index",
+        "empty_arguments": true,
+        "null_transition_tables": true
+      }
+    ]
+  },
+  "acl": {
+    "service_database": "CONNECT only",
+    "service_schemas": [
+      "fang_session_store_a3",
+      "fang_atuin_protected_auth_v2",
+      "public"
+    ],
+    "table_grants": [
+      {
+        "role": "fang_at_v2_record_reset",
+        "table": "public.store",
+        "privilege": "DELETE"
+      }
+    ],
+    "no_sequence_grant": true,
+    "no_raw_session_grant": true,
+    "no_create_temp_or_role_membership": true,
+    "column_grant_groups": [
+      {
+        "role": "fang_at_v2_credential",
+        "table": "fang_atuin_protected_auth_v2.schema_version",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "version",
+          "source_sha256",
+          "stock_ledger_sha256"
+        ]
+      },
+      {
+        "role": "fang_at_v2_credential",
+        "table": "fang_atuin_protected_auth_v2.user_binding",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "stock_user_id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_credential",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "credential_epoch",
+          "verifier_revision",
+          "clock_floor_seconds"
+        ]
+      },
+      {
+        "role": "fang_at_v2_credential",
+        "table": "fang_session_store_a3.store_meta",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "schema_version",
+          "installation_id",
+          "tenant_id",
+          "max_total_retained",
+          "max_account_retained",
+          "max_lifetime_seconds",
+          "active_profile",
+          "active_key_id",
+          "config_generation"
+        ]
+      },
+      {
+        "role": "fang_at_v2_credential",
+        "table": "public.users",
+        "privilege": "SELECT",
+        "columns": [
+          "id",
+          "username",
+          "password"
+        ]
+      },
+      {
+        "role": "fang_at_v2_issue",
+        "table": "fang_atuin_protected_auth_v2.schema_version",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "version",
+          "source_sha256",
+          "stock_ledger_sha256"
+        ]
+      },
+      {
+        "role": "fang_at_v2_issue",
+        "table": "fang_atuin_protected_auth_v2.user_binding",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "stock_user_id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_issue",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "credential_epoch",
+          "verifier_revision",
+          "clock_floor_seconds",
+          "retained_count"
+        ]
+      },
+      {
+        "role": "fang_at_v2_issue",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "UPDATE",
+        "columns": [
+          "clock_floor_seconds",
+          "retained_count"
+        ]
+      },
+      {
+        "role": "fang_at_v2_issue",
+        "table": "fang_session_store_a3.session_digest",
+        "privilege": "INSERT",
+        "columns": [
+          "session_profile",
+          "key_id",
+          "token_digest",
+          "tenant_id",
+          "account_id",
+          "issued_at_seconds",
+          "expires_at_seconds",
+          "issued_limit_seconds",
+          "credential_epoch",
+          "revoked"
+        ]
+      },
+      {
+        "role": "fang_at_v2_issue",
+        "table": "fang_session_store_a3.session_digest",
+        "privilege": "SELECT",
+        "columns": [
+          "session_profile",
+          "key_id",
+          "token_digest",
+          "tenant_id",
+          "account_id",
+          "issued_at_seconds",
+          "expires_at_seconds",
+          "issued_limit_seconds",
+          "credential_epoch",
+          "revoked"
+        ]
+      },
+      {
+        "role": "fang_at_v2_issue",
+        "table": "fang_session_store_a3.store_meta",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "schema_version",
+          "installation_id",
+          "tenant_id",
+          "max_total_retained",
+          "max_account_retained",
+          "max_lifetime_seconds",
+          "active_profile",
+          "active_key_id",
+          "config_generation",
+          "total_retained"
+        ]
+      },
+      {
+        "role": "fang_at_v2_issue",
+        "table": "fang_session_store_a3.store_meta",
+        "privilege": "UPDATE",
+        "columns": [
+          "total_retained"
+        ]
+      },
+      {
+        "role": "fang_at_v2_issue",
+        "table": "public.users",
+        "privilege": "SELECT",
+        "columns": [
+          "id",
+          "username",
+          "password"
+        ]
+      },
+      {
+        "role": "fang_at_v2_password_change",
+        "table": "fang_atuin_protected_auth_v2.schema_version",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "version",
+          "source_sha256",
+          "stock_ledger_sha256"
+        ]
+      },
+      {
+        "role": "fang_at_v2_password_change",
+        "table": "fang_atuin_protected_auth_v2.user_binding",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "stock_user_id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_password_change",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "credential_epoch",
+          "verifier_revision",
+          "clock_floor_seconds",
+          "retained_count"
+        ]
+      },
+      {
+        "role": "fang_at_v2_password_change",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "UPDATE",
+        "columns": [
+          "clock_floor_seconds",
+          "credential_epoch",
+          "verifier_revision"
+        ]
+      },
+      {
+        "role": "fang_at_v2_password_change",
+        "table": "fang_session_store_a3.session_digest",
+        "privilege": "SELECT",
+        "columns": [
+          "session_profile",
+          "key_id",
+          "token_digest",
+          "tenant_id",
+          "account_id",
+          "issued_at_seconds",
+          "expires_at_seconds",
+          "issued_limit_seconds",
+          "credential_epoch",
+          "revoked"
+        ]
+      },
+      {
+        "role": "fang_at_v2_password_change",
+        "table": "fang_session_store_a3.session_digest",
+        "privilege": "UPDATE",
+        "columns": [
+          "revoked"
+        ]
+      },
+      {
+        "role": "fang_at_v2_password_change",
+        "table": "fang_session_store_a3.store_meta",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "schema_version",
+          "installation_id",
+          "tenant_id",
+          "max_total_retained",
+          "max_account_retained",
+          "max_lifetime_seconds",
+          "active_profile",
+          "active_key_id",
+          "config_generation"
+        ]
+      },
+      {
+        "role": "fang_at_v2_password_change",
+        "table": "public.users",
+        "privilege": "SELECT",
+        "columns": [
+          "id",
+          "username",
+          "password"
+        ]
+      },
+      {
+        "role": "fang_at_v2_password_change",
+        "table": "public.users",
+        "privilege": "UPDATE",
+        "columns": [
+          "password"
+        ]
+      },
+      {
+        "role": "fang_at_v2_preview",
+        "table": "fang_atuin_protected_auth_v2.schema_version",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "version",
+          "source_sha256",
+          "stock_ledger_sha256"
+        ]
+      },
+      {
+        "role": "fang_at_v2_preview",
+        "table": "fang_atuin_protected_auth_v2.user_binding",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "stock_user_id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_preview",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "credential_epoch",
+          "verifier_revision",
+          "clock_floor_seconds"
+        ]
+      },
+      {
+        "role": "fang_at_v2_preview",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "UPDATE",
+        "columns": [
+          "clock_floor_seconds"
+        ]
+      },
+      {
+        "role": "fang_at_v2_preview",
+        "table": "fang_session_store_a3.session_digest",
+        "privilege": "SELECT",
+        "columns": [
+          "session_profile",
+          "key_id",
+          "token_digest",
+          "tenant_id",
+          "account_id",
+          "issued_at_seconds",
+          "expires_at_seconds",
+          "issued_limit_seconds",
+          "credential_epoch",
+          "revoked"
+        ]
+      },
+      {
+        "role": "fang_at_v2_preview",
+        "table": "fang_session_store_a3.store_meta",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "schema_version",
+          "installation_id",
+          "tenant_id",
+          "max_total_retained",
+          "max_account_retained",
+          "max_lifetime_seconds",
+          "active_profile",
+          "active_key_id",
+          "config_generation"
+        ]
+      },
+      {
+        "role": "fang_at_v2_preview",
+        "table": "public.users",
+        "privilege": "SELECT",
+        "columns": [
+          "id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_read",
+        "table": "fang_atuin_protected_auth_v2.schema_version",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "version",
+          "source_sha256",
+          "stock_ledger_sha256"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_read",
+        "table": "fang_atuin_protected_auth_v2.user_binding",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "stock_user_id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_read",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "credential_epoch",
+          "verifier_revision",
+          "clock_floor_seconds"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_read",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "UPDATE",
+        "columns": [
+          "clock_floor_seconds"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_read",
+        "table": "fang_session_store_a3.session_digest",
+        "privilege": "SELECT",
+        "columns": [
+          "session_profile",
+          "key_id",
+          "token_digest",
+          "tenant_id",
+          "account_id",
+          "issued_at_seconds",
+          "expires_at_seconds",
+          "issued_limit_seconds",
+          "credential_epoch",
+          "revoked"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_read",
+        "table": "fang_session_store_a3.store_meta",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "schema_version",
+          "installation_id",
+          "tenant_id",
+          "max_total_retained",
+          "max_account_retained",
+          "max_lifetime_seconds",
+          "active_profile",
+          "active_key_id",
+          "config_generation"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_read",
+        "table": "public.store",
+        "privilege": "SELECT",
+        "columns": [
+          "user_id",
+          "client_id",
+          "host",
+          "idx",
+          "timestamp",
+          "version",
+          "tag",
+          "data",
+          "cek"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_read",
+        "table": "public.users",
+        "privilege": "SELECT",
+        "columns": [
+          "id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_reset",
+        "table": "fang_atuin_protected_auth_v2.schema_version",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "version",
+          "source_sha256",
+          "stock_ledger_sha256"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_reset",
+        "table": "fang_atuin_protected_auth_v2.user_binding",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "stock_user_id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_reset",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "credential_epoch",
+          "verifier_revision",
+          "clock_floor_seconds"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_reset",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "UPDATE",
+        "columns": [
+          "clock_floor_seconds"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_reset",
+        "table": "fang_session_store_a3.session_digest",
+        "privilege": "SELECT",
+        "columns": [
+          "session_profile",
+          "key_id",
+          "token_digest",
+          "tenant_id",
+          "account_id",
+          "issued_at_seconds",
+          "expires_at_seconds",
+          "issued_limit_seconds",
+          "credential_epoch",
+          "revoked"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_reset",
+        "table": "fang_session_store_a3.store_meta",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "schema_version",
+          "installation_id",
+          "tenant_id",
+          "max_total_retained",
+          "max_account_retained",
+          "max_lifetime_seconds",
+          "active_profile",
+          "active_key_id",
+          "config_generation"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_reset",
+        "table": "public.store",
+        "privilege": "SELECT",
+        "columns": [
+          "user_id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_reset",
+        "table": "public.users",
+        "privilege": "SELECT",
+        "columns": [
+          "id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_write",
+        "table": "fang_atuin_protected_auth_v2.schema_version",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "version",
+          "source_sha256",
+          "stock_ledger_sha256"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_write",
+        "table": "fang_atuin_protected_auth_v2.user_binding",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "stock_user_id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_write",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "credential_epoch",
+          "verifier_revision",
+          "clock_floor_seconds"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_write",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "UPDATE",
+        "columns": [
+          "clock_floor_seconds"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_write",
+        "table": "fang_session_store_a3.session_digest",
+        "privilege": "SELECT",
+        "columns": [
+          "session_profile",
+          "key_id",
+          "token_digest",
+          "tenant_id",
+          "account_id",
+          "issued_at_seconds",
+          "expires_at_seconds",
+          "issued_limit_seconds",
+          "credential_epoch",
+          "revoked"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_write",
+        "table": "fang_session_store_a3.store_meta",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "schema_version",
+          "installation_id",
+          "tenant_id",
+          "max_total_retained",
+          "max_account_retained",
+          "max_lifetime_seconds",
+          "active_profile",
+          "active_key_id",
+          "config_generation"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_write",
+        "table": "public.store",
+        "privilege": "INSERT",
+        "columns": [
+          "id",
+          "client_id",
+          "host",
+          "idx",
+          "timestamp",
+          "version",
+          "tag",
+          "data",
+          "cek",
+          "user_id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_write",
+        "table": "public.store",
+        "privilege": "SELECT",
+        "columns": [
+          "id",
+          "user_id",
+          "host",
+          "tag",
+          "idx"
+        ]
+      },
+      {
+        "role": "fang_at_v2_record_write",
+        "table": "public.users",
+        "privilege": "SELECT",
+        "columns": [
+          "id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_self_revoke",
+        "table": "fang_atuin_protected_auth_v2.schema_version",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "version",
+          "source_sha256",
+          "stock_ledger_sha256"
+        ]
+      },
+      {
+        "role": "fang_at_v2_self_revoke",
+        "table": "fang_atuin_protected_auth_v2.user_binding",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "stock_user_id"
+        ]
+      },
+      {
+        "role": "fang_at_v2_self_revoke",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "SELECT",
+        "columns": [
+          "tenant_id",
+          "account_id",
+          "credential_epoch",
+          "verifier_revision",
+          "clock_floor_seconds"
+        ]
+      },
+      {
+        "role": "fang_at_v2_self_revoke",
+        "table": "fang_session_store_a3.account_scope",
+        "privilege": "UPDATE",
+        "columns": [
+          "clock_floor_seconds"
+        ]
+      },
+      {
+        "role": "fang_at_v2_self_revoke",
+        "table": "fang_session_store_a3.session_digest",
+        "privilege": "SELECT",
+        "columns": [
+          "session_profile",
+          "key_id",
+          "token_digest",
+          "tenant_id",
+          "account_id",
+          "issued_at_seconds",
+          "expires_at_seconds",
+          "issued_limit_seconds",
+          "credential_epoch",
+          "revoked"
+        ]
+      },
+      {
+        "role": "fang_at_v2_self_revoke",
+        "table": "fang_session_store_a3.session_digest",
+        "privilege": "UPDATE",
+        "columns": [
+          "revoked"
+        ]
+      },
+      {
+        "role": "fang_at_v2_self_revoke",
+        "table": "fang_session_store_a3.store_meta",
+        "privilege": "SELECT",
+        "columns": [
+          "singleton",
+          "schema_version",
+          "installation_id",
+          "tenant_id",
+          "max_total_retained",
+          "max_account_retained",
+          "max_lifetime_seconds",
+          "active_profile",
+          "active_key_id",
+          "config_generation"
+        ]
+      },
+      {
+        "role": "fang_at_v2_self_revoke",
+        "table": "public.users",
+        "privilege": "SELECT",
+        "columns": [
+          "id"
+        ]
+      }
+    ]
+  },
+  "counts": {
+    "local_relations": 13,
+    "local_tables": 5,
+    "local_columns": 34,
+    "local_indexes": 8,
+    "keys": 7,
+    "checks": 37,
+    "foreign_keys": 5,
+    "local_constraints": 49,
+    "ri_triggers": 20,
+    "stock_relations": 26,
+    "service_column_grants": 312,
+    "service_table_grants": 1
+  },
+  "marker": {
+    "application": 2,
+    "store": 3,
+    "profile": 2,
+    "source_digest_bytes": 32,
+    "stock_ledger_digest_bytes": 32,
+    "synthetic_installation": 71,
+    "synthetic_tenant": 13,
+    "synthetic_max_total": 32,
+    "synthetic_max_account": 8,
+    "synthetic_lifetime_seconds": 600,
+    "synthetic_key": 7,
+    "synthetic_generation": 11
+  }
+}

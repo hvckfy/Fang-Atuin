@@ -1,0 +1,112 @@
+name: Disposable protected-v2 A3 SQL catalogue
+
+on:
+  pull_request:
+    paths:
+      - 'packages/atuin-protected-auth-v2-schema/**'
+      - 'packages/atuin-postgres-schema/fixtures/upstream-ledger.json'
+      - 'packages/atuin-postgres-schema/src/ledger.rt'
+      - 'fixtures/sqlx-oracle/**'
+      - '.github/workflows/protected-auth-v2-schema.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/atuin-protected-auth-v2-schema/**'
+      - 'packages/atuin-postgres-schema/fixtures/upstream-ledger.json'
+      - 'packages/atuin-postgres-schema/src/ledger.rt'
+      - 'fixtures/sqlx-oracle/**'
+      - '.github/workflows/protected-auth-v2-schema.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: protected-auth-v2-schema-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  disposable-pg:
+    # CI-only actual SQL catalogue/role fixture. No native authority,
+    # production data, pull_request_target, self-hosted runner or secrets.
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+       github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: atuinsh/atuin
+          ref: d57805f70157da858c3d7fb6644315cc7720f1dc
+          path: atuin-reference
+          persist-credentials: false
+      - name: Exact source and actual disposable A3 SQL catalogue, role and relational evidence
+        id: oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          source_git() {
+            env -i PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC \
+              GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git "$@"
+          }
+          test "$(source_git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(source_git -C atuin-reference rev-parse HEAD)" = d57805f70157da858c3d7fb6644315cc7720f1dc
+          test "$(source_git -C atuin-reference hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
+          env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" \
+            python3 -I -B packages/atuin-protected-auth-v2-schema/ci/check-pg.py \
+            --workspace "$GITHUB_WORKSPACE" --reference "$GITHUB_WORKSPACE/atuin-reference" \
+            --private-dir "$RUNNER_TEMP/fang-a3-empty-catalogue" \
+            --output "$RUNNER_TEMP/fang-a3-empty-catalogue-evidence/report.json" \
+            --head "$EXPECTED_HEAD" --base "$EXPECTED_BASE" --label "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Remove only this run's exact disposable database and private state
+        id: cleanup
+        if: always()
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/fang-a3-empty-catalogue"
+          cleanup_ok=true
+          local_docker() {
+            if test -L "$dir" || test -L "$dir/tool-home" || test -L "$dir/docker-config"; then return 1; fi
+            env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$dir/tool-home" \
+              DOCKER_CONFIG="$dir/docker-config" DOCKER_HOST=unix:///var/run/docker.sock \
+              LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC docker "$@"
+          }
+          if test -f "$dir/pg.cid" && test ! -L "$dir/pg.cid"; then
+            if cid="$(cat "$dir/pg.cid")" && [[ "$cid" =~ ^[0-9a-f]{64}$ ]] &&
+               test "$(local_docker inspect --format '{{.Id}} {{.Name}} {{.Config.Image}} {{index .Config.Labels "io.fang.atuin.a3"}}' "$cid" 2>/dev/null)" = "$cid /fang-atuin-a3-catalogue-pg postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3 $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"; then
+              local_docker rm -f "$cid" >/dev/null 2>&1 || cleanup_ok=false
+            else
+              cleanup_ok=false
+            fi
+          fi
+          # Missing CID does not authorize removal of an unknown container.
+          # The exact reserved name must nevertheless be absent.
+          if names="$(local_docker container ls -a --format '{{.Names}}' 2>/dev/null)"; then
+            if printf '%s\n' "$names" | grep -Fx 'fang-atuin-a3-catalogue-pg' >/dev/null; then cleanup_ok=false; fi
+          else
+            cleanup_ok=false
+          fi
+          if test -d "$dir" && test ! -L "$dir"; then env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin sudo rm -rf -- "$dir" || cleanup_ok=false; fi
+          test ! -e "$dir" && test ! -L "$dir" || cleanup_ok=false
+          test "$cleanup_ok" = true
+      - name: Retain sanitized SQL-only successful receipt (not native authority)
+        if: ${{ !cancelled() && steps.oracle.outcome == 'success' && steps.cleanup.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: atuin-protected-v2-a3-sql-catalogue-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fang-a3-empty-catalogue-evidence/report.json
+          if-no-files-found: error
+          retention-days: 7
