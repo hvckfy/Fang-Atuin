@@ -40,6 +40,10 @@ PINS={"flow_logs":"61f99f6bf31e4f3f6443d7d2f5205a271b9257497bc3bcebf602072491514
       "shared_material":"2d6b4714139d9f6c0968c1a1f12bd63b134cc72bdc3cf30886879c799761bc49"}
 POSITIVE_QUERY="deps(set(//:"+ROOT+" //:"+TEST+" //:"+FIXTURE+"))"
 NEGATIVE_QUERY="deps(set(//:"+FIXTURE+" //:negative_forge))"
+NIGHTLY_CHANNEL="--@rules_rust//rust/toolchain/channel=nightly"
+NIGHTLY_VERSION="nightly/2026-08-15"
+NIGHTLY_MODULE_SHA256="36a8433c60312b100f7d350dd5c6c87526c278f01412c08dec61bdb6db0dd2a2"
+FANG_STORE_BAZELRC_SHA256="f67f43de18c792790e5810ea5ad72539c2eb1e4d22ad9d8408e05f3caa4a352f"
 FLAGS=("--trim_test_configuration=false","--nocache_test_results","--test_output=all",
        "--flaky_test_attempts=1","--runs_per_test=1","--test_sharding_strategy=disabled")
 SAFE_PATH="/usr/local/bin:/usr/bin:/bin"
@@ -274,11 +278,58 @@ def bazel_args(action):
     overrides=["--override_module="+name+"="+str(root/relative) for name,relative in roles.items()]
     return ["bazel",action,"--override_module=rattle="+str(UPSTREAM[0]),*overrides,
             "--@fang_openssl_backend//:mode="+PROVIDER,"--sandbox_default_allow_network=false","--strip=never",
-            "--color=no","--curses=no",*FLAGS]
+            "--color=no","--curses=no",NIGHTLY_CHANNEL,*FLAGS]
+
+
+def require_nightly_channel(action,argv):
+    # The pinned foreign toolchain contains only a nightly configuration.
+    # rules_rust 0.74.0 defaults this setting to stable unless selected.
+    # Every actual aquery, build and test must use the same fixed channel.
+    require(action in ("aquery","build","test") and argv[:2]==["bazel",action] and
+        [arg for arg in argv[2:] if "rust/toolchain/channel" in arg]==[NIGHTLY_CHANNEL],
+        "wrong exact pinned nightly toolchain selection")
+
+
+def nightly_channel_controls(work):
+    manifest,_=regular(work/"MODULE.bazel",16384)
+    reference,_=regular(FANG[0]/"packages/fang-session-store/.bazelrc",256)
+    require(sha(manifest)==NIGHTLY_MODULE_SHA256 and
+        manifest.count(b'    versions = ["nightly/2026-08-15"],\n')==1 and
+        sha(reference)==FANG_STORE_BAZELRC_SHA256 and reference==b"build "+NIGHTLY_CHANNEL.encode("ascii")+b"\n",
+        "wrong exact pinned nightly module and proven Fang channel source")
+    actions=("aquery","build","test")
+    checked={}
+    rejected=0
+    for action in actions:
+        argv=bazel_args(action)
+        require_nightly_channel(action,argv)
+        selected=argv.index(NIGHTLY_CHANNEL)
+        bare=argv[:selected]+argv[selected+1:]
+        variants=(bare,argv+[NIGHTLY_CHANNEL],
+            bare+[NIGHTLY_CHANNEL.removesuffix("nightly")+"stable"],
+            bare+[NIGHTLY_CHANNEL.removesuffix("nightly")+"beta"],
+            bare+[NIGHTLY_CHANNEL.removesuffix("nightly")],
+            argv+["--@@rules_rust+//rust/toolchain/channel=stable"],
+            argv+["--@rules_rust//rust/toolchain/channel"])
+        for changed in variants:
+            require(changed!=argv,"no-op nightly toolchain control")
+            try:
+                require_nightly_channel(action,changed)
+            except AssertionError:
+                rejected+=1
+            else:
+                raise AssertionError("corrupt nightly toolchain selection accepted")
+        require_nightly_channel(action,argv)
+        checked[action]=NIGHTLY_CHANNEL
+    return {"selected_release":NIGHTLY_VERSION,"root_module_sha256":sha(manifest),
+        "pinned_fang_reference_bazelrc_sha256":sha(reference),
+        "guarded_commands":checked,"refused_controls":rejected}
 
 
 def bazel(work,action,*args,split=False):
-    return capture([*bazel_args(action),*args],work,limit=256*1024*1024 if action=="aquery" else 64*1024*1024,
+    argv=[*bazel_args(action),*args]
+    require_nightly_channel(action,argv)
+    return capture(argv,work,limit=256*1024*1024 if action=="aquery" else 64*1024*1024,
                    timeout=3600,env=ENV,separate=split)
 
 
@@ -304,6 +355,7 @@ AQUERY_DIAG_FLAGS={
     "override-module":"--override_module","override-repository":"--override_repository",
     "provider-mode":"--@fang_openssl_backend//:mode","sandbox-network":"--sandbox_default_allow_network",
     "strip":"--strip","color":"--color","curses":"--curses",
+    "rust-toolchain-channel":"--@rules_rust//rust/toolchain/channel",
     "include-artifacts":"--include_artifacts","include-commandline":"--include_commandline",
     "include-param-files":"--include_param_files","include-file-write":"--include_file_write_contents",
     "output":"--output",
@@ -1137,7 +1189,8 @@ def main():
         require(info(work,"release")=="release 9.3.1","wrong actual Bazel release")
         receipt("toolchain.json",dict(LABELS,compiler_sha256=COMPILER,bazel="9.3.1",version_shape=shape,
             version_controls=HELPER.version_controls(),aquery_controls=HELPER.aquery_controls(STORE_LOGS),
-            aquery_diagnostic_controls=aquery_diagnostic_controls(),call_table_count=len(CALL_TABLE)))
+            aquery_diagnostic_controls=aquery_diagnostic_controls(),call_table_count=len(CALL_TABLE),
+            nightly_selection=nightly_channel_controls(work)))
         try:
             baseline=positive(work,"baseline",clean,controls=True)
             if PART=="mutations":
