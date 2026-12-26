@@ -414,6 +414,64 @@ def mutation_controls(run, function, source):
     return len(transforms)
 
 
+# One fixed previous rejected row, independently identified by actual
+# job 160693939573 and artifact 17922750207 (ordinary+test theorems).
+# Its meaning has NOT been established. These names are a finite public
+# vocabulary from the pinned AnTT told.rs/omega.rs diagnostic renderers
+# and this package's synthetic scalar policy source. Output only ordinal
+# IDs, never an arbitrary token, term, path or reconstructed message.
+LOCKED_DIAGNOSTIC_ANCHOR_SHA256 = "0a055183f1c417aa08a957464e099b09fc5c63349fbec4e9787de25763c58f81"
+RENDERER_PUBLIC_VOCABULARY = (
+    "The", "the", "hypotheses", "hold", "and", "goal", "fail", "fails",
+    "failed", "failure", "failures", "error", "errors", "fatal", "at",
+    "where", "it", "asks", "for", "does", "not", "follow", "as", "is",
+    "posed", "here", "nothing", "but", "type", "known", "of", "grind",
+    "grind_qf", "omega", "As", "far", "they", "tell", "By", "facts",
+    "that", "had", "used", "All", "holds", "read", "from", "what",
+    "part", "true", "false", "True", "False", "result", "exact", "in_tx",
+    "same_lease", "account_locked", "same_scope", "same_verifier",
+    "same_epoch", "same_revision", "active_config", "more", "terms",
+    "values", "change", "statement", "or", "bring", "in", "a",
+    "hypothesis", "makes", "rules", "out", "shown", "which", "be",
+    "may", "proof", "found", "no", "on", "its", "own", "It", "did",
+    "look", "into", "named", "at_zero", "every", "atom", "atoms",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "-", "`", ",",
+    ".", ":", ";", "=", "(", ")", "[", "]", "{", "}", "<", ">",
+    "&", "|", "!", "≡", "→", "λ", "_", "'", "\"",
+)
+RENDERER_PUBLIC_PHRASES = (
+    "the goal fails", "the goal fails, where it asks for ",
+    "the goal does not follow", "The hypotheses hold, and ",
+    "All of that holds, and ", "As far as they tell, ",
+    "By the facts that it had used, ", "It did not look into ",
+    "it fails", "the part fails", "more terms",
+)
+
+
+def renderer_projection(line):
+    """Finite safe vocabulary projection, not a proof/log admission parser."""
+    import hashlib
+
+    encoded=line.encode("utf-8")
+    if len(encoded)>256 or "\n" in line or NATIVE_NON_LF_CONTROL.search(line):
+        return None
+    pieces=re.findall(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+| +|[^ ]",line)
+    if len(pieces)>128 or "".join(pieces)!=line:
+        return None
+    tokens=[]
+    for piece in pieces:
+        if piece and set(piece)=={" "}:
+            tokens.append({"spaces":len(piece)})
+        elif piece in RENDERER_PUBLIC_VOCABULARY:
+            tokens.append({"id":RENDERER_PUBLIC_VOCABULARY.index(piece)+1})
+        else:
+            raw=piece.encode("utf-8")
+            tokens.append({"unknown_bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest()})
+    return {"bytes":len(encoded),"sha256":hashlib.sha256(encoded).hexdigest(),
+            "public_phrase_ids":[i+1 for i,value in enumerate(RENDERER_PUBLIC_PHRASES) if value in line],
+            "tokens":tokens}
+
+
 # Diagnostic projection only. Never return an unknown message, path, source
 # excerpt, command, argument, exception string, or note text. The strict
 # parsers above have no new accepted branches. This receipt is produced
@@ -542,8 +600,19 @@ def mutation_failure_shape(run, function, source, error):
                 elif rest.startswith("unexpected output of "+owner+": "):
                     predicate="diagnostic-interior"
                     anchor=rest[len("unexpected output of "+owner+": "):]
+    anchors=[i for i,line in enumerate(lines,1) if anchor is not None and line==anchor][:4]
+    # Project ONE exact historical rejected note, even if its identical
+    # bytes appeared in both owner actions. Unknown/new anchors receive
+    # only the original V1.2 record shape and digest. No accepted branch
+    # or error category uses this projection.
+    renderer=None
+    if (function=="locked" and predicate=="diagnostic-interior" and anchors and
+            utf8 and anchor is not None and len(anchor.encode("utf-8"))==67 and
+            NOTE.fullmatch(anchor) and INNER.search(PHRASES.sub("",anchor)) and
+            hashlib.sha256(anchor.encode("utf-8")).hexdigest()==LOCKED_DIAGNOSTIC_ANCHOR_SHA256):
+        renderer=renderer_projection(anchor)
     return {"predicate":predicate,"control_index":int(control[2]) if control else 0,
-            "anchor_records":[i for i,line in enumerate(lines,1) if anchor is not None and line==anchor][:4],
+            "anchor_records":anchors,"locked_renderer_projection":renderer,
             "returncode":run.returncode,"utf8":utf8,"ends_lf":text.endswith("\n"),
             "non_lf_control":bool(NATIVE_NON_LF_CONTROL.search(text)),
             "record_count":record_count,"retained_records":len(lines),"exact_declaration_line":declaration,
@@ -565,4 +634,27 @@ def mutation_reporter_controls(run, function, source):
         result=mutation_failure_shape(run,function,source,AssertionError(message))
         if (result["predicate"],result["control_index"])!=(predicate,index) or canary in json.dumps(result):
             raise AssertionError("wrong private mutation predicate projection")
-    return 4
+    # These are data-only controls hosted on each real accepted mutation.
+    # The unknown canary must be represented by its byte count and hash,
+    # never shown. Public vocabulary IDs are precise and spaces preserved.
+    projected_line="      -- The hypotheses hold, and the goal fails at `"+canary+"` = `false`"
+    projected=renderer_projection(projected_line)
+    unknown={"unknown_bytes":len(canary),"sha256":__import__("hashlib").sha256(canary.encode("ascii")).hexdigest()}
+    if (projected is None or projected["tokens"][:3]!=[{"spaces":6},
+            {"id":RENDERER_PUBLIC_VOCABULARY.index("-")+1},
+            {"id":RENDERER_PUBLIC_VOCABULARY.index("-")+1}] or
+            projected["public_phrase_ids"]!=[1,4] or
+            projected["tokens"].count(unknown)!=1 or canary in json.dumps(projected)):
+        raise AssertionError("wrong fixed renderer vocabulary projection")
+    unrelated="      -- the goal failed at "+canary
+    result=mutation_failure_shape(SimpleNamespace(returncode=1,stdout=unrelated+"\n"),"locked",source,
+        AssertionError("no targeted proof rejection for locked: unexpected output of "+OWNERS[0]+": "+unrelated))
+    if (result["predicate"]!="diagnostic-interior" or result["anchor_records"]!=[1] or
+            result["locked_renderer_projection"] is not None or canary in json.dumps(result)):
+        raise AssertionError("new renderer note was exposed")
+    for over_budget in ("a"*257, ";"*129, "x\r", "x\n", "x\x00"):
+        if renderer_projection(over_budget) is not None:
+            raise AssertionError("renderer projection accepted noncanonical or oversized input")
+    if shape["locked_renderer_projection"] is not None:
+        raise AssertionError("unattributed renderer projection")
+    return 12
