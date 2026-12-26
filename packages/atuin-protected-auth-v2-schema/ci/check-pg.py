@@ -44,6 +44,7 @@ LIMIT=2*1024*1024
 BASE=Path("fang-a3-empty-catalogue")
 STAGE="entry"
 COMMAND_ENV=None
+READINESS=None
 
 
 class Refused(ValueError):
@@ -218,13 +219,22 @@ def image_identity(cid,label):
 
 
 def prepare_container(directory,label):
+    global READINESS
+    stage("postgres-reserved-name")
     need(not command(["docker","container","ls","-a","--filter","name=^/"+PG_NAME+"$","--format","{{.Names}}"]).stdout)
+    stage("postgres-network-gateway")
     gateway_raw=command(["docker","network","inspect","bridge","--format",
                 "{{(index .IPAM.Config 0).Gateway}}"]).stdout.strip().decode("ascii")
     gateway=ipaddress.IPv4Address(gateway_raw)
     need(str(gateway)==gateway_raw and gateway.is_private and not gateway.is_loopback)
+    stage("postgres-private-mount-sources")
     certs=directory/"certs"
     certs.mkdir(mode=0o755)
+    # The fixture umask is deliberately 077. An explicit mkdir mode is
+    # filtered by that umask; the PostgreSQL UID behind the bind mount
+    # must traverse this public-certificate directory. Its host parent
+    # remains private (0700); no credential directory is relaxed.
+    certs.chmod(0o755)
     creds=directory/"credentials"
     creds.mkdir(mode=0o700)
     bootstrap=secrets.token_hex(32)
@@ -239,6 +249,7 @@ def prepare_container(directory,label):
         write_new(creds/(role+".pgpass"),"".join(
             host+":5432:"+db+":"+role+":"+value+"\n" for host in ("localhost","/var/run/postgresql")
             for db in (DB,REFERENCE_DB,"postgres")).encode())
+    stage("postgres-ca-and-server-cert")
     command(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj",
              "/CN=Fang Atuin A3 disposable CA","-keyout",str(directory/"ca.key"),"-out",str(certs/"ca.pem")])
     command(["openssl","req","-new","-newkey","rsa:2048","-nodes","-subj","/CN=localhost",
@@ -259,12 +270,46 @@ def prepare_container(directory,label):
          "hostssl "+REFERENCE_DB+" "+REFERENCE_OWNER+" 127.0.0.1/32 scram-sha-256\n"
          "hostssl "+REFERENCE_DB+" "+REFERENCE_OWNER+" "+str(gateway)+"/32 scram-sha-256\n"
          "host all all 0.0.0.0/0 reject\nhost all all ::0/0 reject\n").encode()
+    stage("postgres-hba-file")
     write_new(certs/"pg_hba.conf",hba,0o644)
+    # As with the directory, make the nonsecret HBA readable under the
+    # actual umask; it contains only fixed role names and network rules.
+    (certs/"pg_hba.conf").chmod(0o644)
+    stage("postgres-pinned-image-pull")
     command(["docker","pull",IMAGE],timeout=180)
+    stage("postgres-image-identity")
     uid=command(["docker","run","--rm","--network","none",IMAGE,"id","-u","postgres"]).stdout.strip()
     gid=command(["docker","run","--rm","--network","none",IMAGE,"id","-g","postgres"]).stdout.strip()
     need(re.fullmatch(rb"[1-9][0-9]{0,8}",uid) is not None and re.fullmatch(rb"[1-9][0-9]{0,8}",gid) is not None)
-    command(["sudo","chown",uid.decode()+":"+gid.decode(),str(certs/"server.key"),str(directory/"bootstrap-password")])
+    stage("postgres-private-key-owner")
+    owner=uid.decode()+":"+gid.decode()
+    command(["sudo","chown",owner,str(certs/"server.key"),str(directory/"bootstrap-password")])
+    stage("postgres-host-mount-modes")
+    for path,mode in ((directory,0o700),(creds,0o700),(certs,0o755),(certs/"ca.pem",0o644),
+                      (certs/"server.crt",0o644),(certs/"pg_hba.conf",0o644),
+                      (certs/"server.key",0o600),(directory/"bootstrap-password",0o600)):
+        info=path.lstat()
+        need(not path.is_symlink() and stat.S_IMODE(info.st_mode)==mode)
+        if path in (certs/"server.key",directory/"bootstrap-password"):
+            need(stat.S_ISREG(info.st_mode) and info.st_uid==int(uid) and info.st_gid==int(gid))
+    stage("postgres-actual-mounted-access")
+    # Same pinned image, same numeric nonroot identity, same readonly
+    # mount paths. This no-network preflight checks real permissions
+    # without reading or printing the key or bootstrap password bytes.
+    access=command(["docker","run","--rm","--network","none","--user",owner,
+        "--mount","type=bind,source="+str(certs)+",target=/certs,readonly",
+        "--mount","type=bind,source="+str(directory/"bootstrap-password")+",target=/pg-password,readonly",
+        "--entrypoint","/bin/sh",IMAGE,"-ec",
+        'test "$(id -u):$(id -g)" = "$1"; '
+        'test -d /certs; test -r /certs; test -x /certs; test "$(stat -c %a /certs)" = 755; '
+        'for f in /certs/ca.pem /certs/server.crt /certs/pg_hba.conf; do '
+        'test -f "$f"; test ! -L "$f"; test -r "$f"; test "$(stat -c %a "$f")" = 644; done; '
+        'for f in /certs/server.key /pg-password; do '
+        'test -f "$f"; test ! -L "$f"; test -r "$f"; '
+        'test "$(stat -c %a:%u:%g "$f")" = "600:$1"; done',
+        "fang-a3-mount-access",owner],timeout=30)
+    need(access.stdout==b"" and access.stderr==b"")
+    stage("postgres-container-launch")
     run=command(["docker","run","--detach","--cidfile",str(directory/"pg.cid"),"--name",PG_NAME,
         "--label","io.fang.atuin.a3="+label,"--network","bridge","--publish",HOST+":"+str(PG_PORT)+":5432",
         "--mount","type=bind,source="+str(certs)+",target=/certs,readonly",
@@ -278,19 +323,34 @@ def prepare_container(directory,label):
         "-c","log_statement=none","-c","log_min_messages=panic","-c","log_error_verbosity=terse",
         "-c","log_min_error_statement=panic","-c","log_parameter_max_length=0",
         "-c","log_parameter_max_length_on_error=0"],timeout=60)
+    stage("postgres-container-inspect")
     cid=regular(directory/"pg.cid",128).decode("ascii").strip()
     need(run.stdout.strip()==cid.encode() and image_identity(cid,label)==str(gateway))
+    stage("postgres-final-readiness")
+    READINESS={"socket":[0,0,0,0,0],"tcp":[0,0,0,0,0],"state":"unobserved"}
     for _ in range(90):
         ready=command(["docker","exec",cid,"pg_isready","-U",ADMIN,"-d","postgres"],timeout=5,ok=False)
+        READINESS["socket"][ready.returncode if 0<=ready.returncode<=3 else 4]+=1
         if ready.returncode==0:
             # The initdb temporary socket can briefly answer. Verify the
             # actual final TLS-ready TCP listener before provisioning.
             tcp=command(["docker","exec",cid,"pg_isready","-h",HOST,"-U",ADMIN,"-d","postgres"],timeout=5,ok=False)
+            READINESS["tcp"][tcp.returncode if 0<=tcp.returncode<=3 else 4]+=1
             if tcp.returncode==0:
                 break
         time.sleep(1)
     else:
+        # Diagnostic only, after refusal is certain. Keep fixed state
+        # vocabulary and finite probe counters, never child output.
+        try:
+            state=command(["docker","inspect","--format","{{.State.Status}}",cid],timeout=5,ok=False)
+            known={b"created\n":"created",b"running\n":"running",b"paused\n":"paused",
+                   b"restarting\n":"restarting",b"removing\n":"removing",b"exited\n":"exited",b"dead\n":"dead"}
+            READINESS["state"]=known.get(state.stdout,"unknown") if state.returncode==0 else "inspect-refused"
+        except Exception:
+            READINESS["state"]="inspect-unavailable"
         raise Refused("fixed readiness refused")
+    READINESS=None
     return cid,str(gateway),passwords,sha(hba)
 
 
@@ -1234,4 +1294,11 @@ if __name__=="__main__":
     try:
         main(args)
     except Exception:
-        raise SystemExit("A3 disposable SQL fixture refused at "+STAGE) from None
+        detail=""
+        if STAGE=="postgres-final-readiness" and READINESS is not None:
+            # These are numeric process exit-code buckets (0,1,2,3,other)
+            # from at most 90 probes per kind, not interpreted server
+            # status or raw Docker/PostgreSQL diagnostics.
+            detail=" socket-rc="+",".join(map(str,READINESS["socket"]))+" tcp-rc="+",".join(
+                map(str,READINESS["tcp"]))+" container-state="+READINESS["state"]
+        raise SystemExit("A3 disposable SQL fixture refused at "+STAGE+detail) from None
