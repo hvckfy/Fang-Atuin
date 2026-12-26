@@ -1,0 +1,476 @@
+#![dialect(Rust)]
+
+//! Pure Atuin protected-profile sequencing, distinct from stock CI raw
+//! session reuse. Values are observations and prospective instructions,
+//! never an actual SQL lease, credential result, principal or response.
+//! No token, password, account ID, clock source, provider or SQL is here.
+mod policy;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Next {
+    LoginInput, LoginAccount, LoginVerify, LoginEntropy, IssueLock,
+    IssueFloor, IssueInsert, IssueAccountCharge, IssueStoreCharge, IssueFinalFloor, IssueCommit,
+    ChangeHeader, ChangeBearer, ChangeInput, ChangeVerify, ChangeHash, ChangeLock,
+    ChangeFloor, ChangeVerifier, ChangeStamp, ChangeRevokeAll, ChangeFinalFloor, ChangeCommit,
+}
+
+/// Caller owns the actual HTTP completion, absolute deadline, operation,
+/// secure lease identity and context. Correlation must match all of them.
+pub struct Live {
+    pub connected: bool,
+    pub before_deadline: bool,
+    pub correlated: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    InvalidInput, MissingAuthorization, InvalidAuthorization, UserNotFound,
+    SessionNotFound, PasswordIncorrect, ProviderUnavailable, Busy, Backend,
+    Stale, Cancelled, Deadline, InvalidObservation, WrongPhase, CommitUnknown,
+}
+
+/// A cleanup recommendation only. The actual owner must independently
+/// establish the same synchronized open/failed transaction and remaining
+/// absolute budget before rollback. A discard recommendation refers only
+/// to a concrete lease actually owned by this adapter, never a detached
+/// observation or another owner. No uncertain commit may be replayed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cleanup { None, RollbackIfSynchronized, Discard, DiscardMayHaveCommitted }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    EligibleForAdapterLogin,
+    EligibleForAdapterPasswordChange,
+    Refused(Refusal),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Terminal {
+    pub outcome: Outcome,
+    pub cleanup: Cleanup,
+}
+
+/// Shape observations from the existing stock-compatible input codec. The
+/// adapter maps exact stock reason/status, except agreed protected semantics.
+pub enum Input { Admitted, Refused }
+pub enum Header { Admitted, Missing, Malformed }
+pub enum Lookup {
+    Rows { count: u64, exact: bool, positive: bool },
+    Backend,
+}
+pub enum Verification { Match, Mismatch, MalformedStored, Unsupported, Unavailable, Busy, Failed }
+pub enum Provider { Ready, Unavailable, Busy, Failed }
+
+/// These booleans are observations of the actual same concrete transaction.
+/// They must not be manufactured from A2's historical LookupObservation.
+pub struct LockedAccount {
+    pub exact: bool,
+    pub in_tx: bool,
+    pub same_lease: bool,
+    pub account_locked: bool,
+    pub same_scope: bool,
+    pub same_verifier: bool,
+    pub same_epoch: bool,
+    pub same_revision: bool,
+    pub active_config: bool,
+}
+
+/// The generic typed PgSessionPolicy and full LegacyCliTokenDigest belong
+/// outside this reducer. Both the global retained-count row and account
+/// must actually be locked in that order. No DB lease across KDF/entropy.
+pub struct IssueLock {
+    pub account: LockedAccount,
+    pub store_locked: bool,
+    pub prospective_issue_valid: bool,
+    pub provider_released: bool,
+    pub credential_epoch: u64,
+    pub verifier_revision: u64,
+}
+
+/// A fresh current bearer is checked under the same authoritative account
+/// lock as the actual sensitive change. The selected rows are exactly the
+/// account's unrevoked retained sessions, including the current bearer.
+/// Retaining logically revoked rows never refunds a charge.
+pub struct ChangeLock {
+    pub account: LockedAccount,
+    pub session_current: bool,
+    pub provider_released: bool,
+    pub credential_epoch: u64,
+    pub verifier_revision: u64,
+    pub selected_unrevoked: u64,
+    pub retained_count: u64,
+}
+
+pub enum OpenIssue {
+    Ready(IssueLock),
+    RefusedSynchronized { same_lease: bool },
+    Uncertain,
+}
+pub enum OpenChange {
+    Ready(ChangeLock),
+    RefusedSynchronized { same_lease: bool },
+    Uncertain,
+}
+
+/// These values represent an exact expected actual command tag, count,
+/// in-transaction synchronization and exclusive lease. Public construction
+/// does not make them authority. The adapter checks the real driver receipt.
+pub enum Ack {
+    Acknowledged { count: u64, exact: bool, in_tx: bool, same_lease: bool },
+    RejectedSynchronized { same_lease: bool },
+    Uncertain,
+}
+
+/// The actual fixed CAS updates both positive signed backend coordinates.
+/// The reducer remembers the old and prospective new pair from the lock.
+pub struct StampAck {
+    pub write: Ack,
+    pub old_epoch: u64,
+    pub old_revision: u64,
+    pub new_epoch: u64,
+    pub new_revision: u64,
+}
+
+/// Exact actual scoped UPDATE count and retained-state observations, not a
+/// refund. Uncertain or detached values never permit advancing to COMMIT.
+pub enum RevokeAck {
+    Acknowledged { affected: u64, retained_after: u64, exact: bool, in_tx: bool, same_lease: bool },
+    RejectedSynchronized { same_lease: bool },
+    Uncertain,
+}
+
+/// Late actual floor CAS, scope, lock, and final row state. For issuance
+/// the new row is still within its lifetime; for change no unrevoked row
+/// remains, the new stamp is exact, and retained charges are unchanged.
+pub struct IssueFinal {
+    pub floor: Ack,
+    pub exact_state: bool,
+    pub account_locked: bool,
+    pub clock_nonregressed: bool,
+    pub scope_current: bool,
+    pub new_session_still_valid: bool,
+}
+pub struct ChangeFinal {
+    pub floor: Ack,
+    pub exact_state: bool,
+    pub account_locked: bool,
+    pub clock_nonregressed: bool,
+    pub scope_current: bool,
+    pub no_unrevoked: bool,
+    pub epoch: u64,
+    pub revision: u64,
+    pub retained: u64,
+}
+
+/// Only the real exact idle COMMIT receipt may make the adapter eligible
+/// to deliver. Success here is not a durable receipt or proof of delivery.
+pub enum Commit {
+    Acknowledged { sent: bool, exact: bool, idle: bool, same_lease: bool },
+    Uncertain,
+}
+
+pub enum Observation {
+    LoginInput(Input),
+    LoginAccount(Lookup),
+    LoginVerify(Verification),
+    LoginEntropy(Provider),
+    IssueLock(OpenIssue),
+    IssueFloor(Ack),
+    IssueInsert(Ack),
+    IssueAccountCharge(Ack),
+    IssueStoreCharge(Ack),
+    IssueFinalFloor(IssueFinal),
+    IssueCommit(Commit),
+    ChangeHeader(Header),
+    ChangeBearer(Lookup),
+    ChangeInput(Input),
+    ChangeVerify(Verification),
+    ChangeHash(Provider),
+    ChangeLock(OpenChange),
+    ChangeFloor(Ack),
+    ChangeVerifier(Ack),
+    ChangeStamp(StampAck),
+    ChangeRevokeAll(RevokeAck),
+    ChangeFinalFloor(ChangeFinal),
+    ChangeCommit(Commit),
+}
+
+#[derive(Clone, Copy)]
+struct Facts {
+    epoch: u64,
+    revision: u64,
+    next_epoch: u64,
+    next_revision: u64,
+    selected: u64,
+    retained: u64,
+}
+
+impl Facts {
+    fn empty() -> Self {
+        Self { epoch: 0, revision: 0, next_epoch: 0, next_revision: 0, selected: 0, retained: 0 }
+    }
+}
+
+/// Single-use forward plan. Not Copy or Clone. No public constructor of
+/// intermediate steps, no DB/provider access, no proof of actual authority.
+pub struct Flow { next: Next, facts: Facts }
+pub enum Transition { Continue(Flow), Terminal(Terminal) }
+
+fn onward(next: Next, facts: Facts) -> Transition { Transition::Continue(Flow { next, facts }) }
+fn refuse(reason: Refusal, cleanup: Cleanup) -> Transition {
+    Transition::Terminal(Terminal { outcome: Outcome::Refused(reason), cleanup })
+}
+fn eligible(outcome: Outcome) -> Transition {
+    Transition::Terminal(Terminal { outcome, cleanup: Cleanup::None })
+}
+fn account_locked(x: &LockedAccount) -> bool {
+    policy::locked(x.exact, x.in_tx, x.same_lease, x.account_locked, x.same_scope,
+        x.same_verifier, x.same_epoch, x.same_revision, x.active_config)
+}
+fn one_ack(ack: &Ack) -> bool {
+    match ack {
+        Ack::Acknowledged { count, exact, in_tx, same_lease } =>
+            policy::write_one(*count, *exact, *in_tx, *same_lease),
+        _ => false,
+    }
+}
+fn synchronized(ack: &Ack) -> bool {
+    if one_ack(ack) { return true; }
+    match ack { Ack::RejectedSynchronized { same_lease } => *same_lease, _ => false }
+}
+fn ack_cleanup(ack: &Ack) -> Cleanup {
+    if synchronized(ack) { Cleanup::RollbackIfSynchronized } else { Cleanup::Discard }
+}
+fn ack_refusal(ack: &Ack) -> Refusal {
+    match ack { Ack::RejectedSynchronized { .. } => Refusal::Backend, _ => Refusal::InvalidObservation }
+}
+fn ack_transition(ack: Ack, next: Next, facts: Facts) -> Transition {
+    if one_ack(&ack) { return onward(next, facts); }
+    refuse(ack_refusal(&ack), ack_cleanup(&ack))
+}
+fn lookup(lookup: Lookup, missing: Refusal, next: Next, facts: Facts) -> Transition {
+    match lookup {
+        Lookup::Backend => refuse(Refusal::Backend, Cleanup::None),
+        Lookup::Rows { count, exact, positive } =>
+            if policy::unique(count, exact, positive) { onward(next, facts) }
+            else if policy::absent(count, exact, positive) { refuse(missing, Cleanup::None) }
+            else { refuse(Refusal::InvalidObservation, Cleanup::None) },
+    }
+}
+fn verified(verification: Verification, next: Next, facts: Facts) -> Transition {
+    match verification {
+        Verification::Match => onward(next, facts),
+        Verification::Mismatch | Verification::MalformedStored => refuse(Refusal::PasswordIncorrect, Cleanup::None),
+        Verification::Unsupported | Verification::Unavailable => refuse(Refusal::ProviderUnavailable, Cleanup::None),
+        Verification::Busy => refuse(Refusal::Busy, Cleanup::None),
+        Verification::Failed => refuse(Refusal::Backend, Cleanup::None),
+    }
+}
+fn provider(provider: Provider, next: Next, facts: Facts) -> Transition {
+    match provider {
+        Provider::Ready => onward(next, facts),
+        Provider::Unavailable => refuse(Refusal::ProviderUnavailable, Cleanup::None),
+        Provider::Busy => refuse(Refusal::Busy, Cleanup::None),
+        Provider::Failed => refuse(Refusal::Backend, Cleanup::None),
+    }
+}
+fn opening_cleanup(same_lease: bool) -> Cleanup {
+    if same_lease { Cleanup::RollbackIfSynchronized } else { Cleanup::Discard }
+}
+fn stamp_ok(stamp: &StampAck, facts: Facts) -> bool {
+    one_ack(&stamp.write) && policy::same_version(facts.epoch, facts.revision, stamp.old_epoch, stamp.old_revision)
+        && policy::same_version(facts.next_epoch, facts.next_revision, stamp.new_epoch, stamp.new_revision)
+}
+fn revoke_ok(ack: &RevokeAck, facts: Facts) -> bool {
+    match ack {
+        RevokeAck::Acknowledged { affected, retained_after, exact, in_tx, same_lease } =>
+            policy::revoke_exact(facts.selected, facts.retained, *affected, *retained_after, *exact, *in_tx, *same_lease),
+        _ => false,
+    }
+}
+fn revoke_cleanup(ack: &RevokeAck, facts: Facts) -> Cleanup {
+    if revoke_ok(ack, facts) { return Cleanup::RollbackIfSynchronized; }
+    match ack {
+        RevokeAck::RejectedSynchronized { same_lease } => opening_cleanup(*same_lease),
+        _ => Cleanup::Discard,
+    }
+}
+fn issue_final_ok(result: &IssueFinal) -> bool {
+    one_ack(&result.floor)
+        && policy::final_state(result.exact_state, result.account_locked, result.clock_nonregressed, result.scope_current)
+        && result.new_session_still_valid
+}
+fn change_final_ok(result: &ChangeFinal, facts: Facts) -> bool {
+    one_ack(&result.floor)
+        && policy::final_state(result.exact_state, result.account_locked, result.clock_nonregressed, result.scope_current)
+        && result.no_unrevoked
+        && policy::same_version(facts.next_epoch, facts.next_revision, result.epoch, result.revision)
+        && result.retained == facts.retained
+}
+fn commit(result: Commit, outcome: Outcome) -> Transition {
+    match result {
+        Commit::Acknowledged { sent, exact, idle, same_lease } =>
+            if policy::commit(sent, exact, idle, same_lease) { eligible(outcome) }
+            else { refuse(Refusal::CommitUnknown, Cleanup::DiscardMayHaveCommitted) },
+        Commit::Uncertain => refuse(Refusal::CommitUnknown, Cleanup::DiscardMayHaveCommitted),
+    }
+}
+
+fn transaction_step(next: Next) -> bool {
+    match next {
+        Next::IssueLock | Next::IssueFloor | Next::IssueInsert | Next::IssueAccountCharge |
+        Next::IssueStoreCharge | Next::IssueFinalFloor | Next::IssueCommit |
+        Next::ChangeLock | Next::ChangeFloor | Next::ChangeVerifier | Next::ChangeStamp |
+        Next::ChangeRevokeAll | Next::ChangeFinalFloor | Next::ChangeCommit => true,
+        _ => false,
+    }
+}
+fn default_cleanup(next: Next) -> Cleanup {
+    if next == Next::IssueCommit || next == Next::ChangeCommit { Cleanup::DiscardMayHaveCommitted }
+    else if transaction_step(next) { Cleanup::Discard }
+    else { Cleanup::None }
+}
+
+// Planned commit intent or any reported commit takes precedence. An
+// unexpected transaction-bearing event may indicate a real owner even
+// before the planned lock phase; correlation does not establish safety.
+// The adapter disposes only its concrete independently owned lease.
+fn wrong_cleanup(next: Next, event: &Observation) -> Cleanup {
+    if next == Next::IssueCommit || next == Next::ChangeCommit { return Cleanup::DiscardMayHaveCommitted; }
+    match event {
+        Observation::IssueCommit(_) | Observation::ChangeCommit(_) => Cleanup::DiscardMayHaveCommitted,
+        Observation::IssueLock(_) | Observation::IssueFloor(_) | Observation::IssueInsert(_) |
+        Observation::IssueAccountCharge(_) | Observation::IssueStoreCharge(_) | Observation::IssueFinalFloor(_) |
+        Observation::ChangeLock(_) | Observation::ChangeFloor(_) | Observation::ChangeVerifier(_) |
+        Observation::ChangeStamp(_) | Observation::ChangeRevokeAll(_) | Observation::ChangeFinalFloor(_) => Cleanup::Discard,
+        Observation::LoginInput(_) | Observation::LoginAccount(_) | Observation::LoginVerify(_) | Observation::LoginEntropy(_) |
+        Observation::ChangeHeader(_) | Observation::ChangeBearer(_) | Observation::ChangeInput(_) |
+        Observation::ChangeVerify(_) | Observation::ChangeHash(_) => default_cleanup(next),
+    }
+}
+
+// Even when a request loses liveness, a commit intent may have been sent;
+// cancellation or a wrong event must never reduce that uncertainty.
+fn interrupted_cleanup(next: Next, correlated: bool, event: Observation, facts: Facts) -> Cleanup {
+    if next == Next::IssueCommit || next == Next::ChangeCommit { return Cleanup::DiscardMayHaveCommitted; }
+    if !correlated { return wrong_cleanup(next, &event); }
+    let unknown = wrong_cleanup(next, &event);
+    match (next, event) {
+        (Next::IssueLock, Observation::IssueLock(OpenIssue::Ready(x))) =>
+            if account_locked(&x.account) { Cleanup::RollbackIfSynchronized } else { Cleanup::Discard },
+        (Next::ChangeLock, Observation::ChangeLock(OpenChange::Ready(x))) =>
+            if account_locked(&x.account) { Cleanup::RollbackIfSynchronized } else { Cleanup::Discard },
+        (Next::IssueLock, Observation::IssueLock(OpenIssue::RefusedSynchronized { same_lease }))
+          | (Next::ChangeLock, Observation::ChangeLock(OpenChange::RefusedSynchronized { same_lease })) =>
+            opening_cleanup(same_lease),
+        (Next::IssueFloor, Observation::IssueFloor(x)) |
+        (Next::IssueInsert, Observation::IssueInsert(x)) |
+        (Next::IssueAccountCharge, Observation::IssueAccountCharge(x)) |
+        (Next::IssueStoreCharge, Observation::IssueStoreCharge(x)) |
+        (Next::ChangeFloor, Observation::ChangeFloor(x)) |
+        (Next::ChangeVerifier, Observation::ChangeVerifier(x)) => ack_cleanup(&x),
+        (Next::ChangeStamp, Observation::ChangeStamp(x)) =>
+            if stamp_ok(&x, facts) { Cleanup::RollbackIfSynchronized }
+            else { match x.write {
+                Ack::RejectedSynchronized { same_lease } => opening_cleanup(same_lease),
+                _ => Cleanup::Discard,
+            } },
+        (Next::ChangeRevokeAll, Observation::ChangeRevokeAll(x)) => revoke_cleanup(&x, facts),
+        (Next::IssueFinalFloor, Observation::IssueFinalFloor(x)) => ack_cleanup(&x.floor),
+        (Next::ChangeFinalFloor, Observation::ChangeFinalFloor(x)) => ack_cleanup(&x.floor),
+        _ => unknown,
+    }
+}
+
+impl Flow {
+    pub fn fresh_login() -> Self { Self { next: Next::LoginInput, facts: Facts::empty() } }
+    pub fn password_change() -> Self { Self { next: Next::ChangeHeader, facts: Facts::empty() } }
+    pub fn next(&self) -> Next { self.next }
+
+    pub fn advance(self, live: Live, event: Observation) -> Transition {
+        let next = self.next;
+        let facts = self.facts;
+        if !policy::live(live.connected, live.before_deadline, live.correlated) {
+            let reason = if !live.correlated { Refusal::Stale }
+                else if !live.connected { Refusal::Cancelled } else { Refusal::Deadline };
+            return refuse(reason, interrupted_cleanup(next, live.correlated, event, facts));
+        }
+        let unknown = wrong_cleanup(next, &event);
+        match (next, event) {
+            (Next::LoginInput, Observation::LoginInput(Input::Admitted)) => onward(Next::LoginAccount, facts),
+            (Next::LoginInput, Observation::LoginInput(Input::Refused)) => refuse(Refusal::InvalidInput, Cleanup::None),
+            (Next::LoginAccount, Observation::LoginAccount(value)) =>
+                lookup(value, Refusal::UserNotFound, Next::LoginVerify, facts),
+            (Next::LoginVerify, Observation::LoginVerify(value)) => verified(value, Next::LoginEntropy, facts),
+            (Next::LoginEntropy, Observation::LoginEntropy(value)) => provider(value, Next::IssueLock, facts),
+            (Next::IssueLock, Observation::IssueLock(OpenIssue::Ready(lock))) =>
+                if account_locked(&lock.account) && policy::issue_ready(lock.store_locked, lock.prospective_issue_valid, lock.provider_released)
+                    && policy::positive_version(lock.credential_epoch) && policy::positive_version(lock.verifier_revision) {
+                    onward(Next::IssueFloor, facts)
+                } else { refuse(Refusal::InvalidObservation, Cleanup::Discard) },
+            (Next::IssueLock, Observation::IssueLock(OpenIssue::RefusedSynchronized { same_lease })) =>
+                refuse(Refusal::Backend, opening_cleanup(same_lease)),
+            (Next::IssueLock, Observation::IssueLock(OpenIssue::Uncertain)) =>
+                refuse(Refusal::InvalidObservation, Cleanup::Discard),
+            (Next::IssueFloor, Observation::IssueFloor(x)) => ack_transition(x, Next::IssueInsert, facts),
+            (Next::IssueInsert, Observation::IssueInsert(x)) => ack_transition(x, Next::IssueAccountCharge, facts),
+            (Next::IssueAccountCharge, Observation::IssueAccountCharge(x)) => ack_transition(x, Next::IssueStoreCharge, facts),
+            (Next::IssueStoreCharge, Observation::IssueStoreCharge(x)) => ack_transition(x, Next::IssueFinalFloor, facts),
+            (Next::IssueFinalFloor, Observation::IssueFinalFloor(x)) =>
+                if issue_final_ok(&x) { onward(Next::IssueCommit, facts) }
+                else { refuse(ack_refusal(&x.floor), ack_cleanup(&x.floor)) },
+            (Next::IssueCommit, Observation::IssueCommit(x)) => commit(x, Outcome::EligibleForAdapterLogin),
+            (Next::ChangeHeader, Observation::ChangeHeader(Header::Admitted)) => onward(Next::ChangeBearer, facts),
+            (Next::ChangeHeader, Observation::ChangeHeader(Header::Missing)) => refuse(Refusal::MissingAuthorization, Cleanup::None),
+            (Next::ChangeHeader, Observation::ChangeHeader(Header::Malformed)) => refuse(Refusal::InvalidAuthorization, Cleanup::None),
+            (Next::ChangeBearer, Observation::ChangeBearer(value)) =>
+                lookup(value, Refusal::SessionNotFound, Next::ChangeInput, facts),
+            (Next::ChangeInput, Observation::ChangeInput(Input::Admitted)) => onward(Next::ChangeVerify, facts),
+            (Next::ChangeInput, Observation::ChangeInput(Input::Refused)) => refuse(Refusal::InvalidInput, Cleanup::None),
+            (Next::ChangeVerify, Observation::ChangeVerify(value)) => verified(value, Next::ChangeHash, facts),
+            (Next::ChangeHash, Observation::ChangeHash(value)) => provider(value, Next::ChangeLock, facts),
+            (Next::ChangeLock, Observation::ChangeLock(OpenChange::Ready(lock))) => {
+                if !account_locked(&lock.account)
+                    || !policy::change_ready(lock.session_current, lock.provider_released, lock.selected_unrevoked, lock.retained_count) {
+                    return refuse(Refusal::InvalidObservation, Cleanup::Discard);
+                }
+                let next_epoch = match policy::next_version(lock.credential_epoch) {
+                    Some(value) => value, None => return refuse(Refusal::InvalidObservation, Cleanup::RollbackIfSynchronized),
+                };
+                let next_revision = match policy::next_version(lock.verifier_revision) {
+                    Some(value) => value, None => return refuse(Refusal::InvalidObservation, Cleanup::RollbackIfSynchronized),
+                };
+                onward(Next::ChangeFloor, Facts { epoch: lock.credential_epoch, revision: lock.verifier_revision,
+                    next_epoch, next_revision, selected: lock.selected_unrevoked, retained: lock.retained_count })
+            }
+            (Next::ChangeLock, Observation::ChangeLock(OpenChange::RefusedSynchronized { same_lease })) =>
+                refuse(Refusal::Backend, opening_cleanup(same_lease)),
+            (Next::ChangeLock, Observation::ChangeLock(OpenChange::Uncertain)) =>
+                refuse(Refusal::InvalidObservation, Cleanup::Discard),
+            (Next::ChangeFloor, Observation::ChangeFloor(x)) => ack_transition(x, Next::ChangeVerifier, facts),
+            (Next::ChangeVerifier, Observation::ChangeVerifier(x)) => ack_transition(x, Next::ChangeStamp, facts),
+            (Next::ChangeStamp, Observation::ChangeStamp(x)) =>
+                if stamp_ok(&x, facts) { onward(Next::ChangeRevokeAll, facts) }
+                else { match x.write {
+                    Ack::RejectedSynchronized { same_lease } => refuse(Refusal::Backend, opening_cleanup(same_lease)),
+                    _ => refuse(Refusal::InvalidObservation, Cleanup::Discard),
+                } },
+            (Next::ChangeRevokeAll, Observation::ChangeRevokeAll(x)) =>
+                if revoke_ok(&x, facts) { onward(Next::ChangeFinalFloor, facts) }
+                else {
+                    let reason = match &x {
+                        RevokeAck::RejectedSynchronized { .. } => Refusal::Backend,
+                        _ => Refusal::InvalidObservation,
+                    };
+                    refuse(reason, revoke_cleanup(&x, facts))
+                },
+            (Next::ChangeFinalFloor, Observation::ChangeFinalFloor(x)) =>
+                if change_final_ok(&x, facts) { onward(Next::ChangeCommit, facts) }
+                else { refuse(ack_refusal(&x.floor), ack_cleanup(&x.floor)) },
+            (Next::ChangeCommit, Observation::ChangeCommit(x)) => commit(x, Outcome::EligibleForAdapterPasswordChange),
+            _ => refuse(Refusal::WrongPhase, unknown),
+        }
+    }
+}

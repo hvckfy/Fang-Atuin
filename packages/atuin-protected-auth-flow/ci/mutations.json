@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "path": "src/policy.rt",
+  "scope": "Source-only planned hosted single-body mutations; ordinary and test owners must independently refuse the actual named theorem. No native/fallback bypass.",
+  "variants": [
+    {
+      "goal": "live",
+      "old": "{ connected && before_deadline && correlated }",
+      "new": "{ connected && before_deadline && !correlated }",
+      "named_native": "finite_scalar_contract_truth_tables_and_signed_boundaries"
+    },
+    {
+      "goal": "unique",
+      "old": "{ count == 1 && exact && positive }",
+      "new": "{ count == 0 && exact && positive }",
+      "named_native": "stock_codec_reason_categories_without_session_reuse"
+    },
+    {
+      "goal": "absent",
+      "old": "{ count == 0 && exact && !positive }",
+      "new": "{ count == 1 && exact && !positive }",
+      "named_native": "stock_codec_reason_categories_without_session_reuse"
+    },
+    {
+      "goal": "locked",
+      "old": "    exact && in_tx && same_lease && account_locked && same_scope &&\n        same_verifier && same_epoch && same_revision && active_config\n",
+      "new": "    exact && in_tx && same_lease && account_locked &&\n        same_verifier && same_epoch && same_revision && active_config\n",
+      "named_native": "every_locked_observation_and_issue_predicate_is_required"
+    },
+    {
+      "goal": "issue_ready",
+      "old": "{ store_locked && prospective_valid && provider_released }",
+      "new": "{ store_locked && prospective_valid }",
+      "named_native": "every_locked_observation_and_issue_predicate_is_required"
+    },
+    {
+      "goal": "change_ready",
+      "old": "    session_current && provider_released && selected > 0 &&\n        selected <= retained && retained <= 9223372036854775807",
+      "new": "    session_current && provider_released && selected <= retained && retained <= 9223372036854775807",
+      "named_native": "change_requires_fresh_bearer_positive_bounded_selection_and_nonwrapping_stamp"
+    },
+    {
+      "goal": "positive_version",
+      "old": "{ value > 0 && value <= 9223372036854775807 }",
+      "new": "{ value <= 9223372036854775807 }",
+      "named_native": "every_locked_observation_and_issue_predicate_is_required"
+    },
+    {
+      "goal": "next_version",
+      "old": "    if value == 0 || value >= 9223372036854775807 { return None; }",
+      "new": "    if value == 1 || value >= 9223372036854775807 { return None; }",
+      "named_native": "change_requires_fresh_bearer_positive_bounded_selection_and_nonwrapping_stamp"
+    },
+    {
+      "goal": "write_one",
+      "old": "{ count == 1 && exact && in_tx && same_lease }",
+      "new": "{ count == 1 && exact && in_tx }",
+      "named_native": "all_ordinary_dml_acknowledgements_are_exact_one_same_lease"
+    },
+    {
+      "goal": "same_version",
+      "old": "{ expected_epoch == epoch && expected_revision == revision }",
+      "new": "{ expected_epoch == epoch && expected_revision != revision }",
+      "named_native": "stamp_revoke_exact_count_and_retained_charge_must_match_lock"
+    },
+    {
+      "goal": "revoke_exact",
+      "old": "    selected > 0 && selected <= retained && selected == affected &&\n        retained == retained_after && exact && in_tx && same_lease",
+      "new": "    selected > 0 && selected <= retained && selected == affected && exact && in_tx && same_lease",
+      "named_native": "stamp_revoke_exact_count_and_retained_charge_must_match_lock"
+    },
+    {
+      "goal": "final_state",
+      "old": "{ exact && account_locked && clock_nonregressed && scope_current }",
+      "new": "{ exact && account_locked && scope_current }",
+      "named_native": "late_floor_exact_state_and_retention_required_before_commit"
+    },
+    {
+      "goal": "commit",
+      "old": "{ sent && exact && idle && same_lease }",
+      "new": "{ sent && exact && idle }",
+      "named_native": "exact_commit_and_current_delivery_owner_or_discard_uncertain"
+    }
+  ],
+  "equivalents": [
+    {
+      "goal": "live",
+      "old": "{ connected && before_deadline && correlated }",
+      "new": "{ correlated && connected && before_deadline }"
+    },
+    {
+      "goal": "next_version",
+      "old": "    if value == 0 || value >= 9223372036854775807 { return None; }",
+      "new": "    if value == 0 { return None; }\n    if value >= 9223372036854775807 { return None; }"
+    }
+  ]
+}
