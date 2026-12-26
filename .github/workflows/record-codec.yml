@@ -18,6 +18,9 @@ jobs:
   record-codec:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    env:
+      RECORD_PROOF_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      RECORD_PROOF_BASE: ${{ github.event.pull_request.base.sha || '' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -45,19 +48,25 @@ jobs:
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
           bazel build --override_module="rattle=$RATTLE_WORKSPACE" --execution_log_json_file="$RUNNER_TEMP/record-codec-initial-spawns.json" --sandbox_default_allow_network=false //:atuin_record_codec //:record_fixture //:status_query_fixture
-          bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=all //:record_test
+          native_download='--remote_download_regex=^bazel-out/[^/]+/bin/(record_test(_io)?_harness([.]verdict)?|atuin_record_codec[.]tests[.]test-list|record_test[.]sh)$'
+          bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false \
+            --color=no --curses=no --nocache_test_results --test_output=all \
+            --flaky_test_attempts=1 --runs_per_test=1 --test_sharding_strategy=disabled \
+            "$native_download" //:record_test 2>&1 | tee "$RUNNER_TEMP/record-codec-native.log"
           flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
           bazel aquery "${flags[@]}" --output=text 'mnemonic("RattleTheorem",outputs(".*/atuin_record_codec[.]theorem",deps(//:atuin_record_codec)))' > "$RUNNER_TEMP/atuin-record-codec-theorem.txt"
           test "$(grep -Ec '^[[:space:]]*Target: ' "$RUNNER_TEMP/atuin-record-codec-theorem.txt")" = 1
           grep -E '^[[:space:]]*Target: //:atuin_record_codec$' "$RUNNER_TEMP/atuin-record-codec-theorem.txt"
           query_flags=(--output=jsonproto --include_commandline=true --include_artifacts=true --include_param_files=true)
-          bazel aquery "${flags[@]}" "${query_flags[@]}" 'mnemonic("RattleVerdict",outputs(".*/record_test_harness[.]verdict",inputs(".*/atuin_record_codec[.]tests[.]linked-theorem",deps(//:record_test))))' > "$RUNNER_TEMP/record_test_harness-verdict.json"
-          python3 -I ../../fixtures/check-record-verdict.py record_test_harness "$RUNNER_TEMP/record_test_harness-verdict.json"
+          for target in record_test_harness record_test_io_harness; do
+            bazel aquery "${flags[@]}" "${query_flags[@]}" "mnemonic(\"RattleVerdict\",outputs(\".*/$target[.]verdict\",inputs(\".*/atuin_record_codec[.]tests[.]linked-theorem\",deps(//:record_test))))" > "$RUNNER_TEMP/$target-verdict.json"
+            python3 -I ../../fixtures/check-record-verdict.py "$target" "$RUNNER_TEMP/$target-verdict.json"
+          done
           for target in record_fixture; do
             bazel aquery "${flags[@]}" "${query_flags[@]}" "mnemonic(\"RattleVerdict\",outputs(\".*/$target[.]verdict\",inputs(\".*/atuin_record_codec[.]typing\",deps(//:$target))))" > "$RUNNER_TEMP/$target-verdict.json"
             python3 -I ../../fixtures/check-record-verdict.py "$target" "$RUNNER_TEMP/$target-verdict.json"
           done
-          for target in record_test_harness record_fixture; do
+          for target in record_test_harness record_test_io_harness record_fixture; do
             verdict="bazel-bin/$target.verdict.axioms"
             if test -e "$verdict"; then test -f "$verdict" && test ! -s "$verdict"; fi
           done
@@ -167,9 +176,6 @@ jobs:
       - name: Verify exact status/query proof and fixture chain
         id: status_graph
         working-directory: packages/atuin-record-codec
-        env:
-          RECORD_PROOF_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          RECORD_PROOF_BASE: ${{ github.event.pull_request.base.sha || '' }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$RECORD_PROOF_HEAD"
@@ -178,12 +184,15 @@ jobs:
           python3 -I fixtures/check-status-query-verdict.py --graph-fixtures
           flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
           bazel aquery "${flags[@]}" --output=jsonproto --include_commandline=true \
-            --include_artifacts=true --include_param_files=true \
-            'deps(//:atuin_record_codec + //:record_test_harness + //:status_query_fixture)' > "$RUNNER_TEMP/status-query-graph.json"
+            --include_artifacts=true --include_param_files=true --include_file_write_contents=true \
+            --color=no --curses=no --nocache_test_results --runs_per_test=1 --test_sharding_strategy=disabled \
+            'deps(//:atuin_record_codec + //:record_test + //:status_query_fixture)' > "$RUNNER_TEMP/status-query-graph.json"
           mkdir -p "$RUNNER_TEMP/status-query-evidence"
           python3 -I fixtures/check-status-query-verdict.py --proof-graph "$RUNNER_TEMP/status-query-graph.json" \
             --proof-report "$RUNNER_TEMP/status-query-evidence/graph.json"
-          for target in record_test_harness status_query_fixture; do
+          python3 -I fixtures/check-native-query-evidence.py initial "$RUNNER_TEMP/status-query-graph.json" \
+            "$RUNNER_TEMP/record-codec-native.log" "$RUNNER_TEMP/status-query-evidence/native-initial.json"
+          for target in record_test_harness record_test_io_harness status_query_fixture; do
             ledger="bazel-bin/$target.verdict.axioms"
             if test -e "$ledger" || test -L "$ledger"; then test -f "$ledger" && test ! -L "$ledger" && test ! -s "$ledger"; fi
           done
@@ -199,11 +208,13 @@ jobs:
       - name: Independent synthetic nested status and decoded query witness
         working-directory: packages/atuin-record-codec
         run: python3 -I fixtures/status-query-oracle.py
-      - name: Retain the scrubbed exact status/query proof graph record
+      - name: Retain the scrubbed exact status/query graph and native evidence records
         if: ${{ !cancelled() && steps.status_graph.outcome == 'success' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: atuin-status-query-proof-graph-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/status-query-evidence/graph.json
+          path: |
+            ${{ runner.temp }}/status-query-evidence/graph.json
+            ${{ runner.temp }}/status-query-evidence/native-*.json
           if-no-files-found: error
           retention-days: 30

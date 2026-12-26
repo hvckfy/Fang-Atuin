@@ -1,9 +1,11 @@
 """Hosted exact semantic controls in a disposable committed source snapshot."""
+import hashlib
 import io
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -33,6 +35,12 @@ CASES = (
 EQUIVALENT = ("if width > 8192 - used", "if 8192 - used < width")
 
 
+NATIVE_DOWNLOAD = (
+    "--remote_download_regex=^bazel-out/[^/]+/bin/"
+    "(record_test(_io)?_harness([.]verdict)?|atuin_record_codec[.]tests[.]test-list|record_test[.]sh)$"
+)
+
+
 def replace_one(source, old, new):
     if old == new or source.count(old) != 1:
         raise AssertionError("ambiguous semantic mutation anchor")
@@ -53,18 +61,40 @@ def build(directory, negative=False):
     return completed
 
 
-def native(directory):
+def native(directory, stage, policy, evidence):
     command = [
         "bazel", "test", "--color=no", "--curses=no", "--test_output=all",
+        "--nocache_test_results", "--flaky_test_attempts=1", "--runs_per_test=1",
+        "--test_sharding_strategy=disabled", NATIVE_DOWNLOAD,
         "--sandbox_default_allow_network=false",
         "--override_module=rattle=" + os.environ["RATTLE_WORKSPACE"],
         "//:record_test",
     ]
     completed = subprocess.run(command, cwd=directory, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, timeout=1200)
-    print(completed.stdout, flush=True)
+                               stderr=subprocess.STDOUT, text=False, timeout=1200)
+    # The same strict exact result and configured test.log are checked
+    # below. Keep raw graph/log only in the private CI runner directory.
     if completed.returncode != 0:
         raise AssertionError("native equivalent/restored control failed")
+    with tempfile.TemporaryDirectory(prefix="record-query-native-evidence-") as directory_name:
+        private = Path(directory_name)
+        logfile, graphfile = private/"test.log", private/"graph.json"
+        logfile.write_bytes(completed.stdout)
+        with graphfile.open("wb") as stream:
+            query = subprocess.run([
+                "bazel", "aquery", "--color=no", "--curses=no",
+                "--sandbox_default_allow_network=false",
+                "--override_module=rattle="+os.environ["RATTLE_WORKSPACE"],
+                "--output=jsonproto", "--include_commandline=true", "--include_artifacts=true",
+                "--include_param_files=true", "--include_file_write_contents=true",
+                "--nocache_test_results", "--test_sharding_strategy=disabled", "--runs_per_test=1", "deps(//:record_test)",
+            ],cwd=directory,stdout=stream,stderr=subprocess.PIPE,timeout=600)
+        if query.returncode != 0:
+            raise AssertionError("native equivalent/restored action graph unavailable")
+        env=dict(os.environ, RECORD_NATIVE_POLICY_SHA256=hashlib.sha256(policy.encode("utf-8")).hexdigest())
+        subprocess.run(["python3","-I","fixtures/check-native-query-evidence.py",stage,
+                        str(graphfile),str(logfile),str(evidence/("native-"+stage+".json"))],
+                       cwd=directory,env=env,check=True,timeout=600)
 
 
 def require_rejection(run, name):
@@ -93,6 +123,12 @@ def require_rejection(run, name):
 
 
 def main():
+    head=subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT.parents[1],timeout=60).decode("ascii").strip()
+    if head!=os.environ["RECORD_PROOF_HEAD"]:
+        raise AssertionError("wrong exact committed mutation snapshot")
+    evidence=Path(os.environ["RUNNER_TEMP"])/"status-query-evidence"
+    if not evidence.is_dir() or evidence.is_symlink():
+        raise AssertionError("missing private sanitized evidence directory")
     snapshot = subprocess.check_output(
         ["git", "archive", "HEAD", "--", PACKAGE], cwd=ROOT.parents[1], timeout=60)
     with tempfile.TemporaryDirectory(prefix="atuin-status-query-proof-") as directory:
@@ -106,7 +142,7 @@ def main():
             source.write_bytes(replace_one(original, *EQUIVALENT).encode("utf-8"))
             if build(work).returncode != 0:
                 raise AssertionError("equivalent query byte guard did not prove")
-            native(work)
+            native(work,"equivalent",replace_one(original,*EQUIVALENT),evidence)
             print("Equivalent query byte guard and native tests accepted", flush=True)
             source.write_bytes(original.encode("utf-8"))
             for name, old, new in CASES:
@@ -116,7 +152,7 @@ def main():
                 source.write_bytes(original.encode("utf-8"))
             if build(work).returncode != 0:
                 raise AssertionError("restored original bounds did not prove")
-            native(work)
+            native(work,"restored",original,evidence)
             print("Restored original bounds and native tests accepted", flush=True)
         finally:
             source.write_bytes(original.encode("utf-8"))
@@ -124,4 +160,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 1:
+        main()
+    else:
+        raise SystemExit("invalid hosted record-codec check mode")
