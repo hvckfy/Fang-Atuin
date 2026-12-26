@@ -45,6 +45,7 @@ BASE=Path("fang-a3-empty-catalogue")
 STAGE="entry"
 COMMAND_ENV=None
 READINESS=None
+PROVISION_DIAGNOSTIC=None
 
 
 class Refused(ValueError):
@@ -360,28 +361,85 @@ def admin(cid,sql,db="postgres"):
         "-U",ADMIN,"-d",db],stdin=sql.encode(),timeout=30).stdout
 
 
+def provision_command(args,stdin=None,timeout=30):
+    global PROVISION_DIAGNOSTIC
+    PROVISION_DIAGNOSTIC={}
+    p=command(args,stdin=stdin,timeout=timeout,ok=False)
+    # Error contents (which may contain SQL or credential bytes) remain
+    # private. Retain only bounded process metadata and an anchored
+    # PostgreSQL verbose SQLSTATE token, never error text.
+    states=set(re.findall(rb"(?m)^(?:ERROR|FATAL|PANIC):  ([0-9A-Z]{5}): ",p.stderr))
+    PROVISION_DIAGNOSTIC={
+        "exit":p.returncode if -255<=p.returncode<=255 else "other",
+        "stdout_bytes_capped4097":min(len(p.stdout),4097),
+        "stderr_bytes_capped4097":min(len(p.stderr),4097),
+        "sqlstate":next(iter(states)).decode("ascii") if len(states)==1 else
+            ("none" if not states else "multiple")}
+    need(p.returncode==0)
+    return p.stdout
+
+
+def provision_admin(cid,sql):
+    # Same exact bootstrap local-socket invocation and SQL as admin().
+    # Verbose error rendering exposes only the structured SQLSTATE to
+    # the private fixed diagnostic parser above; no raw output is shown.
+    return provision_command(["docker","exec","-i",cid,"psql","-X","-qAt","-w",
+        "-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose","-U",ADMIN,"-d","postgres"],sql.encode())
+
+
+def hba_field_kind(value):
+    # No actual string, number, array members, role, address, path, or
+    # error from a row is returned. A finite shape vocabulary only.
+    if value is None:
+        return "null"
+    if type(value) is bool:
+        return "true" if value else "false"
+    if type(value) is int:
+        return "int"
+    if type(value) is str:
+        return "empty-string" if not value else "string"
+    if type(value) is list:
+        return "empty-array" if not value else "array"
+    return "other"
+
+
 def provision(cid,gateway,passwords):
-    need(admin(cid,"SHOW server_version_num;")==b"170006\n")
-    need(admin(cid,"SHOW password_encryption;")==b"scram-sha-256\n")
+    global PROVISION_DIAGNOSTIC
+    stage("postgres-provision-server-version")
+    need(provision_admin(cid,"SHOW server_version_num;")==b"170006\n")
+    stage("postgres-provision-password-encryption")
+    need(provision_admin(cid,"SHOW password_encryption;")==b"scram-sha-256\n")
+    stage("postgres-provision-client-version")
+    version=provision_command(["docker","exec",cid,"psql","--version"],timeout=60)
+    PROVISION_DIAGNOSTIC["expected_version_prefix"]=version.startswith(b"psql (PostgreSQL) 17.6")
+    PROVISION_DIAGNOSTIC["expected_debian_prefix"]=version.startswith(b"psql (PostgreSQL) 17.6 (Debian 17.6-")
     need(re.fullmatch(rb"psql \(PostgreSQL\) 17\.6(?: \(Debian 17\.6-[0-9]+\.pgdg12[0-9]?\+[0-9]+\))?\n",
-        command(["docker","exec",cid,"psql","--version"]).stdout) is not None)
-    for role,pw in passwords.items():
+         version) is not None)
+    for index,(role,pw) in enumerate(passwords.items(),1):
+        stage("postgres-provision-role-input-"+str(index))
+        PROVISION_DIAGNOSTIC={}
         need(role in ALL_ROLES and re.fullmatch(r"[0-9a-f]{64}",pw) is not None)
-        need(admin(cid,"CREATE ROLE "+role+" LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
+        stage("postgres-provision-role-create-"+str(index))
+        need(provision_admin(cid,"CREATE ROLE "+role+" LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
             "NOREPLICATION NOBYPASSRLS PASSWORD '"+pw+"';")==b"")
-    for db,owner in ((DB,OWNER),(REFERENCE_DB,REFERENCE_OWNER)):
-        need(admin(cid,"CREATE DATABASE "+db+" OWNER "+owner+";")==b"")
-        need(admin(cid,"REVOKE ALL ON DATABASE "+db+" FROM PUBLIC;")==b"")
+    for index,(db,owner) in enumerate(((DB,OWNER),(REFERENCE_DB,REFERENCE_OWNER)),1):
+        stage("postgres-provision-database-create-"+str(index))
+        need(provision_admin(cid,"CREATE DATABASE "+db+" OWNER "+owner+";")==b"")
+        stage("postgres-provision-database-revoke-"+str(index))
+        need(provision_admin(cid,"REVOKE ALL ON DATABASE "+db+" FROM PUBLIC;")==b"")
     names=",".join("'"+role+"'" for role in ALL_ROLES)
-    need(admin(cid,"SELECT count(*)=10 AND bool_and(rolcanlogin AND NOT rolinherit AND NOT rolsuper "
+    stage("postgres-provision-verifier-census")
+    need(provision_admin(cid,"SELECT count(*)=10 AND bool_and(rolcanlogin AND NOT rolinherit AND NOT rolsuper "
         "AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls "
         "AND rolconfig IS NULL AND rolpassword LIKE 'SCRAM-SHA-256$%') FROM pg_catalog.pg_authid "
         "WHERE rolname IN ("+names+");")==b"t\n")
     # Exact current HBA file, rule order and both distinct DB/role
     # rosters. Inspect privately; retain only the source digest/counts.
-    raw=admin(cid,"SELECT pg_catalog.json_build_array(rule_number,line_number,type,database,user_name,"
+    stage("postgres-provision-hba-query")
+    raw=provision_admin(cid,"SELECT pg_catalog.json_build_array(rule_number,line_number,type,database,user_name,"
         "address,netmask,auth_method,options,error,file_name='/certs/pg_hba.conf')::text "
         "FROM pg_catalog.pg_hba_file_rules ORDER BY line_number;")
+    stage("postgres-provision-hba-json")
     rows=[decode(row) for row in raw.splitlines()]
     expected=[
         [1,1,"local",["all"],[ADMIN],None,None,"trust",None,None,True],
@@ -393,9 +451,22 @@ def provision(cid,gateway,passwords):
         [7,7,"host",["all"],["all"],"0.0.0.0","0.0.0.0","reject",None,None,True],
         [8,8,"host",["all"],["all"],"::","::","reject",None,None,True],
     ]
+    stage("postgres-provision-hba-exact")
+    PROVISION_DIAGNOSTIC["hba_rows_capped9"]=min(len(rows),9)
+    mismatches=[]
+    for index,(observed,want) in enumerate(zip(rows,expected),1):
+        if type(observed) is not list or len(observed)!=len(want):
+            mismatches.append([index,0,hba_field_kind(observed)])
+        else:
+            for field,(actual,required) in enumerate(zip(observed,want),1):
+                if actual!=required:
+                    mismatches.append([index,field,hba_field_kind(actual)])
+    # At most eight rows × eleven fields; does not decide admission.
+    PROVISION_DIAGNOSTIC["hba_mismatch_row_field_kind"]=mismatches
     need(rows==expected)
-    need(admin(cid,"SHOW unix_socket_directories;")==b"/var/run/postgresql\n")
-
+    stage("postgres-provision-socket-directory")
+    need(provision_admin(cid,"SHOW unix_socket_directories;")==b"/var/run/postgresql\n")
+    PROVISION_DIAGNOSTIC=None
 
 def hba_denials(cid):
     # Every disallowed existing role uses its actual correct synthetic
@@ -1301,4 +1372,6 @@ if __name__=="__main__":
             # status or raw Docker/PostgreSQL diagnostics.
             detail=" socket-rc="+",".join(map(str,READINESS["socket"]))+" tcp-rc="+",".join(
                 map(str,READINESS["tcp"]))+" container-state="+READINESS["state"]
+        elif STAGE.startswith("postgres-provision-") and PROVISION_DIAGNOSTIC is not None:
+            detail=" fixed-provision-diagnostic="+json.dumps(PROVISION_DIAGNOSTIC,separators=(",",":"),sort_keys=True)
         raise SystemExit("A3 disposable SQL fixture refused at "+STAGE+detail) from None
