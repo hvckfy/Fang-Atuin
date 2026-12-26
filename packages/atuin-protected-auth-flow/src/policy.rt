@@ -1,0 +1,95 @@
+#![dialect(Rattle)]
+
+// Pure scalar contracts used by the redacted protected sequence. They do
+// not assert that a database, credential, lock or transport really exists.
+
+#[total]
+pub(super) fn live(connected: bool, before_deadline: bool, correlated: bool) -> bool
+    ensures { result ≡ (connected && before_deadline && correlated) }
+{ connected && before_deadline && correlated }
+
+#[total]
+pub(super) fn unique(count: u64, exact: bool, positive: bool) -> bool
+    ensures { result ≡ (eqb count 1 && exact && positive) }
+{ count == 1 && exact && positive }
+
+#[total]
+pub(super) fn absent(count: u64, exact: bool, positive: bool) -> bool
+    ensures { result ≡ (eqb count 0 && exact && not positive) }
+{ count == 0 && exact && !positive }
+
+#[total]
+pub(super) fn locked(exact: bool, in_tx: bool, same_lease: bool, account_locked: bool,
+    same_scope: bool, same_verifier: bool, same_epoch: bool, same_revision: bool, active_config: bool) -> bool
+    ensures {
+        result ≡ (exact && in_tx && same_lease && account_locked && same_scope &&
+            same_verifier && same_epoch && same_revision && active_config)
+    }
+{
+    exact && in_tx && same_lease && account_locked && same_scope &&
+        same_verifier && same_epoch && same_revision && active_config
+}
+
+#[total]
+pub(super) fn issue_ready(store_locked: bool, prospective_valid: bool, provider_released: bool) -> bool
+    ensures { result ≡ (store_locked && prospective_valid && provider_released) }
+{ store_locked && prospective_valid && provider_released }
+
+#[total]
+pub(super) fn change_ready(session_current: bool, provider_released: bool, selected: u64, retained: u64) -> bool
+    ensures {
+        result ≡ (session_current && provider_released && ltb 0 selected &&
+            leb selected retained && leb retained 9223372036854775807)
+    }
+{
+    session_current && provider_released && selected > 0 &&
+        selected <= retained && retained <= 9223372036854775807
+}
+
+#[total]
+pub(super) fn positive_version(value: u64) -> bool
+    ensures { result ≡ (ltb 0 value && leb value 9223372036854775807) }
+{ value > 0 && value <= 9223372036854775807 }
+
+#[total]
+pub(super) fn next_version(value: u64) -> Option<u64>
+    ensures {
+        result ≡ cond (ltb 0 value && ltb value 9223372036854775807) (Some (value + 1)) None
+    }
+{
+    if value == 0 || value >= 9223372036854775807 { return None; }
+    prove! { value + 1 ≤ 9223372036854775807 };
+    Some(value + 1)
+}
+
+#[total]
+pub(super) fn write_one(count: u64, exact: bool, in_tx: bool, same_lease: bool) -> bool
+    ensures { result ≡ (eqb count 1 && exact && in_tx && same_lease) }
+{ count == 1 && exact && in_tx && same_lease }
+
+#[total]
+pub(super) fn same_version(expected_epoch: u64, expected_revision: u64, epoch: u64, revision: u64) -> bool
+    ensures { result ≡ (eqb expected_epoch epoch && eqb expected_revision revision) }
+{ expected_epoch == epoch && expected_revision == revision }
+
+#[total]
+pub(super) fn revoke_exact(selected: u64, retained: u64, affected: u64, retained_after: u64,
+    exact: bool, in_tx: bool, same_lease: bool) -> bool
+    ensures {
+        result ≡ (ltb 0 selected && leb selected retained && eqb selected affected &&
+            eqb retained retained_after && exact && in_tx && same_lease)
+    }
+{
+    selected > 0 && selected <= retained && selected == affected &&
+        retained == retained_after && exact && in_tx && same_lease
+}
+
+#[total]
+pub(super) fn final_state(exact: bool, account_locked: bool, clock_nonregressed: bool, scope_current: bool) -> bool
+    ensures { result ≡ (exact && account_locked && clock_nonregressed && scope_current) }
+{ exact && account_locked && clock_nonregressed && scope_current }
+
+#[total]
+pub(super) fn commit(sent: bool, exact: bool, idle: bool, same_lease: bool) -> bool
+    ensures { result ≡ (sent && exact && idle && same_lease) }
+{ sent && exact && idle && same_lease }

@@ -1,0 +1,11 @@
+#![dialect(Rust)]
+
+use atuin_protected_auth_flow::{Flow, Live, Input, Observation};
+
+fn live() -> Live { Live { connected: true, before_deadline: true, correlated: true } }
+
+fn main() {
+    let flow = Flow::fresh_login();
+    let _first = flow.advance(live(), Observation::LoginInput(Input::Admitted));
+    let _again = flow.advance(live(), Observation::LoginInput(Input::Admitted));
+}
