@@ -33,6 +33,15 @@ CASES = (
         "{ (1 <= maximum && maximum <= 100) && requested < maximum }"),
 )
 EQUIVALENT = ("if width > 8192 - used", "if 8192 - used < width")
+# Bazel 9.3.1 normally removes TestOptions from non-test dependencies.
+# Keep the existing negative proof-only builds at their ordinary profile,
+# but use exactly one untrimmed profile for native positives and queries.
+NATIVE_CONFIG_PROFILE = "explicit-untrimmed-native-v1"
+NATIVE_CONFIG_FLAGS = (
+    "--trim_test_configuration=false", "--nocache_test_results",
+    "--flaky_test_attempts=1", "--runs_per_test=1",
+    "--test_sharding_strategy=disabled", "--test_output=all",
+)
 
 
 NATIVE_DOWNLOAD = (
@@ -48,7 +57,7 @@ def replace_one(source, old, new):
 
 
 def build(directory, negative=False):
-    flags = ["--keep_going"] if negative else []
+    flags = ["--keep_going"] if negative else list(NATIVE_CONFIG_FLAGS)
     command = [
         "bazel", "build", *flags, "--color=no", "--curses=no",
         "--sandbox_default_allow_network=false",
@@ -63,9 +72,7 @@ def build(directory, negative=False):
 
 def native(directory, stage, policy, evidence):
     command = [
-        "bazel", "test", "--color=no", "--curses=no", "--test_output=all",
-        "--nocache_test_results", "--flaky_test_attempts=1", "--runs_per_test=1",
-        "--test_sharding_strategy=disabled", NATIVE_DOWNLOAD,
+        "bazel", "test", "--color=no", "--curses=no", *NATIVE_CONFIG_FLAGS, NATIVE_DOWNLOAD,
         "--sandbox_default_allow_network=false",
         "--override_module=rattle=" + os.environ["RATTLE_WORKSPACE"],
         "//:record_test",
@@ -87,11 +94,12 @@ def native(directory, stage, policy, evidence):
                 "--override_module=rattle="+os.environ["RATTLE_WORKSPACE"],
                 "--output=jsonproto", "--include_commandline=true", "--include_artifacts=true",
                 "--include_param_files=true", "--include_file_write_contents=true",
-                "--nocache_test_results", "--test_sharding_strategy=disabled", "--runs_per_test=1", "deps(//:record_test)",
+                *NATIVE_CONFIG_FLAGS, "deps(//:record_test)",
             ],cwd=directory,stdout=stream,stderr=subprocess.PIPE,timeout=600)
         if query.returncode != 0:
             raise AssertionError("native equivalent/restored action graph unavailable")
-        env=dict(os.environ, RECORD_NATIVE_POLICY_SHA256=hashlib.sha256(policy.encode("utf-8")).hexdigest())
+        env=dict(os.environ, RECORD_NATIVE_CONFIG_PROFILE=NATIVE_CONFIG_PROFILE,
+                 RECORD_NATIVE_POLICY_SHA256=hashlib.sha256(policy.encode("utf-8")).hexdigest())
         subprocess.run(["python3","-I","fixtures/check-native-query-evidence.py",stage,
                         str(graphfile),str(logfile),str(evidence/("native-"+stage+".json"))],
                        cwd=directory,env=env,check=True,timeout=600)

@@ -24,6 +24,22 @@ TESTLOG_PREFIX = ('exec ${PAGER:-/usr/bin/less} "$0" || exit 1\n'
                   '-----------------------------------------------------------------------------\n').encode()
 BUILD_PATH = re.compile(r"bazel-out/[A-Za-z0-9._+~-]+/bin")
 PROOF_INPUTS = ("atuin_record_codec.tests.linked-theorem", "atuin_record_codec.tests.rtb")
+CONFIG_PROFILE = "explicit-untrimmed-native-v1"
+CONFIG_ROLES = {
+    LIST: "test-list",
+    "atuin_record_codec.tests.rtb": "app-bodies",
+    "atuin_record_codec.tests.linked-theorem": "app-linked-theorem",
+    "record_test_harness.rtb": "plain-bodies",
+    "record_test_harness.theorem": "plain-theorem",
+    "record_test_harness.verdict": "plain-verdict",
+    "record_test_harness": "plain-publication",
+    "record_test_io_harness.rtb": "io-bodies",
+    "record_test_io_harness.theorem": "io-theorem",
+    "record_test_io_harness.verdict": "io-verdict",
+    "record_test_io_harness": "io-publication",
+    LAUNCHER: "test-launcher",
+    LAUNCHER+".runfiles": "test-runfiles",
+}
 
 
 def require(ok, message):
@@ -65,7 +81,7 @@ def ids(items):
 
 
 class NativeGraph:
-    def __init__(self, value):
+    def __init__(self, value, diagnose_config=True):
         self.targets = indexes(value["targets"])
         self.frags = indexes(value["pathFragments"])
         self.sets = indexes(value["depSetOfFiles"])
@@ -99,6 +115,8 @@ class NativeGraph:
         self.directory = roots[0]
         self.compiler = self.directory + "/external/rattle+/rattle"
         self.cfg = None
+        self.cfg_role = "none"
+        self.diagnose_config = diagnose_config
         self.records = {}
 
     def id(self, path):
@@ -146,18 +164,63 @@ class NativeGraph:
                     yield arg
         return list(expand(action.get("arguments", []), set()))
 
+    def config_role(self, path):
+        if path == self.directory.removesuffix("/bin")+"/testlogs/record_test/test.log":
+            return "test-runner"
+        suffix = path.removeprefix(self.directory+"/")
+        require(path.startswith(self.directory+"/") and suffix in CONFIG_ROLES,
+                "unexpected configured native role")
+        return CONFIG_ROLES[suffix]
+
+    def config_fingerprint(self, cfg):
+        # Bazel's aquery KnownConfigurations emits only checksum, mnemonic,
+        # platformName, isTool and id, not TestOptions or fragment values.
+        # Hash only the bounded field projection; never print raw graph values.
+        row = self.configs.get(cfg, {})
+        safe = {}
+        for key in ("checksum", "mnemonic", "platformName"):
+            value = row.get(key)
+            safe[key] = value if type(value) is str and len(value)<=256 else None
+        safe["isTool"] = row.get("isTool",False) if row and type(row.get("isTool",False)) is bool else None
+        return sha(json.dumps(safe, sort_keys=True, separators=(",",":")).encode())
+
+    def configuration_refused(self, role, cfg, category):
+        if not self.diagnose_config:
+            return
+        expected, actual = self.configs.get(self.cfg,{}), self.configs.get(cfg,{})
+        # The role and category are fixed strings selected by the checker;
+        # every other observation is a bounded count, boolean or digest.
+        same = {key: bool(expected and actual and expected.get(key)==actual.get(key))
+                for key in ("checksum","mnemonic","platformName")}
+        print("NATIVE_CONFIG_REFUSAL "+json.dumps({
+            "profile":CONFIG_PROFILE,"category":category,"role":role,
+            "first_role":self.cfg_role,"config_count_capped":min(len(self.configs),9999),
+            "expected_sha256":self.config_fingerprint(self.cfg),
+            "actual_sha256":self.config_fingerprint(cfg),"same_checksum":same["checksum"],
+            "same_mnemonic":same["mnemonic"],"same_platform":same["platformName"],
+        }, sort_keys=True,separators=(",",":")),file=sys.stderr,flush=True)
+
     def product(self, path, owner, mnemonic, outputs=None):
         n = self.id(path)
         require(len(self.makers.get(n, [])) == 1, "missing or competing exact native producer")
         action = self.makers[n][0]
         require(self.targets[numeric(action["targetId"])]["label"] == owner
                 and action["mnemonic"] == mnemonic, "wrong exact native producer owner or mnemonic")
-        cfg = numeric(action["configurationId"])
-        require(cfg in self.configs and not self.configs[cfg].get("isTool", False),
-                "wrong native configured target")
+        role = self.config_role(path)
+        try:
+            cfg = numeric(action["configurationId"])
+        except (AssertionError, KeyError):
+            self.configuration_refused(role,None,"missing-or-invalid")
+            raise AssertionError("wrong native configured target") from None
+        if cfg not in self.configs or self.configs[cfg].get("isTool", False):
+            self.configuration_refused(role,cfg,"unknown-or-tool")
+            raise AssertionError("wrong native configured target")
         if self.cfg is None:
             self.cfg = cfg
-        require(cfg == self.cfg, "native configured action mismatch")
+            self.cfg_role = role
+        if cfg != self.cfg:
+            self.configuration_refused(role,cfg,"distinct-configuration")
+            raise AssertionError("native configured action mismatch")
         if outputs is not None:
             require(ids(action["outputIds"]) == {self.id(p) for p in outputs},
                     "unexpected exact native output family")
@@ -319,7 +382,9 @@ class NativeGraph:
         for target in NATIVE:
             self.harness(target)
         log=self.test_runner()
-        return {"configured_directory":self.directory,"test_log":log,"native_actions":self.records}
+        return {"configured_directory":self.directory,"test_log":log,"native_actions":self.records,
+                "native_configuration":{"profile":CONFIG_PROFILE,"all_selected_configuration_ids_equal":True,
+                                        "fingerprint_sha256":self.config_fingerprint(self.cfg)}}
 
 
 def checked_graph(path):
@@ -600,7 +665,7 @@ def graph_controls(value, report):
         old=row.get(key)
         try:
             row[key]=new
-            refuses(lambda candidate:NativeGraph(candidate).check(),value)
+            refuses(lambda candidate:NativeGraph(candidate,diagnose_config=False).check(),value)
             count+=1
         finally:
             if had:
@@ -648,6 +713,16 @@ def graph_controls(value, report):
     a=maker(report["test_log"])
     without_input(a,graph.d(LAUNCHER+".runfiles"))
     changed(a,"arguments",["external/bazel_tools/tools/test/test-setup.sh","./wrong.sh"])
+    # The untrimmed native profile requires one exact configuration ID,
+    # even if a different graph ID has the same apparent metadata.
+    expected_cfg=numeric(maker(listing)["configurationId"])
+    new_cfg=max(graph.configs)+1
+    value["configuration"].append(dict(graph.configs[expected_cfg],id=new_cfg))
+    try:
+        for path in (graph.d(NATIVE[0]+".verdict"),graph.d(LAUNCHER),report["test_log"]):
+            changed(maker(path),"configurationId",new_cfg)
+    finally:
+        value["configuration"].pop()
     # The original graph must remain equivalent after all in-place controls.
     require(NativeGraph(value).check()=={k:v for k,v in report.items() if k!="raw_graph_sha256"},
             "native checker control failed to restore original evidence")
@@ -667,10 +742,13 @@ def main():
     listing=read_leaf(Path.cwd()/graph["configured_directory"]/LIST,1024*1024)
     log_count=log_controls(raw,material["native_names"],listing) if stage=="initial" else 0
     bytes_count=material_controls(Path.cwd(),graph,raw) if stage=="initial" else 0
+    if stage=="initial":
+        require((graph_count,log_count,bytes_count)==(34,28,6),"wrong exact native evidence control inventory")
     head,base=os.environ["RECORD_PROOF_HEAD"],os.environ.get("RECORD_PROOF_BASE","")
     run,attempt=os.environ["GITHUB_RUN_ID"],os.environ["GITHUB_RUN_ATTEMPT"]
     require(re.fullmatch(r"[0-9a-f]{40}",head) and (not base or re.fullmatch(r"[0-9a-f]{40}",base))
             and re.fullmatch(r"[1-9][0-9]*",run) and re.fullmatch(r"[1-9][0-9]*",attempt)
+            and os.environ["RECORD_NATIVE_CONFIG_PROFILE"]==CONFIG_PROFILE
             and os.environ["RATTLE_COMMIT"]==RATTLE and Path(".bazelversion").read_text().strip()=="9.3.1"
             and Path("MODULE.bazel").read_text().count('    commit = "'+FANG+'",')==1,
             "wrong exact native CI provenance")

@@ -49,10 +49,26 @@ jobs:
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
           bazel build --override_module="rattle=$RATTLE_WORKSPACE" --execution_log_json_file="$RUNNER_TEMP/record-codec-initial-spawns.json" --sandbox_default_allow_network=false //:atuin_record_codec //:record_fixture //:status_query_fixture
           native_download='--remote_download_regex=^bazel-out/[^/]+/bin/(record_test(_io)?_harness([.]verdict)?|atuin_record_codec[.]tests[.]test-list|record_test[.]sh)$'
+          # Bazel 9.3.1 normally trims TestOptions from non-test rules.
+          # The record harnesses and test-list are non-test dependencies of
+          # record_test; use one exact explicit untrimmed native profile.
+          native_profile=(--trim_test_configuration=false --nocache_test_results --test_output=all
+            --flaky_test_attempts=1 --runs_per_test=1 --test_sharding_strategy=disabled)
+          # Transition away from the unchanged default-profile proof/cache
+          # observation in a separate build log. A flag-change analysis
+          # warning is not a native result and must not enter that strict log.
+          # Build the existing test target but do not execute or cache tests.
+          native_prebuild="$RUNNER_TEMP/record-codec-native-prebuild.log"
+          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false \
+            --color=no --curses=no "${native_profile[@]}" "$native_download" //:record_test \
+            2>&1 | (ulimit -f 32768; tee "$native_prebuild")
+          test -s "$native_prebuild"
+          test "$(wc -c < "$native_prebuild")" -le 33554432
+          # The actual native test is still fresh, one attempt, unsharded,
+          # with identical configuration flags and its own strict result log.
           bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false \
-            --color=no --curses=no --nocache_test_results --test_output=all \
-            --flaky_test_attempts=1 --runs_per_test=1 --test_sharding_strategy=disabled \
-            "$native_download" //:record_test 2>&1 | tee "$RUNNER_TEMP/record-codec-native.log"
+            --color=no --curses=no "${native_profile[@]}" "$native_download" //:record_test \
+            2>&1 | tee "$RUNNER_TEMP/record-codec-native.log"
           flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
           bazel aquery "${flags[@]}" --output=text 'mnemonic("RattleTheorem",outputs(".*/atuin_record_codec[.]theorem",deps(//:atuin_record_codec)))' > "$RUNNER_TEMP/atuin-record-codec-theorem.txt"
           test "$(grep -Ec '^[[:space:]]*Target: ' "$RUNNER_TEMP/atuin-record-codec-theorem.txt")" = 1
@@ -190,12 +206,29 @@ jobs:
           mkdir -p "$RUNNER_TEMP/status-query-evidence"
           python3 -I fixtures/check-status-query-verdict.py --proof-graph "$RUNNER_TEMP/status-query-graph.json" \
             --proof-report "$RUNNER_TEMP/status-query-evidence/graph.json"
-          python3 -I fixtures/check-native-query-evidence.py initial "$RUNNER_TEMP/status-query-graph.json" \
-            "$RUNNER_TEMP/record-codec-native.log" "$RUNNER_TEMP/status-query-evidence/native-initial.json"
           for target in record_test_harness record_test_io_harness status_query_fixture; do
             ledger="bazel-bin/$target.verdict.axioms"
             if test -e "$ledger" || test -L "$ledger"; then test -f "$ledger" && test ! -L "$ledger" && test ! -s "$ledger"; fi
           done
+      - name: Verify the exact untrimmed native record configuration
+        id: native_graph
+        working-directory: packages/atuin-record-codec
+        env:
+          RECORD_NATIVE_CONFIG_PROFILE: explicit-untrimmed-native-v1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RECORD_PROOF_HEAD"
+          # Keep the independent prior status/query proof graph's default
+          # trimmed profile unchanged. Match the actual fresh native test
+          # above with this dedicated untrimmed action graph instead.
+          flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
+          bazel aquery "${flags[@]}" --output=jsonproto --include_commandline=true \
+            --include_artifacts=true --include_param_files=true --include_file_write_contents=true \
+            --trim_test_configuration=false --color=no --curses=no --nocache_test_results --test_output=all \
+            --flaky_test_attempts=1 --runs_per_test=1 --test_sharding_strategy=disabled \
+            'deps(//:record_test)' > "$RUNNER_TEMP/record-native-untrimmed-graph.json"
+          python3 -I fixtures/check-native-query-evidence.py initial "$RUNNER_TEMP/record-native-untrimmed-graph.json" \
+            "$RUNNER_TEMP/record-codec-native.log" "$RUNNER_TEMP/status-query-evidence/native-initial.json"
       - name: Reject planted bound defects
         working-directory: packages/atuin-record-codec
         run: python3 -I fixtures/proof-mutations.py
