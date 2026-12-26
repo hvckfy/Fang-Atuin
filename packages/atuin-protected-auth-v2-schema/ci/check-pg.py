@@ -15,6 +15,7 @@ import select
 import socket
 import stat
 import subprocess
+import sys
 import tarfile
 import time
 from urllib.parse import urlencode
@@ -47,6 +48,7 @@ COMMAND_ENV=None
 READINESS=None
 PROVISION_DIAGNOSTIC=None
 FRESH_DIAGNOSTIC=None
+ROLE_DRIFT_DIAGNOSTIC=None
 
 
 class Refused(ValueError):
@@ -917,9 +919,15 @@ def compare_post_stock(pre,post):
     need(functions=={"RI_FKey_restrict_del","RI_FKey_restrict_upd"})
 
 
-def catalogue(conn,files,expected=None):
+def catalogue(conn,files,expected=None,*,role_drift=False):
     rows=conn.query(files["catalogue.sql"],1)
     fields=rows[0].split(b"\t")
+    if role_drift:
+        # Fixed field positions only, never actual row bytes.
+        ROLE_DRIFT_DIAGNOSTIC.update(fields_capped11=min(len(fields),11),
+            expected_false=[] if expected is None else list(expected),
+            observed_false=[i for i,v in enumerate(fields[:11]) if v==b"f"],
+            invalid_positions=[i for i,v in enumerate(fields[:11]) if v not in (b"t",b"f")])
     need(len(fields)==10 and all(value in (b"t",b"f") for value in fields))
     if expected is not None:
         need([i for i,v in enumerate(fields) if v==b"f"]==expected)
@@ -1177,37 +1185,92 @@ def ddl_drift(cid,directory,files,source_digest):
     return actual,projected
 
 
+def role_drift_step(value):
+    global ROLE_DRIFT_DIAGNOSTIC
+    stage("actual-role-drift-"+value)
+    ROLE_DRIFT_DIAGNOSTIC={}
+
+
+def role_drift_admin(cid,sql,expected):
+    # Same exact local socket bootstrap authorization. Expose only the
+    # already bounded fixed SQLSTATE/length/exit metadata on refusal.
+    try:
+        raw=provision_admin(cid,sql)
+    finally:
+        ROLE_DRIFT_DIAGNOSTIC["admin"]=PROVISION_DIAGNOSTIC
+    need(raw==expected)
+
+
 def actual_role_drift(cid,directory,files,source_digest):
+    global ROLE_DRIFT_DIAGNOSTIC
     # The disposable local bootstrap admin is not a service identity.
     # Actual role/catalogue drift is short-lived, restored even on error.
+    # Bound exact catalogue invalidation to the actual case: role config
+    # filters the affected service out of role_rows/services, and hence
+    # out of its 43 expected_column_acl entries. The actual grants are
+    # unchanged: roles_ok AND acl_ok must each independently refuse.
+    membership_scope=(
+        " FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid=m.roleid"
+        " JOIN pg_catalog.pg_roles mr ON mr.oid=m.member"
+        " JOIN pg_catalog.pg_roles g ON g.oid=m.grantor"
+        " WHERE r.rolname='fang_at_v2_preview' AND mr.rolname='fang_at_v2_credential'")
+    setting_scope=(
+        " FROM pg_catalog.pg_db_role_setting s JOIN pg_catalog.pg_roles r ON r.oid=s.setrole"
+        " WHERE r.rolname='fang_at_v2_record_read'")
     cases=(
-        ("unexpected-role-membership",
+        ("membership","unexpected-role-membership",
          "GRANT fang_at_v2_preview TO fang_at_v2_credential WITH INHERIT FALSE, SET TRUE;",
-         "REVOKE fang_at_v2_preview FROM fang_at_v2_credential;"),
-        ("unexpected-role-setting","ALTER ROLE fang_at_v2_record_read SET search_path TO pg_catalog;",
-         "ALTER ROLE fang_at_v2_record_read RESET search_path;"),
+         "REVOKE fang_at_v2_preview FROM fang_at_v2_credential;",
+         "SELECT count(*)=1 AND bool_and(NOT m.admin_option AND NOT m.inherit_option AND m.set_option "
+         "AND g.rolname='"+ADMIN+"')"+membership_scope+";",
+         "SELECT NOT EXISTS(SELECT 1"+membership_scope+");",[0]),
+        ("setting","unexpected-role-setting","ALTER ROLE fang_at_v2_record_read SET search_path TO pg_catalog;",
+         "ALTER ROLE fang_at_v2_record_read RESET search_path;",
+         "SELECT count(*)=1 AND bool_and((s.setdatabase=0 AND "
+         "s.setconfig=ARRAY['search_path=pg_catalog']::pg_catalog.text[]) IS TRUE)"+setting_scope+";",
+         "SELECT NOT EXISTS(SELECT 1"+setting_scope+");",[0,7]),
     )
     result=[]
-    for name,change,restore in cases:
-        need(admin(cid,change)==b"")
+    for label,name,change,restore,planted,absent,failed in cases:
+        role_drift_step(label+"-baseline")
+        role_drift_admin(cid,absent,b"t\n")
+        role_drift_step(label+"-plant")
+        role_drift_admin(cid,change,b"")
         try:
+            role_drift_step(label+"-actual-witness")
+            role_drift_admin(cid,planted,b"t\n")
+            role_drift_step(label+"-owner-begin")
             with Psql(cid,OWNER,DB,directory) as owner:
                 ident=owner.begin()
-                catalogue(owner,files,[0])
+                role_drift_step(label+"-exact-catalogue")
+                catalogue(owner,files,failed,role_drift=True)
+                role_drift_step(label+"-owner-retire")
                 owner.identity(ident)
                 owner.tags("ROLLBACK;",["ROLLBACK"])
         finally:
-            need(admin(cid,restore)==b"")
+            # Successful emergency restore must not hide the earlier
+            # fixed refusal stage. A restore failure itself takes priority.
+            prior_failure=sys.exc_info()[0] is not None
+            previous_stage,previous_diagnostic=STAGE,ROLE_DRIFT_DIAGNOSTIC
+            role_drift_step(label+"-restore")
+            role_drift_admin(cid,restore,b"")
+            role_drift_step(label+"-restored-witness")
+            role_drift_admin(cid,absent,b"t\n")
+            if prior_failure:
+                stage(previous_stage)
+                ROLE_DRIFT_DIAGNOSTIC=previous_diagnostic
+        role_drift_step(label+"-restored-owner-begin")
         with Psql(cid,OWNER,DB,directory) as owner:
             ident=owner.begin()
-            catalogue(owner,files)
+            role_drift_step(label+"-restored-catalogue")
+            catalogue(owner,files,role_drift=True)
+            role_drift_step(label+"-restored-marker-empty")
             marker(owner,files,source_digest)
             empty(owner,files)
             owner.identity(ident)
             owner.tags("ROLLBACK;",["ROLLBACK"])
         result.append(name)
     return result
-
 
 A3="fang_session_store_a3"
 APP="fang_atuin_protected_auth_v2"
@@ -1585,4 +1648,6 @@ if __name__=="__main__":
             detail=" fixed-provision-diagnostic="+json.dumps(PROVISION_DIAGNOSTIC,separators=(",",":"),sort_keys=True)
         elif STAGE.startswith("actual-fresh-") and FRESH_DIAGNOSTIC is not None:
             detail=" fixed-fresh-diagnostic="+json.dumps(FRESH_DIAGNOSTIC,separators=(",",":"),sort_keys=True)
+        elif STAGE.startswith("actual-role-drift-") and ROLE_DRIFT_DIAGNOSTIC is not None:
+            detail=" fixed-role-drift-diagnostic="+json.dumps(ROLE_DRIFT_DIAGNOSTIC,separators=(",",":"),sort_keys=True)
         raise SystemExit("A3 disposable SQL fixture refused at "+STAGE+detail) from None
