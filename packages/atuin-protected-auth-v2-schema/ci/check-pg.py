@@ -431,7 +431,8 @@ def provision(cid,gateway,passwords):
     stage("postgres-provision-verifier-census")
     need(provision_admin(cid,"SELECT count(*)=10 AND bool_and(rolcanlogin AND NOT rolinherit AND NOT rolsuper "
         "AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls "
-        "AND rolconfig IS NULL AND rolpassword LIKE 'SCRAM-SHA-256$%') FROM pg_catalog.pg_authid "
+        "AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_db_role_setting s WHERE s.setrole=a.oid) "
+        "AND (a.rolpassword LIKE 'SCRAM-SHA-256$%') IS TRUE) FROM pg_catalog.pg_authid a "
         "WHERE rolname IN ("+names+");")==b"t\n")
     # Exact current HBA file, rule order and both distinct DB/role
     # rosters. Inspect privately; retain only the source digest/counts.
