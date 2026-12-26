@@ -583,8 +583,73 @@ def seed_stock(binary,directory,cid,gateway,role,db):
         raise Refused("fixed residual stock connection")
 
 
+def stderr_frame(raw,marker,expect,sqlstate_only):
+    # Return None only for a not-yet-complete stream. An exact terminal
+    # marker cannot satisfy the real server-error condition.
+    need(re.fullmatch(rb"FANG_A3_ERR_[0-9a-f]{32}",marker) is not None and
+         re.fullmatch(r"[0-9A-Z]{5}",expect) is not None and len(raw)<=LIMIT)
+    terminal=marker+b"\n"
+    found=re.findall(rb"(?m)^FANG_A3_ERR_[0-9a-f]{32}\n",raw)
+    need(not found or found==[terminal])
+    if not found:
+        return None
+    need(raw.endswith(terminal))
+    prefix=raw[:-len(terminal)]
+    need(re.search(rb"(?m)^FANG_A3_ERR_",prefix) is None)
+    if expect=="00000":
+        need(prefix==b"")
+    elif sqlstate_only:
+        need(prefix==b"ERROR:  "+expect.encode()+b"\n")
+    else:
+        # Ordinary TERSE diagnostics stay private and separate from the
+        # framing marker. Require a real ERROR record and complete LF;
+        # the caller still checks exact named constraints where required.
+        need(re.fullmatch(
+            rb"(?:psql:<stdin>:[1-9][0-9]{0,8}: )?ERROR:  [^\n]+\n",prefix) is not None)
+    return prefix
+
+
+def frame_pair_ready(stdout_result,stderr_result):
+    return stdout_result is not None and stderr_result is not None
+
+
+def stderr_frame_controls():
+    # Hosted finite parser controls, no subprocess/SQL input, no raw
+    # diagnostics. A missing side is never a completed frame.
+    marker=b"FANG_A3_ERR_"+b"a"*32
+    other=b"FANG_A3_ERR_"+b"b"*32
+    terminal=marker+b"\n"
+    error=b"ERROR:  P0001\n"
+    terse=b'ERROR:  fixture violates constraint "a3_example"\n'
+    need(stderr_frame(terminal,marker,"00000",True)==b"")
+    need(stderr_frame(error+terminal,marker,"P0001",True)==error)
+    need(stderr_frame(terse+terminal,marker,"23514",False)==terse)
+    need(stderr_frame(error,marker,"P0001",True) is None)
+    need(stderr_frame(error+terminal[:-1],marker,"P0001",True) is None)
+    need(not frame_pair_ready(([],0),None) and not frame_pair_ready(None,error) and
+         not frame_pair_ready(None,None) and frame_pair_ready(([],0),error) and
+         frame_pair_ready(([],0),b""))
+    rejects=((terminal,other,"00000",True),(terminal+terminal,marker,"00000",True),
+             (terminal+b"extra\n",marker,"00000",True),(error+terminal,marker,"00000",True),
+             (terminal,marker,"P0001",True),(b"ERROR:  P0002\n"+terminal,marker,"P0001",True),
+             (error+error+terminal,marker,"P0001",True),(other+b"\n"+error+terminal,marker,"P0001",True),
+             (b"WARNING:  P0001\n"+terminal,marker,"P0001",True),
+             (b"WARNING:  fixture\n"+terminal,marker,"23514",False),
+             (terse+terminal+b"extra\n",marker,"23514",False),
+             (terse+terse+terminal,marker,"23514",False),
+             (b"FANG_A3_ERR_malformed\n"+terse+terminal,marker,"23514",False),
+             (b"ERROR:  P0001\n"+marker+b"\n"+other+b"\n",marker,"P0001",True))
+    for raw,nonce,state,only in rejects:
+        try:
+            stderr_frame(raw,nonce,state,only)
+        except Refused:
+            pass
+        else:
+            raise Refused("fixed dual-frame corruption accepted")
+
+
 class Psql:
-    """One exact TLS psql connection; fixed sentinel and real SQLSTATE."""
+    """One exact TLS psql connection; ordered per-stream sentinels and real SQLSTATE."""
     def __init__(self,cid,role,db,directory,*,fresh_diagnostic=False):
         self.fresh_diagnostic=fresh_diagnostic
         need(role in ALL_ROLES and db==(REFERENCE_DB if role==REFERENCE_OWNER else DB))
@@ -594,27 +659,48 @@ class Psql:
             "-e","PGCONNECT_TIMEOUT=5","-e","LANG=C","-e","LC_ALL=C",cid,"psql","-X","-A","-t","-F","\t","-w",
             "-v","ON_ERROR_STOP=1","-v","VERBOSITY="+("sqlstate" if fresh_diagnostic else "terse"),"-v","SHOW_CONTEXT=never",
             "-d",f"host=localhost hostaddr=127.0.0.1 port=5432 dbname={db} user={role} sslmode=verify-full sslrootcert=/certs/ca.pem gssencmode=disable"],
-            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.err,env=COMMAND_ENV)
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=COMMAND_ENV)
         self.pending=b""
+        self.stderr_end=0
+        self.last_stderr=b""
         self.role=role
         self.db=db
 
     def __enter__(self):
         return self
 
+    def stop_after_failure(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill();self.proc.wait(timeout=5)
+
     def __exit__(self,kind,value,trace):
         try:
             if kind is None:
-                need(self.proc.poll() is None)
-                self.proc.stdin.write(b"\\q\n");self.proc.stdin.flush();self.proc.stdin.close()
-                need(self.proc.wait(timeout=10)==0 and not self.pending and not self.proc.stdout.read(1))
-            elif self.proc.poll() is None:
-                self.proc.terminate()
                 try:
-                    self.proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    self.proc.kill();self.proc.wait(timeout=5)
+                    need(self.proc.poll() is None and not self.pending)
+                    self.proc.stdin.write(b"\\q\n");self.proc.stdin.flush();self.proc.stdin.close()
+                    until=time.monotonic()+10
+                    streams=[self.proc.stdout,self.proc.stderr]
+                    while streams:
+                        ready,_,_=select.select(streams,[],[],max(0,until-time.monotonic()))
+                        need(bool(ready))
+                        for stream in ready:
+                            need(os.read(stream.fileno(),1)==b"")
+                            streams.remove(stream)
+                    need(self.proc.wait(timeout=max(0,until-time.monotonic()))==0 and
+                         self.logpath.stat().st_size==self.stderr_end)
+                except Exception:
+                    self.stop_after_failure()
+                    raise
+            else:
+                self.stop_after_failure()
         finally:
+            self.proc.stdout.close()
+            self.proc.stderr.close()
             self.err.close()
 
     def fresh_observe(self,phase,**fields):
@@ -632,7 +718,7 @@ class Psql:
                 raw=log.read(8193)
             states=set(re.findall(rb"(?m)^(?:psql:<stdin>:[1-9][0-9]{0,8}: )?(?:ERROR|FATAL|PANIC):  ([0-9A-Z]{5})$",raw))
             FRESH_DIAGNOSTIC.update(process_exit=(rc if rc is not None and -255<=rc<=255 else
-                ("running" if rc is None else "other")),stderr_delta_capped8193=len(raw),
+                ("running" if rc is None else "other")),stderr_failure_delta_capped8193=len(raw),
                 stderr_sqlstate=next(iter(states)).decode("ascii") if len(states)==1 else
                     ("none" if not states else "multiple"))
         except Exception:
@@ -653,15 +739,27 @@ class Psql:
 
     def _frame(self,sql,expect="00000",timeout=30):
         need(self.proc.poll() is None and "\0" not in sql and len(sql.encode())<=256*1024)
-        marker=("FANG_A3_"+secrets.token_hex(16)).encode()
+        nonce=secrets.token_hex(16).encode()
+        marker=b"FANG_A3_"+nonce
+        error_marker=b"FANG_A3_ERR_"+nonce
         before=self.logpath.stat().st_size
-        payload=sql.encode()+b"\n\\echo "+marker+b" :SQLSTATE :ROW_COUNT :ERROR\n"
+        streams=[self.proc.stdout,self.proc.stderr]
+        need(before==self.stderr_end and not self.pending and not select.select(streams,[],[],0)[0])
+        # psql performs the backslash commands after executing the SQL.
+        # \\warn writes a literal to stderr, \\echo to stdout, without
+        # changing the last query's result variables. Transport may
+        # deliver these streams in either order. Admit neither alone.
+        payload=sql.encode()+b"\n\\warn "+error_marker+b"\n\\echo "+marker+b" :SQLSTATE :ROW_COUNT :ERROR\n"
+        self.last_stderr=b""
         self.fresh_observe("frame-send")
         need(self.proc.stdin.write(payload)==len(payload))
         self.proc.stdin.flush()
         self.fresh_observe("frame-wait")
         until=time.monotonic()+timeout
         lines=[]
+        stdout_result=None
+        stderr_result=None
+        stderr_pending=b""
         total=0
         while time.monotonic()<until:
             while b"\n" in self.pending:
@@ -678,30 +776,47 @@ class Psql:
                         self.fresh_observe("frame-marker",marker_fields_capped5=min(len(parts),5),
                             actual_sqlstate=observed_state,row_count_capped10001=observed_count,
                             error_flag=observed_flag,stdout_rows_capped10001=min(len(lines),10001))
-                    need(len(parts)==4 and parts[0]==marker and parts[1]==expect.encode() and
+                    need(stdout_result is None and len(parts)==4 and parts[0]==marker and parts[1]==expect.encode() and
                          re.fullmatch(rb"(0|[1-9][0-9]{0,8})",parts[2]) is not None and
                          parts[3]==(b"false" if expect=="00000" else b"true"))
-                    after=self.logpath.stat().st_size
-                    self.fresh_observe("frame-stderr",stderr_delta_capped8193=min(max(after-before,0),8193))
-                    need(after<=LIMIT and (after==before if expect=="00000" else after>before))
                     self.fresh_observe("frame-tail",pending_bytes_capped4097=min(len(self.pending),4097))
                     need(not self.pending)
-                    return lines,int(parts[2])
+                    stdout_result=(lines,int(parts[2]))
+                    break
                 self.fresh_observe("frame-row",stdout_rows_capped10001=min(len(lines),10001))
-                need(not line.startswith(b"FANG_A3_") and len(lines)<10000)
+                need(stdout_result is None and not line.startswith(b"FANG_A3_") and len(lines)<10000)
                 lines.append(line)
-            ready,_,_=select.select([self.proc.stdout],[],[],max(0,until-time.monotonic()))
+            if stderr_result is None:
+                self.fresh_observe("frame-stderr",stderr_buffer_bytes_capped8193=min(len(stderr_pending),8193))
+                stderr_result=stderr_frame(stderr_pending,error_marker,expect,self.fresh_diagnostic)
+            if frame_pair_ready(stdout_result,stderr_result):
+                need(not self.pending and self.logpath.stat().st_size==before+len(stderr_pending) and
+                     not select.select(streams,[],[],0)[0])
+                self.stderr_end=before+len(stderr_pending)
+                self.last_stderr=stderr_result
+                return stdout_result
+            ready,_,_=select.select(streams,[],[],max(0,until-time.monotonic()))
             if not ready:
                 break
-            block=os.read(self.proc.stdout.fileno(),65536)
-            self.fresh_observe("frame-read",last_block_bytes_capped4097=min(len(block),4097))
-            need(bool(block))
-            total+=len(block)
-            need(total<=4*LIMIT)
-            self.pending+=block
-        self.fresh_observe("frame-timeout")
-        raise Refused("fixed SQL framing timeout")
-
+            # Read available stderr first so a simultaneous EOF on
+            # stdout cannot hide its already-readable private diagnostic.
+            for stream in sorted(ready,key=lambda v:v is self.proc.stdout):
+                block=os.read(stream.fileno(),65536)
+                self.fresh_observe("frame-read",last_block_bytes_capped4097=min(len(block),4097))
+                need(bool(block))
+                if stream is self.proc.stdout:
+                    need(stdout_result is None)
+                    total+=len(block)
+                    need(total<=4*LIMIT)
+                    self.pending+=block
+                else:
+                    need(stderr_result is None and before+len(stderr_pending)+len(block)<=LIMIT)
+                    need(self.err.write(block)==len(block))
+                    self.err.flush()
+                    stderr_pending+=block
+        self.fresh_observe("frame-timeout",stdout_marker_seen=stdout_result is not None,
+            stderr_marker_seen=stderr_result is not None)
+        raise Refused("fixed dual SQL framing timeout")
     def tags(self,sql,tags):
         rows,_=self.frame(sql)
         if self.fresh_diagnostic:
@@ -741,17 +856,14 @@ class Psql:
 
     def negative(self,sql,state,constraint=None):
         self.tags("SAVEPOINT a3_negative;",["SAVEPOINT"])
-        before=self.logpath.stat().st_size
         rows,n=self.frame("\\set ON_ERROR_STOP off\n"+sql,expect=state)
         self.fresh_observe("negative-empty",actual_rows_capped10001=min(len(rows),10001),marker_count_capped10001=min(n,10001))
         need(rows==[] and n==0)
         if constraint is not None:
             need(re.fullmatch(r"[a-z0-9_]{1,63}",constraint) is not None)
-            # Only synthetic database rows. Inspect exact fixed named
-            # constraint in private stderr; never report the raw detail.
-            with self.logpath.open("rb") as log:
-                log.seek(before)
-                raw=log.read(LIMIT+1)
+            # Exact actual current-frame stderr, without its structural
+            # terminal marker; retain the named constraint requirement.
+            raw=self.last_stderr
             need(len(raw)<=LIMIT and raw.count(("constraint \""+constraint+"\"").encode())==1)
         self.tags("\\set ON_ERROR_STOP on\nROLLBACK TO SAVEPOINT a3_negative; RELEASE SAVEPOINT a3_negative;",
                   ["ROLLBACK","RELEASE"])
@@ -1391,6 +1503,8 @@ def main(args):
     stage("source-pin")
     source_digest,ledger=source_identity(workspace,reference,args.head)
     files={p:regular(workspace/ROOT/"fixtures"/p,128*1024).decode("utf-8") for p in FILES if p.endswith(".sql")}
+    stage("dual-sql-framing-controls")
+    stderr_frame_controls()
     stage("postgres-disposable")
     cid,gateway,passwords,hba_digest=prepare_container(directory,args.label)
     stage("postgres-role-provision")
