@@ -291,6 +291,269 @@ def info(work,key):
     return run.stdout.decode("utf-8").removesuffix("\n")
 
 
+# Diagnostic projection only. Never copy a matched raw token, raw path,
+# URL, argv, free-form source text or exception message into evidence.
+# Actual aquery admission remains the existing exact helper below.
+AQUERY_DIAG_CAP=128*1024
+AQUERY_DIAG_LINES=64
+AQUERY_DIAG_LINE_CAP=2048
+AQUERY_DIAG_FLAGS={
+    "trim-test-configuration":"--trim_test_configuration","cache-test-results":"--nocache_test_results",
+    "test-output":"--test_output","flaky-test-attempts":"--flaky_test_attempts",
+    "runs-per-test":"--runs_per_test","test-sharding-strategy":"--test_sharding_strategy",
+    "override-module":"--override_module","override-repository":"--override_repository",
+    "provider-mode":"--@fang_openssl_backend//:mode","sandbox-network":"--sandbox_default_allow_network",
+    "strip":"--strip","color":"--color","curses":"--curses",
+    "include-artifacts":"--include_artifacts","include-commandline":"--include_commandline",
+    "include-param-files":"--include_param_files","include-file-write":"--include_file_write_contents",
+    "output":"--output",
+}
+AQUERY_DIAG_MODULES={
+    "rattle":"rattle","fang":"fang","fang-uuid":"fang_uuid","fang-api-auth":"fang_api_auth",
+    "fang-crypto":"fang_crypto","fang-session":"fang_session","fang-session-store":"fang_session_store",
+    "fang-postgres":"fang_postgres","fang-postgres-secure":"fang_postgres_secure",
+    "fang-tls-openssl":"fang_tls_openssl","fang-openssl-backend":"fang_openssl_backend",
+    "atuin-codec":"atuin_record_codec","atuin-owner":ROOT,"rules-cc":"rules_cc","rules-rust":"rules_rust",
+    "bazel-skylib":"bazel_skylib","platforms":"platforms","rules-shell":"rules_shell","bazel-tools":"bazel_tools",
+    "call-table":"call_table","x86-model":"x86_model",
+}
+AQUERY_DIAG_TARGETS={
+    "root":("//:"+ROOT,"//:"+ROOT+".tests"),
+    "native":("//:"+TEST,"//:"+TEST+"_harness","//:"+TEST+"_io_harness",
+        "//:"+TEST+"_harness_image","//:"+TEST+"_io_harness_image"),
+    "consumer":("//:"+FIXTURE,"//:"+FIXTURE+".crate","//:"+FIXTURE+".tests","//:"+FIXTURE+"_image"),
+    "negative":("//:negative_forge","//:negative_forge.crate","//:negative_forge.tests","//:negative_forge_image"),
+    "provider-mode":("@fang_openssl_backend//:mode","@@fang_openssl_backend+//:mode"),
+}
+AQUERY_DIAG_PHRASES={
+    "unrecognized-option":("unrecognized option","unrecognised option","unknown option","unrecognized command line option"),
+    "invalid-option":("invalid option","error parsing option","invalid value","not a valid option","option requires"),
+    "module-resolution":("error computing the main repository mapping","error computing single extension","module resolution","module discovery","error resolving module"),
+    "module-not-found":("no such module","unknown module","module not found","not found in the module graph","not in the module graph","not a known module","not declared as a dependency"),
+    "module-version":("module version","version conflict","multiple-version override","multiple versions"),
+    "module-override":("override_module","override module","module override","local_path_override","git_override"),
+    "module-file":("module.bazel","module file"),
+    "repository-mapping":("repository mapping","main repository mapping","repository name","no repository visible"),
+    "repository-fetch":("error fetching repository","repository rule","repository could not be resolved","external repository","repository not found"),
+    "registry":("registry","bazel central registry"),
+    "download":("failed to download","error downloading","download failed","downloader","http error"),
+    "checksum":("checksum","sha256 mismatch","integrity check","hash mismatch"),
+    "network":("connection refused","connection reset","certificate","timed out","unable to connect","unknown host"),
+    "no-such-package":("no such package","error loading package","package not found"),
+    "no-such-target":("no such target","target not declared in package","target not found"),
+    "analysis-failure":("analysis of target","analysis failed","analysis of targets","analysis failure"),
+    "load-failure":("failed to load","error loading","build file not found","cannot load","file not found"),
+    "visibility":("not visible from","not a visible dependency","visibility error","not visible to"),
+    "missing-file":("no such file or directory","does not exist","not found"),
+    "query-syntax":("error evaluating query","syntax error","error parsing query","invalid query"),
+    "serialization":("failed to serialize","error serializing","could not serialize"),
+    "configuration":("configuration error","incompatible target","could not resolve toolchain"),
+    "toolchain":("toolchain resolution","toolchain not found","no matching toolchain","toolchain type"),
+    "starlark-fail":("error in fail","traceback (most recent call last)","error in rule"),
+    "duplicate":("duplicate","are both crates named","already defined","already exists"),
+    "foreign-axiom-scope":("adds foreign code to this program","axioms needs a path in it","axioms"+chr(96)+" needs a path in it"),
+    "foreign-missing-shims":("a crate below this program calls foreign code",),
+    "dependency-unproved":("a proved crate can't depend on","which isn't proved"),
+    "dependency-unsliced":("a sliced crate can't depend on","which isn't sliced"),
+    "proof-directory":("proofs/ and lemmas/ may have only .antt files",),
+    "interrupted":("interrupted","terminated","timed out","timeout"),
+}
+AQUERY_DIAG_SOURCES={
+    "owner-build":("/packages/atuin-protected-record-owner/BUILD.bazel",),
+    "owner-module":("/packages/atuin-protected-record-owner/MODULE.bazel",),
+    "codec-build":("/atuin_record_codec+/BUILD.bazel","/packages/atuin-record-codec/BUILD.bazel"),
+    "codec-module":("/atuin_record_codec+/MODULE.bazel","/packages/atuin-record-codec/MODULE.bazel"),
+    "fang-build":("/fang+/BUILD.bazel","/fang-reference/BUILD.bazel"),
+    "fang-module":("/fang+/MODULE.bazel","/fang-reference/MODULE.bazel"),
+    "rattle-module":("/rattle+/MODULE.bazel","/rattle/MODULE.bazel"),
+    "rattle-rules":("/rattle+/bazel/rules.bzl","/rattle/bazel/rules.bzl"),
+    "rattle-proofs":("/rattle+/bazel/proofs.bzl","/rattle/bazel/proofs.bzl"),
+    "rattle-foreign":("/rattle+/bazel/foreign.bzl","/rattle/bazel/foreign.bzl"),
+    "rattle-dev":("/rattle+/bazel/dev.bzl","/rattle/bazel/dev.bzl"),
+    "rattle-limits":("/rattle+/bazel/limits.bzl","/rattle/bazel/limits.bzl"),
+    "rattle-malloc":("/rattle+/bazel/malloc.bzl","/rattle/bazel/malloc.bzl"),
+    "openssl-repository":("/fang_openssl_backend+/source_repository.bzl","/packages/fang-openssl-backend/source_repository.bzl"),
+    "rules-rust-rustc":("/rules_rust+/rust/private/rustc.bzl",),
+    "rules-rust-binary":("/rules_rust+/rust/private/rust.bzl",),
+    "rules-rust-toolchain":("/rules_rust+/rust/toolchain.bzl","/rules_rust+/rust/private/toolchain.bzl"),
+    "rules-rust-providers":("/rules_rust+/rust/private/providers.bzl",),
+}
+for _role,_module in AQUERY_DIAG_MODULES.items():
+    if _module.startswith("fang_"):
+        for _kind,_filename in (("build","BUILD.bazel"),("module","MODULE.bazel")):
+            AQUERY_DIAG_SOURCES[_role+"-"+_kind]=("/"+_module+"+/"+_filename,
+                "/packages/"+_module.replace("_","-")+"/"+_filename)
+AQUERY_DIAG_FUNCTIONS={"<toplevel>","_above","_add_dev","_among","_antt_files","_binary_impl","_build_whole",
+    "_check_axioms","_check_level","_check_names","_check_proofs_folder","_checked","_checked_logic_impl",
+    "_collect_deps","_compile","_conditional_binary_impl","_create_rustc_action","_defaults","_dev_impl",
+    "_export_files","_for_constants","_fuel_options","_get_linker_inputs","_get_toolchain","_harness","_hints",
+    "_hosted_binary_impl","_identifier","_image_root_impl","_imports_impl","_in_package","_level_options","_library_below",
+    "_library_impl","_link","_optimize","_processor","_profile","_prove","_prover_action","_publish","_resolve_toolchain",
+    "_root","_rule_impl","_run_crate_step","_run_source_step","_run_step","_runtime_options","_rust_binary_impl",
+    "_rust_library_impl","_rustc_action","_rustc_compile_action","_shims_impl","_sizes","_test_impl","_verdict",
+    "_with_shims","_with_tests","antt_name","axiom_words","compile_shims","contracts_below","crate_name","crate_words",
+    "foreign_info","if_io_tests","image_library","is_io_harness","is_library","limits_for","link_image","logic_for",
+    "other","prove_and_compile","prove_crate","rattle_binary","rattle_exports","rattle_join","rattle_library",
+    "rattle_logic","rattle_test","read_by_contracts","rustc_compile_action","selection"}
+AQUERY_DIAG_FRAME=re.compile(r'^[ \t]*File "([^"\r\n]{1,2048})", line ([1-9][0-9]{0,5})(?:, column ([1-9][0-9]{0,5}))?(?:, in ([A-Za-z0-9_.<>]{1,100}))?[ \t]*$')
+AQUERY_DIAG_LOCATION=re.compile(r"^(?:ERROR|WARNING|FATAL): ([^:\r\n]{1,2048}):([1-9][0-9]{0,5})(?::([1-9][0-9]{0,5}))?:")
+AQUERY_DIAG_GATE={
+    "configured conditional aquery failed":"exit-status","bounded aquery output exceeded":"stream-size",
+    "unexpected aquery diagnostic control bytes":"stderr-control-bytes","aquery diagnostic failure marker":"stderr-failure-marker",
+    "wrong aquery JSON graph envelope":"json-envelope","duplicate aquery JSON key":"duplicate-json-key",
+    "nonfinite aquery JSON number":"nonfinite-json","missing actual configured native graph":"configuration-envelope",
+}
+
+
+def diagnostic_source(path):
+    roles=[role for role,suffixes in AQUERY_DIAG_SOURCES.items() if any(path.endswith(suffix) for suffix in suffixes)]
+    require(len(roles)<=1,"overlapping fixed diagnostic source roles")
+    return roles[0] if roles else "other"
+
+
+def diagnostic_gate(error):
+    # Arbitrary exception text never leaves this process.
+    if isinstance(error,AssertionError):
+        return AQUERY_DIAG_GATE.get(str(error),"other-assertion")
+    if isinstance(error,json.JSONDecodeError):
+        return "json-decoding"
+    if isinstance(error,UnicodeError):
+        return "encoding"
+    if isinstance(error,(ValueError,TypeError,KeyError,IndexError)):
+        return "value-shape"
+    return "other"
+
+
+def fixed_symbol(line,symbol):
+    # A complete fixed logical token only; a secret or unrelated label
+    # sharing a prefix cannot be emitted, or even classified as that role.
+    return re.search(r"(?<![A-Za-z0-9_./+@-])"+re.escape(symbol)+r"(?![A-Za-z0-9_./+@-])",line) is not None
+
+
+def diagnostic_line(raw,ordinal):
+    if len(raw)>AQUERY_DIAG_LINE_CAP:
+        return None
+    line=raw.decode("utf-8",errors="strict")
+    lower=line.lower()
+    severity=next((x for x in ("error","fatal","warning","info") if line.startswith(x.upper()+":")),"other")
+    categories=sorted(role for role,phrases in AQUERY_DIAG_PHRASES.items() if any(phrase in lower for phrase in phrases))
+    options=sorted(role for role,flag in AQUERY_DIAG_FLAGS.items() if fixed_symbol(line,flag))
+    modules=sorted(role for role,name in AQUERY_DIAG_MODULES.items()
+        if re.search(r"(?<![A-Za-z0-9_.+@:/-])(?:@@?)?"+re.escape(name)+r"\+?(?=//|@|[ \t=:,)'\"/\]]|$)",line))
+    targets=sorted(role for role,names in AQUERY_DIAG_TARGETS.items() if any(fixed_symbol(line,name) for name in names))
+    source=None
+    frame=AQUERY_DIAG_FRAME.fullmatch(line)
+    location=AQUERY_DIAG_LOCATION.match(line)
+    if frame is not None:
+        path,row,col,func=frame.groups()
+        source={"role":diagnostic_source(path),"line":int(row),"column":int(col or 0),
+                "function":func if func in AQUERY_DIAG_FUNCTIONS else "other","kind":"frame"}
+    elif location is not None:
+        path,row,col=location.groups()
+        source={"role":diagnostic_source(path),"line":int(row),"column":int(col or 0),"kind":"location"}
+    known=bool(categories or options or modules or targets or (source and source["role"]!="other"))
+    # Every field is an integer, bool, digest, fixed enum or allowlisted
+    # logical role. Unknown raw tokens/paths never leave this function.
+    return {"ordinal":ordinal,"bytes":len(raw),"sha256":sha(raw),"severity":severity,
+        "categories":categories,"option_roles":options,"module_roles":modules,"target_roles":targets,
+        "source":source,"known":known}
+
+
+def aquery_diagnostic(raw):
+    require(type(raw) is bytes and len(raw)<=256*1024*1024,"wrong bounded diagnostic stream")
+    out={"schema":1,"stderr_bytes":len(raw),"stderr_sha256":sha(raw),"stderr_lf_count":raw.count(b"\n"),
+        "profile_bounded":len(raw)<=AQUERY_DIAG_CAP,"utf8":None,"has_control_bytes":None,
+        "line_count":None,"examined_lines":0,"omitted_lines":0,"overlong_lines":0,
+        "unknown_examined_lines":0,"unknown_examined_sha256":None,"rows":[]}
+    if not out["profile_bounded"]:
+        return out
+    try:
+        text=raw.decode("utf-8",errors="strict")
+    except UnicodeError:
+        out["utf8"]=False
+        return out
+    out["utf8"]=True
+    out["has_control_bytes"]=bool(re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]",text))
+    lines=raw.split(b"\n")
+    if raw.endswith(b"\n"):
+        lines.pop()
+    if raw==b"":
+        lines=[]
+    out["line_count"]=len(lines)
+    out["omitted_lines"]=max(0,len(lines)-AQUERY_DIAG_LINES)
+    unknown=hashlib.sha256()
+    for ordinal,line in enumerate(lines[:AQUERY_DIAG_LINES],1):
+        row=diagnostic_line(line,ordinal)
+        if row is None:
+            out["overlong_lines"]+=1
+        else:
+            out["rows"].append(row)
+        if row is None or not row["known"]:
+            unknown.update(len(line).to_bytes(4,"big"))
+            unknown.update(line)
+            out["unknown_examined_lines"]+=1
+        out["examined_lines"]+=1
+    out["unknown_examined_sha256"]=unknown.hexdigest()
+    return out
+
+
+def aquery_diagnostic_controls():
+    # Synthetic reporter shapes only; no successful compiler/graph
+    # admission is inferred. All arbitrary raw canaries must stay private.
+    token=b"SYNTHETIC_PRIVATE_A3_DIAGNOSTIC_CANARY"
+    examples=(
+        (b"ERROR: unrecognized option: --test_output=all "+token+b"\n","unrecognized-option","test-output",None,None),
+        (b"ERROR: no such target //:atuin_protected_record_owner "+token+b"\n","no-such-target",None,None,"root"),
+        (b"ERROR: module resolution for fang_postgres_secure: "+token+b"\n","module-resolution",None,"fang-postgres-secure",None),
+        (b"ERROR: module version not found in registry "+token+b"\n","module-version",None,None,None),
+        (b"ERROR: error fetching repository @@fang_tls_openssl+//:build "+token+b"\n","repository-fetch",None,"fang-tls-openssl",None),
+        (b"ERROR: failed to download; checksum mismatch "+token+b"\n","checksum",None,None,None),
+        (b"ERROR: analysis of target //:status_owner_fixture.crate "+token+b"\n","analysis-failure",None,None,"consumer"),
+        (b"ERROR: "+token+b" /tmp/private/url?query=SECRET\n",None,None,None,None),
+        (b"ERROR: unknown option --test_output_"+token+b"\n","unrecognized-option",None,None,None),
+        (b"ERROR: no such target //:status_owner_fixture_"+token+b"\n","no-such-target",None,None,None),
+    )
+    count=0
+    for raw,category,option,module,target in examples:
+        actual=aquery_diagnostic(raw)
+        require(actual["stderr_sha256"]==sha(raw) and actual["utf8"] is True and actual["line_count"]==1
+                and actual["examined_lines"]==1 and len(actual["rows"])==1,"wrong reporter example framing")
+        row=actual["rows"][0]
+        if category is None:
+            require(not row["categories"] and actual["unknown_examined_lines"]==1,"wrong unknown reporter classification")
+        else:
+            require(category in row["categories"],"missing exact known reporter category")
+        for value,key in ((option,"option_roles"),(module,"module_roles"),(target,"target_roles")):
+            require((value is None and not row[key]) or (value is not None and value in row[key]),"wrong exact logical diagnostic role")
+        require(token.decode() not in json.dumps(actual) and "SECRET" not in json.dumps(actual),"raw reporter token leaked")
+        count+=1
+    known=(b'ERROR: /tmp/'+token+b'/packages/atuin-protected-record-owner/BUILD.bazel:20:14: in rule //:'+ROOT.encode()+b': '+token+b'\n'
+        b'    File "/tmp/'+token+b'/external/rattle+/bazel/rules.bzl", line 286, column 16, in _conditional_binary_impl\n'
+        b'    File "/tmp/'+token+b'/external/rattle+/bazel/rules.bzl", line 282, in '+token+b'\n')
+    actual=aquery_diagnostic(known)
+    require(actual["rows"][0]["source"]=={"role":"owner-build","line":20,"column":14,"kind":"location"} and
+        actual["rows"][1]["source"]=={"role":"rattle-rules","line":286,"column":16,"function":"_conditional_binary_impl","kind":"frame"} and
+        actual["rows"][2]["source"]=={"role":"rattle-rules","line":282,"column":0,"function":"other","kind":"frame"}
+        and token.decode() not in json.dumps(actual),"wrong safe source-only diagnostic frame")
+    count+=1
+    for raw,expected in ((b"",{"line_count":0,"utf8":True}),
+        (b"\xff"+token,{"utf8":False,"rows":[]}),
+        (b"ERROR: "+b"\x1b"+token+b"\n",{"has_control_bytes":True}),
+        (b"x"*(AQUERY_DIAG_CAP+1),{"profile_bounded":False,"rows":[]}),
+        (b"unknown\n"*(AQUERY_DIAG_LINES+1),{"line_count":AQUERY_DIAG_LINES+1,"examined_lines":AQUERY_DIAG_LINES,"omitted_lines":1}),
+        (token*(AQUERY_DIAG_LINE_CAP//len(token)+1)+b"\n",{"overlong_lines":1,"unknown_examined_lines":1,"rows":[]})):
+        actual=aquery_diagnostic(raw)
+        require(all(actual[key]==value for key,value in expected.items()) and token.decode() not in json.dumps(actual),
+                "wrong bounded/encoding diagnostic reporter")
+        count+=1
+    for message,expected in AQUERY_DIAG_GATE.items():
+        require(diagnostic_gate(AssertionError(message))==expected,"wrong exact diagnostic gate category")
+        count+=1
+    require(diagnostic_gate(AssertionError(token.decode()))=="other-assertion" and
+            diagnostic_gate(RuntimeError(token.decode()))=="other","unsafe unknown exception classification")
+    return count+2
+
+
 def graph_value(work,query,label):
     require(query in (POSITIVE_QUERY,NEGATIVE_QUERY),"wrong fixed graph query")
     actual=bazel(work,"aquery","--include_artifacts","--include_commandline","--include_param_files",
@@ -298,9 +561,22 @@ def graph_value(work,query,label):
     details={"stdout_sha256":sha(actual.stdout),"stdout_bytes":len(actual.stdout),
              "stderr_sha256":sha(actual.stderr),"stderr_bytes":len(actual.stderr),"actual_exit":actual.returncode}
     receipt(label+"-aquery-stdio.json",dict(LABELS,**details))
-    value=HELPER.aquery_payload(actual.returncode,actual.stdout,actual.stderr,STORE_LOGS,
-        stdout_cap=256*1024*1024,stderr_cap=8*1024*1024)
-    require(type(value.get("configuration")) is list and value["configuration"],"missing actual configured graph")
+    try:
+        # Keep the existing actual admission predicates and command
+        # byte-identical. This new receipt is diagnostic after a refusal.
+        value=HELPER.aquery_payload(actual.returncode,actual.stdout,actual.stderr,STORE_LOGS,
+            stdout_cap=256*1024*1024,stderr_cap=8*1024*1024)
+        require(type(value.get("configuration")) is list and value["configuration"],"missing actual configured graph")
+    except Exception as error:
+        try:
+            diagnostic=aquery_diagnostic(actual.stderr)
+        except Exception:
+            diagnostic={"schema":1,"stderr_sha256":details["stderr_sha256"],"stderr_bytes":details["stderr_bytes"],
+                "projection":"fixed-reporter-refused"}
+        receipt(label+"-aquery-rejected.json",dict(LABELS,query_role="positive" if query==POSITIVE_QUERY else "negative",
+            gate=diagnostic_gate(error),actual_exit=actual.returncode,stdout_sha256=details["stdout_sha256"],
+            stderr_sha256=details["stderr_sha256"],diagnostic=diagnostic))
+        raise
     return value,details
 
 
@@ -860,7 +1136,8 @@ def main():
         shape=HELPER.version_shape(version.returncode,version.stdout.decode("utf-8"),version.stderr.decode("utf-8"))
         require(info(work,"release")=="release 9.3.1","wrong actual Bazel release")
         receipt("toolchain.json",dict(LABELS,compiler_sha256=COMPILER,bazel="9.3.1",version_shape=shape,
-            version_controls=HELPER.version_controls(),aquery_controls=HELPER.aquery_controls(STORE_LOGS),call_table_count=len(CALL_TABLE)))
+            version_controls=HELPER.version_controls(),aquery_controls=HELPER.aquery_controls(STORE_LOGS),
+            aquery_diagnostic_controls=aquery_diagnostic_controls(),call_table_count=len(CALL_TABLE)))
         try:
             baseline=positive(work,"baseline",clean,controls=True)
             if PART=="mutations":
