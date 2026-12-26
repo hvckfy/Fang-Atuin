@@ -36,7 +36,7 @@ RUNNER_SHA="cc9234934ca299099b11badacbebc1a77a7721613fcb1aeb4ab3246d301c4ec2"
 PINS={"flow_logs":"61f99f6bf31e4f3f6443d7d2f5205a271b9257497bc3bcebf6020724915141d5","specialized_logs":"aa5f1f13e91ed7f8a7d2420801a14a4a59848bbb37a6e47704c202793eda717f",
       "store_hosted":"59d03f3a70096f4565069b15fbd4f21b10c1f685d54032d208987c9cde9b7e40",
       "store_logs":"9ef209855b4e6d308a55e6ded89bc6d10fa5d5b0915ab1b3b454bb958ef5913b",
-      "store_material":"f10ff45acec4518174ccfad6e8e4808941c20c3c42f924d36207",
+      "store_material":"f10ff45acec4518174ccfad6e8e51fd36b98e8e4808941c20c3c42f924d36207",
       "shared_material":"2d6b4714139d9f6c0968c1a1f12bd63b134cc72bdc3cf30886879c799761bc49"}
 POSITIVE_QUERY="deps(set(//:"+ROOT+" //:"+TEST+" //:"+FIXTURE+"))"
 NEGATIVE_QUERY="deps(set(//:"+FIXTURE+" //:negative_forge))"
@@ -88,10 +88,48 @@ def regular(path,maximum):
         os.close(fd)
 
 
+def fixed_pin_shape(pins,commits,tools):
+    keys={"flow_logs","specialized_logs","store_hosted","store_logs","store_material","shared_material"}
+    require(type(pins) is dict and set(pins)==keys and
+            all(type(value) is str and re.fullmatch(r"[0-9a-f]{64}",value) for value in pins.values()) and
+            type(commits) is tuple and len(commits)==3 and
+            all(type(value) is str and re.fullmatch(r"[0-9a-f]{40}",value) for value in commits) and
+            type(tools) is tuple and len(tools)==2 and
+            all(type(value) is str and re.fullmatch(r"[0-9a-f]{64}",value) for value in tools),
+            "wrong exact fixed source/tool pin shape")
+
+
+def fixed_pin_controls():
+    commits=(PIN,FANG_PIN,BASE)
+    tools=(COMPILER,RUNNER_SHA)
+    fixed_pin_shape(PINS,commits,tools)
+    missing={key:value for key,value in PINS.items() if key!="store_material"}
+    before=PINS["store_material"]
+    variants=((missing,commits,tools),(dict(PINS,unknown="0"*64),commits,tools),
+        (dict(PINS,store_material=before[:-12]),commits,tools),
+        (dict(PINS,store_material=before+"0"),commits,tools),
+        (dict(PINS,store_material=before.upper()),commits,tools),
+        (dict(PINS,store_material="g"+before[1:]),commits,tools),
+        (dict(PINS,store_material=0),commits,tools),
+        (PINS,(PIN[:-1],FANG_PIN,BASE),tools),
+        (PINS,commits,(COMPILER[:-1],RUNNER_SHA)))
+    for pins,changed_commits,changed_tools in variants:
+        require((pins,changed_commits,changed_tools)!=(PINS,commits,tools),"no-op fixed source pin control")
+        try:
+            fixed_pin_shape(pins,changed_commits,changed_tools)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("corrupt fixed source pin shape accepted")
+    fixed_pin_shape(PINS,commits,tools)
+    return len(variants)
+
+
 def exact_module(name,path,wanted=None):
     raw,_=regular(path,1024*1024)
     if wanted is not None:
-        require(sha(raw)==wanted,"changed reviewed helper source")
+        require(type(wanted) is str and re.fullmatch(r"[0-9a-f]{64}",wanted) and sha(raw)==wanted,
+                "changed reviewed helper source")
     spec=importlib.util.spec_from_file_location(name,path)
     require(spec is not None and spec.loader is not None,"missing exact module loader")
     module=importlib.util.module_from_spec(spec)
@@ -782,19 +820,31 @@ def main():
          "RATTLE_WORKSPACE":os.environ["RATTLE_WORKSPACE"],"RATTLE_COMMIT":os.environ["RATTLE_COMMIT"],
          "GITHUB_ACTIONS":"true","CI":"true","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
     LABELS=labels()
-    stage("source-pins")
+    stage("source-pins-shape")
+    receipt("pin-shape.json",dict(LABELS,actual_shape_controls=fixed_pin_controls(),
+        fixed_sha256_count=len(PINS)+2,fixed_commit_count=3))
+    stage("source-pins-physical-helper")
     PHYSICAL=exact_module("physical_native_owner",HERE/"physical_graph.py")
+    stage("source-pins-fang-root")
     fang_root=Path(os.environ["FANG_SOURCE_ROOT"])
     require(fang_root==REPO/"fang-reference","wrong exact Fang checkout root")
     FANG=PHYSICAL.fang_source(fang_root)
+    stage("source-pins-embedded-sql")
     source_identity=exact_module("native_owner_source_identity",HERE/"source_identity.py")
     pins=source_identity.verify(REPO,FANG[0])
+    stage("source-pins-graph-helper")
     GRAPH=exact_module("native_owner_graph",HERE/"check_graph.py")
+    stage("source-pins-flow-logs")
     LOGS=logs_module()
+    stage("source-pins-store-logs")
     STORE_LOGS=exact_module("fixed_store_logs",FANG[0]/"packages/fang-session-store/ci/check_logs.py",PINS["store_logs"])
+    stage("source-pins-store-hosted")
     HELPER=exact_module("fixed_store_hosted",FANG[0]/"packages/fang-session-store/ci/check_hosted.py",PINS["store_hosted"])
+    stage("source-pins-store-material")
     MATERIAL=exact_module("fixed_store_material",FANG[0]/"packages/fang-session-store/ci/materialize.py",PINS["store_material"])
+    stage("source-pins-shared-material")
     SHARED=exact_module("fixed_session_material",FANG[0]/"packages/fang-session/ci/materialize.py",PINS["shared_material"])
+    stage("source-pins-committed-roster")
     rows,CODEC_ROWS=source_rows()
     receipt("source.json",dict(LABELS,rows=rows,fang=FANG_PIN,rattle=PIN,source_marker=pins["source_marker_sha256"]))
     stage("pinned-tools")
