@@ -85,6 +85,20 @@ WRAPPED_GOAL_LEAD = RENDERED_NOTE + "The hypotheses hold, and the goal fails, wh
 # AnTT grind/told.rs tactic(ground) emits exactly these two tactic names;
 # GoalFails writes ticked(tactic), a colon, then the named reason.
 GOAL_REASON = re.compile(r"      -- `(?:grind|grind_qf)`: the goal does not follow(?:[ .].*)?")
+# The pinned report.rs laid_out_spelling places advice before the main
+# clause with an em dash where both fit. Actual job160706556741 both
+# owners have exactly this 129-byte preceding line (SHA-256 cb72742f…
+# independently reconstructed from the public pinned source). Only this
+# exact additional source-rendered variant is admitted; arbitrary prefixes
+# or arbitrary advice are not reasons.
+ADVICE_FIRST_GOAL_REASON = (
+    RENDERED_NOTE + "change the statement, or bring in a hypothesis that rules out the values shown"
+    " — `grind_qf`: the goal does not follow."
+)
+
+
+def goal_reason(line):
+    return line==ADVICE_FIRST_GOAL_REASON or GOAL_REASON.fullmatch(line) is not None
 # Elsewhere in a note a word of trouble, of more kinds than above, refuses the run, and so does a note that starts as a
 # message of its own. A part of a longer name is not such a word.
 INNER = re.compile(r"(?i)(?<![\w.-])(?:fatal|\w*errors?|fail(?:s|ed|ures?|ing)?|panic\w*|crash\w*|killed|segfault|segmentation|traceback|overflow(?:ed)?"
@@ -118,7 +132,7 @@ def wrapped_goal_note(lines, number, begin):
     while earlier>=begin and lines[earlier].startswith(RENDERED_NOTE):
         if number-earlier>32 or lines[earlier]==WRAPPED_GOAL_LEAD or not ordinary_note(lines[earlier]):
             return False
-        witnessed|=GOAL_REASON.fullmatch(lines[earlier]) is not None
+        witnessed|=goal_reason(lines[earlier])
         earlier-=1
     return witnessed
 
@@ -472,10 +486,10 @@ def wrapped_goal_controls(run,function,source):
             raise AssertionError("wrong actual wrapped goal anchor")
         following=lines[number+1]
         bad_context=[line.replace("the goal does not follow","the statement is known") for line in prior]
-        wrong_tactic=[re.sub(r"^      -- `(?:grind|grind_qf)`:",RENDERED_NOTE+"`unrelated`:",line)
-                      if GOAL_REASON.fullmatch(line) else line for line in prior]
+        wrong_tactic=[re.sub(r"`(?:grind|grind_qf)`(?=: the goal does not follow)",
+                      "`unrelated`",line,count=1) if goal_reason(line) else line for line in prior]
         wrong_prefix=[RENDERED_NOTE+"context "+line[len(RENDERED_NOTE):]
-                      if GOAL_REASON.fullmatch(line) else line for line in prior]
+                      if goal_reason(line) else line for line in prior]
         if any(value==prior for value in (bad_context,wrong_tactic,wrong_prefix)):
             raise AssertionError("missing actual wrapped goal context control")
         def changed(before=None,lead=None,after=None):
@@ -502,7 +516,21 @@ def wrapped_goal_controls(run,function,source):
             changed(lead=[WRAPPED_GOAL_LEAD.replace("The hypotheses","the hypotheses")]),
             outside,
         )
-        if len(variants)!=14 or len(set(variants))!=14 or run.stdout in variants:
+        expected=14
+        if ADVICE_FIRST_GOAL_REASON in prior:
+            # Preserve the actual named goal and substantive continuation;
+            # change only the source-pinned advice-first context.
+            for changed_advice in (
+                    ADVICE_FIRST_GOAL_REASON.replace("rules out","shows"),
+                    ADVICE_FIRST_GOAL_REASON.replace(" — "," - "),
+                    ADVICE_FIRST_GOAL_REASON.replace("change the statement","Change the statement"),
+                    ADVICE_FIRST_GOAL_REASON.removesuffix(".")):
+                altered=[changed_advice if line==ADVICE_FIRST_GOAL_REASON else line for line in prior]
+                if altered==prior:
+                    raise AssertionError("advice-first corruption no-op")
+                variants+=(changed(before=altered),)
+                expected+=1
+        if len(variants)!=expected or len(set(variants))!=expected or run.stdout in variants:
             raise AssertionError("wrong wrapped goal corruption inventory")
         for bad in variants:
             try:
@@ -725,7 +753,8 @@ def mutation_failure_shape(run, function, source, error):
                 earlier-=1
             following=lines[number+1] if number+1<len(lines) else ""
             contexts.append({"record":index,"prior_rendered_lines":len(prior),
-                "prior_named_goal":any(GOAL_REASON.fullmatch(line) is not None for line in prior),
+                "prior_named_goal":any(goal_reason(line) for line in prior),
+                "prior_advice_first":ADVICE_FIRST_GOAL_REASON in prior,
                 "prior_reason_phrase":any("the goal does not follow" in line for line in prior),
                 "prior_ordinary":all(ordinary_note(line) for line in prior),
                 "following_rendered":following.startswith(RENDERED_NOTE),
@@ -786,8 +815,14 @@ def mutation_reporter_controls(run, function, source):
     prior=RENDERED_NOTE+"`grind`: the goal does not follow"
     term=RENDERED_NOTE+"`same_scope` = `false`"
     full=WRAPPED_GOAL_LEAD+" `same_scope`"
-    if not ordinary_note(full) or ordinary_note(WRAPPED_GOAL_LEAD) or not wrapped_goal_note([prior,WRAPPED_GOAL_LEAD,term],1,0):
+    if (not ordinary_note(full) or ordinary_note(WRAPPED_GOAL_LEAD) or
+            not wrapped_goal_note([prior,WRAPPED_GOAL_LEAD,term],1,0) or
+            not wrapped_goal_note([ADVICE_FIRST_GOAL_REASON,WRAPPED_GOAL_LEAD,term],1,0)):
         raise AssertionError("wrong pinned wrapped/inline renderer positive shape")
+    # The actual advice-first context is exact public renderer text.
+    if __import__("hashlib").sha256(ADVICE_FIRST_GOAL_REASON.encode("utf-8")).hexdigest()!=(
+            "cb72742f9291fadd058de9331ac12be2e27774f743c891d42384c98dd4cbcd58"):
+        raise AssertionError("wrong actual advice-first source identity")
     shapes=(
         ([prior,WRAPPED_GOAL_LEAD],1,0),
         ([WRAPPED_GOAL_LEAD,term],0,0),
@@ -802,9 +837,14 @@ def mutation_reporter_controls(run, function, source):
         ([prior,WRAPPED_GOAL_LEAD,term],1,1),
         ([prior,WRAPPED_GOAL_LEAD,WRAPPED_GOAL_LEAD,term],2,0),
         ([prior]+[RENDERED_NOTE+"value"]*32+[WRAPPED_GOAL_LEAD,term],33,0),
+        ([ADVICE_FIRST_GOAL_REASON.replace("rules out","shows"),WRAPPED_GOAL_LEAD,term],1,0),
+        ([ADVICE_FIRST_GOAL_REASON.replace(" — "," - "),WRAPPED_GOAL_LEAD,term],1,0),
+        ([ADVICE_FIRST_GOAL_REASON.replace("change the statement","Change the statement"),WRAPPED_GOAL_LEAD,term],1,0),
+        ([ADVICE_FIRST_GOAL_REASON.removesuffix("."),WRAPPED_GOAL_LEAD,term],1,0),
+        ([ADVICE_FIRST_GOAL_REASON.replace("`grind_qf`","`unrelated`"),WRAPPED_GOAL_LEAD,term],1,0),
     )
     if any(wrapped_goal_note(rows,index,begin) for rows,index,begin in shapes):
         raise AssertionError("corrupt finite wrapped renderer shape accepted")
     if any(ordinary_note(WRAPPED_GOAL_LEAD+suffix) for suffix in (" "," unrelated"," fatal")):
         raise AssertionError("invalid inline FailsAt delimiter accepted")
-    return 29
+    return 35
