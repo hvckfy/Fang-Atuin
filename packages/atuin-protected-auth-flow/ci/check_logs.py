@@ -74,8 +74,17 @@ ORDINARY = re.compile(
     r"|From (?:Checking the [\w-]+ of|Running the [\w-]+ step of|Testing) \S+:)|Target \S+ up-to-date:|  bazel-bin/\S+")
 # Two lines more in the summary of a build that proofs refused.
 FAILED_BUILD = re.compile(r"Target //:atuin_protected_auth_flow failed to build|Use --verbose_failures to see the command lines of failed build steps\.")
-# In a note of a diagnostic the compiler itself uses such words in these two phrases only.
-PHRASES = re.compile(r"\bthe goal fails, where it asks for |\bIt did not look into ")
+# The pinned FailsAt renderer puts a backtick immediately after its
+# in-line phrase. Rattle's generated/answers.rt note rendering trims
+# each wrapped line. Actual Atuin job 160701209913 (both theorem owners)
+# has the precise 67-byte lead below, with the displayed term on the
+# next rendered note line. Do not ignore a bare/general failure word.
+PHRASES = re.compile(r"\bthe goal fails, where it asks for (?=`)|\bIt did not look into ")
+RENDERED_NOTE = "      -- "
+WRAPPED_GOAL_LEAD = RENDERED_NOTE + "The hypotheses hold, and the goal fails, where it asks for"
+# AnTT grind/told.rs tactic(ground) emits exactly these two tactic names;
+# GoalFails writes ticked(tactic), a colon, then the named reason.
+GOAL_REASON = re.compile(r"      -- `(?:grind|grind_qf)`: the goal does not follow(?:[ .].*)?")
 # Elsewhere in a note a word of trouble, of more kinds than above, refuses the run, and so does a note that starts as a
 # message of its own. A part of a longer name is not such a word.
 INNER = re.compile(r"(?i)(?<![\w.-])(?:fatal|\w*errors?|fail(?:s|ed|ures?|ing)?|panic\w*|crash\w*|killed|segfault|segmentation|traceback|overflow(?:ed)?"
@@ -85,6 +94,33 @@ INNER = re.compile(r"(?i)(?<![\w.-])(?:fatal|\w*errors?|fail(?:s|ed|ures?|ing)?|
 def unusual(lines):
     """The lines that Bazel does not print in a run without trouble."""
     return [line for line in lines if not ORDINARY.fullmatch(line) or BROKEN.search(line)]
+
+
+def ordinary_note(line):
+    return NOTE.fullmatch(line) is not None and INNER.search(PHRASES.sub("",line)) is None
+
+
+def wrapped_goal_note(lines, number, begin):
+    """Admit only the pinned wrapped lead inside one real renderer note."""
+    if lines[number]!=WRAPPED_GOAL_LEAD or number<=begin or number+1>=len(lines):
+        return False
+    # The source puts a backtick immediately before the displayed term;
+    # answers.rt adds the same -- prefix to each trimmed reason line.
+    following=lines[number+1]
+    if (not following.startswith(RENDERED_NOTE+"`") or
+            not re.search(r"[^`\s]",following[len(RENDERED_NOTE)+1:]) or not ordinary_note(following)):
+        return False
+    # This is not a standalone diagnostic message. The preceding
+    # contiguous compiler reason must contain the actual failing-goal
+    # wording. A repeated lead in the same reason block is not valid.
+    earlier=number-1
+    witnessed=False
+    while earlier>=begin and lines[earlier].startswith(RENDERED_NOTE):
+        if number-earlier>32 or lines[earlier]==WRAPPED_GOAL_LEAD or not ordinary_note(lines[earlier]):
+            return False
+        witnessed|=GOAL_REASON.fullmatch(lines[earlier]) is not None
+        earlier-=1
+    return witnessed
 
 
 def diagnostics(lines, whose, wrong, read):
@@ -120,7 +156,9 @@ def diagnostics(lines, whose, wrong, read):
                 raise wrong(f"{whose} reports an error without its place in a source: {line}")
             errors.append((line.removeprefix("error: "), *place))
             number += 4
-            while number < len(lines) and NOTE.fullmatch(lines[number]) and not INNER.search(PHRASES.sub("", lines[number])):
+            note_begin=number
+            while number < len(lines) and (ordinary_note(lines[number]) or
+                    wrapped_goal_note(lines,number,note_begin)):
                 number += 1
             if number < len(lines) and lines[number].strip():
                 raise wrong(f"unexpected output of {whose}: {lines[number]}")
@@ -411,7 +449,70 @@ def mutation_controls(run, function, source):
             pass
         else:
             raise AssertionError("corrupted dual-owner log accepted " + str(index))
-    return len(transforms)
+    return len(transforms) + wrapped_goal_controls(run,function,source)
+
+
+def wrapped_goal_controls(run,function,source):
+    """Corrupt the actual wrapped note without changing the owner/goal."""
+    from types import SimpleNamespace
+    lines=run.stdout[:-1].split("\n")
+    anchors=[i for i,line in enumerate(lines) if line==WRAPPED_GOAL_LEAD]
+    if not anchors:
+        return 0
+    # Source-bound refusal has already passed require_mutation. For
+    # each actual lead, test focused corruption at that exact occurrence.
+    checked=0
+    for number in anchors:
+        start=number-1
+        while start>=0 and lines[start].startswith(RENDERED_NOTE):
+            start-=1
+        prior=lines[start+1:number]
+        if (not prior or not wrapped_goal_note(lines,number,start+1) or
+                number+1>=len(lines)):
+            raise AssertionError("wrong actual wrapped goal anchor")
+        following=lines[number+1]
+        bad_context=[line.replace("the goal does not follow","the statement is known") for line in prior]
+        wrong_tactic=[re.sub(r"^      -- `(?:grind|grind_qf)`:",RENDERED_NOTE+"`unrelated`:",line)
+                      if GOAL_REASON.fullmatch(line) else line for line in prior]
+        wrong_prefix=[RENDERED_NOTE+"context "+line[len(RENDERED_NOTE):]
+                      if GOAL_REASON.fullmatch(line) else line for line in prior]
+        if any(value==prior for value in (bad_context,wrong_tactic,wrong_prefix)):
+            raise AssertionError("missing actual wrapped goal context control")
+        def changed(before=None,lead=None,after=None):
+            return "\n".join(lines[:start+1]+(prior if before is None else before)+
+                ([WRAPPED_GOAL_LEAD] if lead is None else lead)+
+                ([following] if after is None else after)+lines[number+2:])+"\n"
+        owner_index=next((i for i in range(number-1,-1,-1) if ACTION.fullmatch(lines[i])),None)
+        if owner_index is None:
+            raise AssertionError("wrapped goal control lacks actual owner")
+        outside="\n".join(lines[:owner_index]+[WRAPPED_GOAL_LEAD]+lines[owner_index:])+"\n"
+        variants=(
+            changed(lead=[WRAPPED_GOAL_LEAD+" "]),
+            changed(lead=[WRAPPED_GOAL_LEAD[:-1]]),
+            changed(lead=[WRAPPED_GOAL_LEAD+" unrelated"]),
+            changed(lead=[WRAPPED_GOAL_LEAD[1:]]),
+            changed(lead=[WRAPPED_GOAL_LEAD,WRAPPED_GOAL_LEAD]),
+            changed(after=[RENDERED_NOTE+"unrelated term"]),
+            changed(after=[RENDERED_NOTE+"`"]),
+            changed(after=[RENDERED_NOTE+"``"]),
+            changed(after=[RENDERED_NOTE+"`fatal unrelated"]),
+            changed(before=bad_context),
+            changed(before=wrong_tactic),
+            changed(before=wrong_prefix),
+            changed(lead=[WRAPPED_GOAL_LEAD.replace("The hypotheses","the hypotheses")]),
+            outside,
+        )
+        if len(variants)!=14 or len(set(variants))!=14 or run.stdout in variants:
+            raise AssertionError("wrong wrapped goal corruption inventory")
+        for bad in variants:
+            try:
+                require_mutation(SimpleNamespace(returncode=1,stdout=bad),function,source)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError("corrupt actual wrapped goal note accepted")
+        checked+=len(variants)
+    return checked
 
 
 # One fixed previous rejected row, independently identified by actual
@@ -611,6 +712,28 @@ def mutation_failure_shape(run, function, source, error):
             NOTE.fullmatch(anchor) and INNER.search(PHRASES.sub("",anchor)) and
             hashlib.sha256(anchor.encode("utf-8")).hexdigest()==LOCKED_DIAGNOSTIC_ANCHOR_SHA256):
         renderer=renderer_projection(anchor)
+        # Bounded fixed booleans only. If a future run has the same
+        # lead but refuses its adjacent frame, retain the exact reason
+        # shape without exposing the displayed counterexample term.
+        contexts=[]
+        for index in anchors:
+            number=index-1
+            earlier=number-1
+            prior=[]
+            while earlier>=0 and len(prior)<32 and lines[earlier].startswith(RENDERED_NOTE):
+                prior.append(lines[earlier])
+                earlier-=1
+            following=lines[number+1] if number+1<len(lines) else ""
+            contexts.append({"record":index,"prior_rendered_lines":len(prior),
+                "prior_named_goal":any(GOAL_REASON.fullmatch(line) is not None for line in prior),
+                "prior_reason_phrase":any("the goal does not follow" in line for line in prior),
+                "prior_ordinary":all(ordinary_note(line) for line in prior),
+                "following_rendered":following.startswith(RENDERED_NOTE),
+                "following_backtick":following.startswith(RENDERED_NOTE+"`"),
+                "following_substantive":bool(re.search(r"[^`\s]",following[len(RENDERED_NOTE)+1:])),
+                "following_ordinary":ordinary_note(following)})
+        if renderer is not None:
+            renderer["contexts"]=contexts
     return {"predicate":predicate,"control_index":int(control[2]) if control else 0,
             "anchor_records":anchors,"locked_renderer_projection":renderer,
             "returncode":run.returncode,"utf8":utf8,"ends_lf":text.endswith("\n"),
@@ -657,4 +780,31 @@ def mutation_reporter_controls(run, function, source):
             raise AssertionError("renderer projection accepted noncanonical or oversized input")
     if shape["locked_renderer_projection"] is not None:
         raise AssertionError("unattributed renderer projection")
-    return 12
+    # Independent finite renderer shapes exercise the exact source
+    # delimiter, not a synthetic passing theorem receipt. Actual wrapped
+    # note controls above still run on both real theorem owner logs.
+    prior=RENDERED_NOTE+"`grind`: the goal does not follow"
+    term=RENDERED_NOTE+"`same_scope` = `false`"
+    full=WRAPPED_GOAL_LEAD+" `same_scope`"
+    if not ordinary_note(full) or ordinary_note(WRAPPED_GOAL_LEAD) or not wrapped_goal_note([prior,WRAPPED_GOAL_LEAD,term],1,0):
+        raise AssertionError("wrong pinned wrapped/inline renderer positive shape")
+    shapes=(
+        ([prior,WRAPPED_GOAL_LEAD],1,0),
+        ([WRAPPED_GOAL_LEAD,term],0,0),
+        ([prior,WRAPPED_GOAL_LEAD,RENDERED_NOTE+"`"],1,0),
+        ([prior,WRAPPED_GOAL_LEAD,RENDERED_NOTE+"``"],1,0),
+        ([RENDERED_NOTE+"note "+prior[len(RENDERED_NOTE):],WRAPPED_GOAL_LEAD,term],1,0),
+        ([RENDERED_NOTE+"`unrelated`: the goal does not follow",WRAPPED_GOAL_LEAD,term],1,0),
+        ([RENDERED_NOTE+"`grind`: the goal does not following",WRAPPED_GOAL_LEAD,term],1,0),
+        ([prior,WRAPPED_GOAL_LEAD,RENDERED_NOTE+"not a term"],1,0),
+        ([prior,WRAPPED_GOAL_LEAD,RENDERED_NOTE+"`fatal"],1,0),
+        ([prior,WRAPPED_GOAL_LEAD+" ",term],1,0),
+        ([prior,WRAPPED_GOAL_LEAD,term],1,1),
+        ([prior,WRAPPED_GOAL_LEAD,WRAPPED_GOAL_LEAD,term],2,0),
+        ([prior]+[RENDERED_NOTE+"value"]*32+[WRAPPED_GOAL_LEAD,term],33,0),
+    )
+    if any(wrapped_goal_note(rows,index,begin) for rows,index,begin in shapes):
+        raise AssertionError("corrupt finite wrapped renderer shape accepted")
+    if any(ordinary_note(WRAPPED_GOAL_LEAD+suffix) for suffix in (" "," unrelated"," fatal")):
+        raise AssertionError("invalid inline FailsAt delimiter accepted")
+    return 29
