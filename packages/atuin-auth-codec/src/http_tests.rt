@@ -7,7 +7,8 @@ use fang::{App, ApplicationError, Request, RequestValues, Response, Router};
 use fang::testing::exchange;
 use super::{Error, Field, HeaderError, Kind, MAX_DOCUMENT_BYTES};
 use super::http::{extract_authorization, extract_change_password, extract_delete_account,
-    extract_login, extract_register_shape, BodyRejection};
+    extract_login, extract_register_shape, BodyRejection, DetachedBody, DetachedContentType,
+    DetachedInput};
 
 fn fixture<F>(handler: F) -> Router
 where F: Fn(&Request, &mut RequestValues) -> Result<Response, ApplicationError> + Send + Sync + 'static {
@@ -361,4 +362,287 @@ fn actual_delete_account_shape_without_authority() {
     let router = account_fixture(false, |req, _| check_delete(req));
     let chunked = b"DELETE /account HTTP/1.1\r\nHost:x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n{\"password\":\"x\"}\r\n0\r\n\r\n";
     assert!(exchange(&router, chunked).unwrap().starts_with(b"HTTP/1.1 204 "));
+}
+
+
+// Private ordinary exchange oracle: the adapter receives only borrowed
+// parts from this test's already admitted Request. It receives no Request,
+// Token, ownership or authority; 204 is only the successful assertion.
+#[derive(Clone, Copy)]
+enum DetachedKind { Register, Login, Change, Delete }
+
+fn detached_router<F>(kind: DetachedKind, handler: F) -> Router
+where F: Fn(&Request, &mut RequestValues) -> Result<Response, ApplicationError> + Send + Sync + 'static {
+    match kind {
+        DetachedKind::Register | DetachedKind::Login => fixture(handler),
+        DetachedKind::Change => account_fixture(true, handler),
+        DetachedKind::Delete => account_fixture(false, handler),
+    }
+}
+
+fn detached_valid(kind: DetachedKind) -> &'static [u8] {
+    match kind {
+        DetachedKind::Register => b"{\"username\":\"A-1\",\"email\":\"synthetic\",\"password\":\"\\u0000\"}",
+        DetachedKind::Login => b"{\"username\":\"old_\\u00e9\",\"password\":\"\\u0000\"}",
+        DetachedKind::Change => b"{\"current_password\":\"\",\"new_password\":\"\\ud83d\\ude00\"}",
+        DetachedKind::Delete => b"{\"password\":\"\\u0000\"}",
+    }
+}
+
+fn detached_wrong_shape(kind: DetachedKind) -> &'static [u8] {
+    match kind {
+        DetachedKind::Register => b"{\"username\":\"a\",\"email\":false,\"password\":\"x\"}",
+        DetachedKind::Login => b"{\"username\":\"a\",\"password\":null}",
+        DetachedKind::Change => b"{\"current_password\":\"a\",\"new_password\":false}",
+        DetachedKind::Delete => b"{\"password\":null}",
+    }
+}
+
+fn detached_duplicate(kind: DetachedKind) -> &'static [u8] {
+    match kind {
+        DetachedKind::Register => b"{\"username\":\"a\",\"user\\u006eame\":\"b\",\"email\":\"c\",\"password\":\"x\"}",
+        DetachedKind::Login => b"{\"username\":\"a\",\"password\":\"x\",\"passw\\u006frd\":\"y\"}",
+        DetachedKind::Change => b"{\"current_password\":\"a\",\"current_passw\\u006frd\":\"b\",\"new_password\":\"x\"}",
+        DetachedKind::Delete => b"{\"password\":\"x\",\"passw\\u006frd\":\"y\"}",
+    }
+}
+
+fn compare_detached_password(a: &super::PasswordField<'_>, b: &super::PasswordField<'_>) {
+    // Boolean assertions never format synthetic field contents.
+    assert!(a.decoded_bytes() == b.decoded_bytes());
+    assert!(a.encoded_json() == b.encoded_json());
+}
+
+fn compare_detached(kind: DetachedKind, request: &Request, expected: Option<BodyRejection>,
+                    mark_over_limit: bool) -> Result<Response, ApplicationError> {
+    let values = request.header_values(b"Content-Type");
+    let content_type = match values.len() {
+        0 => DetachedContentType::Missing,
+        1 => DetachedContentType::Single(values[0]),
+        _ => DetachedContentType::Multiple,
+    };
+    let body = if mark_over_limit && request.body().len() > MAX_DOCUMENT_BYTES {
+        DetachedBody::OverLimit
+    } else {
+        DetachedBody::Bytes(request.body())
+    };
+    let detached = DetachedInput::new(content_type, body);
+    match kind {
+        DetachedKind::Register => {
+            match (extract_register_shape(request), detached.extract_register_shape()) {
+                (Ok(a), Ok(b)) => {
+                    assert!(expected.is_none());
+                    // Both shapes are admitted before the semantic name/
+                    // field policy. The separate explicit admit() calls are
+                    // test-only comparisons, never a registration result.
+                    match (a.admit(), b.admit()) {
+                        (Ok(a), Ok(b)) => {
+                            assert!(a.username() == b.username());
+                            assert!(a.email() == b.email());
+                            compare_detached_password(a.password(), b.password());
+                        }
+                        (Err(a), Err(b)) => assert!(a == b),
+                        _ => assert!(false),
+                    }
+                }
+                (Err(a), Err(b)) => assert!(Some(a) == expected && a == b),
+                _ => assert!(false),
+            }
+        }
+        DetachedKind::Login => {
+            match (extract_login(request), detached.extract_login()) {
+                (Ok(a), Ok(b)) => {
+                    assert!(expected.is_none());
+                    assert!(a.username() == b.username());
+                    compare_detached_password(a.password(), b.password());
+                }
+                (Err(a), Err(b)) => assert!(Some(a) == expected && a == b),
+                _ => assert!(false),
+            }
+        }
+        DetachedKind::Change => {
+            match (extract_change_password(request), detached.extract_change_password()) {
+                (Ok(a), Ok(b)) => {
+                    assert!(expected.is_none());
+                    compare_detached_password(a.current_password(), b.current_password());
+                    compare_detached_password(a.new_password(), b.new_password());
+                }
+                (Err(a), Err(b)) => assert!(Some(a) == expected && a == b),
+                _ => assert!(false),
+            }
+        }
+        DetachedKind::Delete => {
+            match (extract_delete_account(request), detached.extract_delete_account()) {
+                (Ok(a), Ok(b)) => {
+                    assert!(expected.is_none());
+                    compare_detached_password(a.password(), b.password());
+                }
+                (Err(a), Err(b)) => assert!(Some(a) == expected && a == b),
+                _ => assert!(false),
+            }
+        }
+    }
+    Ok(Response::no_content())
+}
+
+fn detached_witness(kind: DetachedKind, headers: &[u8], body: &[u8],
+                    expected: Option<BodyRejection>, mark_over_limit: bool) {
+    let router = detached_router(kind, move |request, _| {
+        compare_detached(kind, request, expected, mark_over_limit)
+    });
+    let wire = match kind {
+        DetachedKind::Register | DetachedKind::Login => buffered(headers, body),
+        DetachedKind::Change => account_buffered(true, headers, body),
+        DetachedKind::Delete => account_buffered(false, headers, body),
+    };
+    assert!(exchange(&router, wire.as_slice()).unwrap().starts_with(b"HTTP/1.1 204 "));
+}
+
+fn detached_chunk_witness(kind: DetachedKind, wire: &[u8], body: &'static [u8]) {
+    let router = detached_router(kind, move |request, _| {
+        assert!(request.body() == body);
+        compare_detached(kind, request, None, false)
+    });
+    assert!(exchange(&router, wire).unwrap().starts_with(b"HTTP/1.1 204 "));
+}
+
+#[test]
+fn detached_shapes_match_actual_buffered_and_chunked_requests() {
+    for kind in [DetachedKind::Register, DetachedKind::Login, DetachedKind::Change, DetachedKind::Delete] {
+        let body = detached_valid(kind);
+        for headers in [JSON, b"content-TYPE: Application/JSON\r\n",
+                        b"Content-Type: application/json; charset=utf-8\r\n"] {
+            detached_witness(kind, headers, body, None, false);
+        }
+    }
+    detached_witness(DetachedKind::Register, JSON,
+        b"{\"username\":\"a\",\"email\":\"x\",\"password\":\"\",\"unknown\":1,\"unknown\":2}", None, false);
+    detached_witness(DetachedKind::Login, JSON,
+        b"{\"username\":\"a\",\"password\":\"x\",\"totp_code\":null,\"unknown\":1}", None, false);
+    detached_witness(DetachedKind::Change, JSON,
+        b"{\"current_password\":\"a\",\"new_password\":\"b\",\"totp_code\":\"ignored\"}", None, false);
+    detached_witness(DetachedKind::Delete, JSON,
+        b"{\"password\":\"\",\"totp_code\":null,\"unknown\":true}", None, false);
+    // A valid registration shape remains separate from the invalid-name
+    // policy; no synthetic marker confers actual registration authority.
+    detached_witness(DetachedKind::Register, JSON,
+        b"{\"username\":\"old_name\",\"email\":\"synthetic\",\"password\":\"x\"}", None, false);
+    detached_chunk_witness(DetachedKind::Register,
+        b"POST /fixture HTTP/1.1\r\nHost:x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n16\r\n{\"username\":\"A-1\",\"ema\r\n17\r\nil\":\"a\",\"password\":\"x\"}\r\n0\r\n\r\n",
+        b"{\"username\":\"A-1\",\"email\":\"a\",\"password\":\"x\"}");
+    detached_chunk_witness(DetachedKind::Login,
+        b"POST /fixture HTTP/1.1\r\nHost:x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\nf\r\n{\"username\":\"a\"\r\n10\r\n,\"password\":\"x\"}\r\n0\r\n\r\n",
+        b"{\"username\":\"a\",\"password\":\"x\"}");
+    detached_chunk_witness(DetachedKind::Change,
+        b"PATCH /account/password HTTP/1.1\r\nHost:x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n15\r\n{\"current_password\":\"\r\n16\r\na\",\"new_password\":\"b\"}\r\n0\r\n\r\n",
+        b"{\"current_password\":\"a\",\"new_password\":\"b\"}");
+    detached_chunk_witness(DetachedKind::Delete,
+        b"DELETE /account HTTP/1.1\r\nHost:x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n{\"passwo\r\n8\r\nrd\":\"x\"}\r\n0\r\n\r\n",
+        b"{\"password\":\"x\"}");
+}
+
+#[test]
+fn detached_rejection_classes_match_actual_requests() {
+    for kind in [DetachedKind::Register, DetachedKind::Login, DetachedKind::Change, DetachedKind::Delete] {
+        for headers in [b"".as_slice(), b"Content-Type: text/plain\r\n",
+                        b"Content-Type: application/vnd.atuin+json\r\n",
+                        b"Content-Type: application/json; charset=UTF-8\r\n",
+                        b"Content-Type: application/json\r\ncontent-type: application/json\r\n"] {
+            detached_witness(kind, headers, b"{", Some(BodyRejection::MediaType), false);
+            detached_witness(kind, headers, detached_valid(kind), Some(BodyRejection::MediaType), false);
+        }
+        for body in [b"{".as_slice(), b"", b"{}{}",
+                     b"{\"password\":\"\\ud800\"}"] {
+            detached_witness(kind, JSON, body, Some(BodyRejection::Syntax), false);
+        }
+        for body in [b"[]".as_slice(), b"null", b"{}", detached_wrong_shape(kind), detached_duplicate(kind)] {
+            detached_witness(kind, JSON, body, Some(BodyRejection::Shape), false);
+        }
+        let mut deep = vec![b'['; 40];
+        deep.push(b'0');
+        deep.extend_from_slice(&vec![b']'; 40]);
+        detached_witness(kind, JSON, deep.as_slice(), Some(BodyRejection::Limit), false);
+    }
+    detached_witness(DetachedKind::Login, JSON,
+        b"{\"username\":\"a\",\"password\":\"x\",\"totp_code\":1}", Some(BodyRejection::Shape), false);
+    detached_witness(DetachedKind::Change, JSON,
+        b"{\"current_password\":\"a\",\"new_password\":\"b\",\"totp_code\":false}", Some(BodyRejection::Shape), false);
+    detached_witness(DetachedKind::Delete, JSON,
+        b"{\"password\":\"x\",\"totp_code\":null,\"totp_code\":\"y\"}", Some(BodyRejection::Shape), false);
+}
+
+fn detached_field_document(kind: DetachedKind, width: usize) -> Vec<u8> {
+    let mut body = match kind {
+        DetachedKind::Register => b"{\"username\":\"a\",\"email\":\"synthetic\",\"password\":\"".to_vec(),
+        DetachedKind::Login => b"{\"username\":\"a\",\"password\":\"".to_vec(),
+        DetachedKind::Change => b"{\"current_password\":\"".to_vec(),
+        DetachedKind::Delete => b"{\"password\":\"".to_vec(),
+    };
+    body.extend_from_slice(&vec![b'x'; width]);
+    match kind {
+        DetachedKind::Change => body.extend_from_slice(b"\",\"new_password\":\"y\"}"),
+        _ => body.extend_from_slice(b"\"}"),
+    }
+    body
+}
+
+fn detached_totp_document(kind: DetachedKind, width: usize) -> Vec<u8> {
+    let mut body = detached_valid(kind).to_vec();
+    body.truncate(body.len() - 1);
+    body.extend_from_slice(b",\"totp_code\":\"");
+    body.extend_from_slice(&vec![b'x'; width]);
+    body.extend_from_slice(b"\"}");
+    body
+}
+
+fn assert_detached_refusal(kind: DetachedKind, input: DetachedInput<'_>, expected: BodyRejection) {
+    match kind {
+        DetachedKind::Register => assert!(matches!(input.extract_register_shape(), Err(error) if error == expected)),
+        DetachedKind::Login => assert!(matches!(input.extract_login(), Err(error) if error == expected)),
+        DetachedKind::Change => assert!(matches!(input.extract_change_password(), Err(error) if error == expected)),
+        DetachedKind::Delete => assert!(matches!(input.extract_delete_account(), Err(error) if error == expected)),
+    }
+}
+
+#[test]
+fn detached_bounds_and_explicit_over_limit_marker() {
+    for kind in [DetachedKind::Register, DetachedKind::Login, DetachedKind::Change, DetachedKind::Delete] {
+        let mut exact = detached_valid(kind).to_vec();
+        let padding = MAX_DOCUMENT_BYTES - exact.len();
+        exact.extend_from_slice(&vec![b' '; padding]);
+        detached_witness(kind, JSON, exact.as_slice(), None, false);
+        exact.push(b' ');
+        // Both actual over-limit bytes and an explicit marker must reject.
+        // A missing/ambiguous media observation wins before the local limit.
+        for marker in [false, true] {
+            detached_witness(kind, JSON, exact.as_slice(), Some(BodyRejection::Limit), marker);
+            detached_witness(kind, b"", exact.as_slice(), Some(BodyRejection::MediaType), marker);
+            detached_witness(kind, b"Content-Type: application/json\r\ncontent-type: application/json\r\n",
+                             exact.as_slice(), Some(BodyRejection::MediaType), marker);
+        }
+        assert_detached_refusal(kind,
+            DetachedInput::new(DetachedContentType::Single(b"application/json"), DetachedBody::OverLimit),
+            BodyRejection::Limit);
+        assert_detached_refusal(kind,
+            DetachedInput::new(DetachedContentType::Single(b"text/plain"), DetachedBody::OverLimit),
+            BodyRejection::MediaType);
+        assert_detached_refusal(kind,
+            DetachedInput::new(DetachedContentType::Missing, DetachedBody::OverLimit),
+            BodyRejection::MediaType);
+        assert_detached_refusal(kind,
+            DetachedInput::new(DetachedContentType::Multiple, DetachedBody::OverLimit),
+            BodyRejection::MediaType);
+        detached_witness(kind, JSON, detached_field_document(kind, 1024).as_slice(), None, false);
+        // Registration shape has no semantic password cap until admit().
+        let expected = match kind {
+            DetachedKind::Register => None,
+            _ => Some(BodyRejection::Limit),
+        };
+        detached_witness(kind, JSON, detached_field_document(kind, 1025).as_slice(), expected, false);
+    }
+    for kind in [DetachedKind::Login, DetachedKind::Change, DetachedKind::Delete] {
+        detached_witness(kind, JSON, detached_totp_document(kind, 1024).as_slice(), None, false);
+        detached_witness(kind, JSON, detached_totp_document(kind, 1025).as_slice(),
+                         Some(BodyRejection::Limit), false);
+    }
 }

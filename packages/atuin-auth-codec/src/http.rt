@@ -92,6 +92,101 @@ pub fn extract_delete_account<'a>(request: &'a Request)
     delete_account_document(document(request)?).map_err(from_shape)
 }
 
+/// Content-Type observation from the caller's already admitted input.
+/// It is not a wire parser, an authenticated header or a provenance witness.
+/// Single retains only a borrowed field value, exactly as received after
+/// the caller's transport admission; do not combine duplicate fields.
+pub enum DetachedContentType<'a> {
+    Missing,
+    Multiple,
+    Single(&'a [u8]),
+}
+
+/// The caller retains the decoded document bytes. OverLimit carries no
+/// body, and is only an explicit local bound refusal, not HTTP framing
+/// status or authorization. No bytes are copied into this representation.
+pub enum DetachedBody<'a> {
+    Bytes(&'a [u8]),
+    OverLimit,
+}
+
+/// Borrowed, detached shape input. It deliberately contains no Request,
+/// transport handle, Authorization, authority, ownership or verifier.
+/// Callers still own and charge any backing storage. This view cannot
+/// establish either real admission or the stock handler's auth ordering.
+/// No Debug, Clone or Copy implementation exposes or duplicates the view.
+pub struct DetachedInput<'a> {
+    content_type: DetachedContentType<'a>,
+    body: DetachedBody<'a>,
+}
+
+impl<'a> DetachedInput<'a> {
+    /// Describe already observed parts. This does not inspect the body,
+    /// infer any original wire fields, allocate or admit a credential.
+    pub fn new(content_type: DetachedContentType<'a>, body: DetachedBody<'a>) -> Self {
+        Self { content_type, body }
+    }
+
+    fn document(self) -> Result<JsonText<'a>, BodyRejection> {
+        let limit = JsonLimits::new(MAX_DOCUMENT_BYTES).ok_or(BodyRejection::Internal)?;
+        let DetachedInput { content_type, body } = self;
+        let value = match content_type {
+            DetachedContentType::Single(value) => value,
+            DetachedContentType::Missing | DetachedContentType::Multiple => {
+                return Err(BodyRejection::MediaType);
+            }
+        };
+        // Same narrow, one-field comparison as the pinned private
+        // Request::has_media_type("application/json"). This is not a
+        // general MIME parser and does not trim or split transport values.
+        let suffix = b"; charset=utf-8";
+        let media = if value.ends_with(suffix) {
+            &value[..value.len() - suffix.len()]
+        } else {
+            value
+        };
+        if !media.eq_ignore_ascii_case(b"application/json") {
+            return Err(BodyRejection::MediaType);
+        }
+        let bytes = match body {
+            DetachedBody::Bytes(bytes) => bytes,
+            DetachedBody::OverLimit => return Err(BodyRejection::Limit),
+        };
+        // The same pinned Fang parser enforces the byte ceiling before
+        // scanning and the depth bound during validation. Preserve its
+        // error classification.
+        let json = JsonText::parse_with_limits(bytes, limit).map_err(from_json)?;
+        if !policy::document_bytes(json.as_bytes().len()) {
+            return Err(BodyRejection::Limit);
+        }
+        Ok(json)
+    }
+
+    /// Borrow required registration fields, still before semantic admission.
+    pub fn extract_register_shape(self) -> Result<RegisterShape<'a>, BodyRejection> {
+        let fields = register_fields_document(self.document()?).map_err(from_shape)?;
+        register_shape_fields(fields).map_err(from_shape)
+    }
+
+    /// Borrow the password and allocate only the existing bounded lookup
+    /// name, as in the actual Request extractor. No verification or lookup.
+    pub fn extract_login(self) -> Result<Login<'a>, BodyRejection> {
+        login_document(self.document()?).map_err(from_shape)
+    }
+
+    /// Borrow the account-change shape. A real protected caller must
+    /// establish its actual user authority before choosing this operation.
+    pub fn extract_change_password(self) -> Result<ChangePassword<'a>, BodyRejection> {
+        change_password_document(self.document()?).map_err(from_shape)
+    }
+
+    /// Borrow the account-delete shape only, with the same authority
+    /// prerequisite on the future actual caller. No account is deleted.
+    pub fn extract_delete_account(self) -> Result<DeleteAccount<'a>, BodyRejection> {
+        delete_account_document(self.document()?).map_err(from_shape)
+    }
+}
+
 /// Classify the actual matching Authorization fields in Fang wire order.
 /// Duplicate fields remain fail-closed. The result retains only the
 /// borrowed parsed Token suffix; it is not an authenticated principal.
