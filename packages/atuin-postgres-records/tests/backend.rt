@@ -268,6 +268,59 @@ fn main() {
             assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
             println!("Real explicit 64/65/100 pages, exact encoded fit/one-short, inclusive tail, tenant isolation, raw/escaped refusals, client encoding retirement and independent Idle recovery passed");
         }
+        "common-pages"=>{
+            // Ordinary read-only composition witness on the existing disposable fixture.
+            // These fixed decoded fields are not an HTTP exchange or authorization test.
+            let scope=ReadScope::from_trusted_user_id(110).unwrap();
+            let query_limit=codec::NextPageLimit::new(100).unwrap();
+            let document=RecordDocumentLimit::new(MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+            let profile=JsonPageProfile::new(100,MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+            let pages:[(&[u8],i64,usize);4]=[(b"0",0,100),(b"100",100,100),(b"200",200,1),(b"201",201,0)];
+            let mut expected_data=vec![b'x';1024];
+            expected_data.extend_from_slice(b"\n\"\x01\xc3\xa9");
+            let mut seen=0usize;
+            for (start_text,start,width) in pages {
+                let pairs:[(&[u8],&[u8]);4]=[
+                    (b"host",b"00000000-0000-0000-0000-000000000009"),
+                    (b"tag",b"common-page"),(b"start",start_text),(b"count",b"100")];
+                let query=codec::decode_next_query(&pairs,query_limit).unwrap();
+                assert_eq!(query.host(),&host);
+                assert_eq!(query.tag(),b"common-page");
+                assert_eq!(query.start(),Some(start));
+                assert_eq!(query.count(),100);
+                let wire=next_records_json(&mut db,scope,query.host(),query.tag(),
+                    query.start(),query.count(),profile).unwrap();
+                let scoped=next_records_json_scoped(&mut db,scope,query.host(),query.tag(),
+                    query.start(),query.count(),profile,scoped_timeout()).unwrap();
+                assert_eq!(wire,scoped);
+                assert!(wire.len()>=2 && wire.len()<=MAX_PROFILE_DOCUMENT_BYTES);
+                let decoded=decode_with_limit(&wire,&FangUuidCodec,document).unwrap();
+                assert_eq!(decoded.len(),width);
+                let canonical=codec::encode_with_limit(&decoded,&FangUuidCodec,document).unwrap();
+                assert_eq!(wire,canonical);
+                let mut exact_document_bytes=2usize;
+                for (offset,record) in decoded.iter().enumerate() {
+                    let index=start+offset as i64;
+                    let mut expected_id=[0u8;16];
+                    expected_id[0]=0x43;
+                    expected_id[15]=(index+1) as u8;
+                    let expected=codec::Record::from_parts(expected_id,index,host,9007199254740993,
+                        b"Legacy".to_vec(),b"common-page".to_vec(),expected_data.as_slice().to_vec(),
+                        b"{\"opaque\":\"x\"}".to_vec()).unwrap();
+                    assert!(record==&expected);
+                    // The single-record canonical array contains exactly two array delimiters.
+                    let one=codec::encode_with_limit(&[expected],&FangUuidCodec,document).unwrap();
+                    assert!(one.len()>=2 && one.len()-2<=10484);
+                    exact_document_bytes+=one.len()-2;
+                    if offset!=0 {exact_document_bytes+=1;}
+                }
+                assert_eq!(wire.len(),exact_document_bytes);
+                assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+                seen+=width;
+            }
+            assert_eq!(seen,201);
+            println!("Ordinary decoded-query and record-page composition passed 100/100/1 plus empty tail");
+        }
         "encoding-server"=>{
             // A Latin-1 server may retain a UTF8 client and return converted
             // text. The exact encoded-page admission must reject this real
