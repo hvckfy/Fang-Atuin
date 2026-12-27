@@ -1,0 +1,34 @@
+name: Trusted status-owner scope provenance review
+
+# Separate owner-published approval record, never candidate CI or proof acceptance.
+on:
+  push:
+    branches: ['review/status-owner-v1-pr-*']
+    paths:
+      - '.github/workflows/status-owner-scope-v1.yml'
+      - 'ci/status-owner-scope-v1/**'
+
+permissions:
+  contents: read
+
+jobs:
+  ordinary-provenance:
+    if: github.repository == 'hvckfy/Fang-Atuin' && github.actor == 'hvckfy' && startsWith(github.ref, 'refs/heads/review/status-owner-v1-pr-') && github.event.created && !github.event.deleted && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify ordinary provenance only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B ci/status-owner-scope-v1/verify.py
+      - name: Retain provenance-only receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: atuin-status-owner-v1-provenance-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/atuin-status-owner-scope-review/receipt.json
+          if-no-files-found: error
