@@ -6,7 +6,8 @@
 use fang::{App, ApplicationError, Request, RequestValues, Response, Router};
 use fang::testing::exchange;
 use super::{Error, Field, HeaderError, Kind, MAX_DOCUMENT_BYTES};
-use super::http::{extract_authorization, extract_login, extract_register_shape, BodyRejection};
+use super::http::{extract_authorization, extract_change_password, extract_delete_account,
+    extract_login, extract_register_shape, BodyRejection};
 
 fn fixture<F>(handler: F) -> Router
 where F: Fn(&Request, &mut RequestValues) -> Result<Response, ApplicationError> + Send + Sync + 'static {
@@ -181,4 +182,183 @@ fn actual_authorization_fields_and_transport_boundary() {
     // reflect the malformed Authorization value in its fixed response.
     assert!(exchange(&reject, invalid.as_slice()).unwrap().as_slice() ==
         b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n");
+}
+
+
+// The two actual stock method/path shapes are compiled only into each
+// private exchange fixture. Its 204 is an assertion witness, not an
+// authenticated response or an account mutation.
+fn account_fixture<F>(change: bool, handler: F) -> Router
+where F: Fn(&Request, &mut RequestValues) -> Result<Response, ApplicationError> + Send + Sync + 'static {
+    let mut app = App::new();
+    if change {
+        app.patch(b"/account/password", handler).unwrap();
+    } else {
+        app.delete(b"/account", handler).unwrap();
+    }
+    app.into_router().unwrap()
+}
+
+fn account_buffered(change: bool, headers: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut raw = if change {
+        b"PATCH /account/password HTTP/1.1\r\nHost:x\r\n".to_vec()
+    } else {
+        b"DELETE /account HTTP/1.1\r\nHost:x\r\n".to_vec()
+    };
+    raw.extend_from_slice(headers);
+    raw.extend_from_slice(b"Content-Length: ");
+    raw.extend_from_slice(body.len().to_string().as_bytes());
+    raw.extend_from_slice(b"\r\n\r\n");
+    raw.extend_from_slice(body);
+    raw
+}
+
+fn account_witness<F>(change: bool, headers: &[u8], body: &[u8], handler: F)
+where F: Fn(&Request, &mut RequestValues) -> Result<Response, ApplicationError> + Send + Sync + 'static {
+    let router = account_fixture(change, handler);
+    let response = exchange(&router, account_buffered(change, headers, body).as_slice()).unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 204 "));
+}
+
+fn account_failure(change: bool, headers: &[u8], body: &[u8], expected: BodyRejection) {
+    account_witness(change, headers, body, move |request, _| {
+        if change {
+            assert!(matches!(extract_change_password(request), Err(error) if error == expected));
+        } else {
+            assert!(matches!(extract_delete_account(request), Err(error) if error == expected));
+        }
+        Ok(Response::no_content())
+    });
+}
+
+fn check_change(request: &Request) -> Result<Response, ApplicationError> {
+    let typed = extract_change_password(request).unwrap();
+    let raw = super::change_password(request.body()).unwrap();
+    // An independent second call exists only in this test witness;
+    // the real typed extractor performs one complete validation.
+    // Boolean comparisons never format the synthetic password fields.
+    assert!(typed.current_password().decoded_bytes() == raw.current_password().decoded_bytes());
+    assert!(typed.current_password().encoded_json() == raw.current_password().encoded_json());
+    assert!(typed.new_password().decoded_bytes() == raw.new_password().decoded_bytes());
+    assert!(typed.new_password().encoded_json() == raw.new_password().encoded_json());
+    Ok(Response::no_content())
+}
+
+fn check_delete(request: &Request) -> Result<Response, ApplicationError> {
+    let typed = extract_delete_account(request).unwrap();
+    let raw = super::delete_account(request.body()).unwrap();
+    assert!(typed.password().decoded_bytes() == raw.password().decoded_bytes());
+    assert!(typed.password().encoded_json() == raw.password().encoded_json());
+    Ok(Response::no_content())
+}
+
+#[test]
+fn actual_change_password_shape_without_authority() {
+    const VALID: &[u8] = b"{\"current_password\":\"a\\u0000\",\"new_password\":\"\\ud83d\\ude00\",\"totp_code\":null}";
+    account_witness(true, JSON, VALID, |req, _| {
+        let typed = extract_change_password(req).unwrap();
+        assert!(typed.current_password().decoded_bytes() == 2);
+        assert!(typed.new_password().decoded_bytes() == 4);
+        check_change(req)
+    });
+    for body in [b"{\"current_password\":\"\",\"new_password\":\"\"}".as_slice(),
+                 b"{\"current_password\":\"a\",\"new_password\":\"b\",\"totp_code\":\"ignored\",\"other\":1,\"other\":2}"] {
+        account_witness(true, JSON, body, |req, _| check_change(req));
+    }
+    for body in [b"[]".as_slice(), b"null", b"{\"current_password\":\"a\"}",
+                 b"{\"current_password\":null,\"new_password\":\"b\"}",
+                 b"{\"current_password\":\"a\",\"current_passw\\u006frd\":\"b\",\"new_password\":\"c\"}",
+                 b"{\"current_password\":\"a\",\"new_password\":false}",
+                 b"{\"current_password\":\"a\",\"new_password\":\"b\",\"totp_code\":1}",
+                 b"{\"current_password\":\"a\",\"new_password\":\"b\",\"totp_code\":null,\"totp_code\":\"x\"}"] {
+        account_failure(true, JSON, body, BodyRejection::Shape);
+    }
+    for body in [b"{".as_slice(), b"{\"current_password\":\"\\ud800\",\"new_password\":\"b\"}", b"{}{}"] {
+        account_failure(true, JSON, body, BodyRejection::Syntax);
+        account_failure(true, b"", body, BodyRejection::MediaType);
+    }
+    account_failure(true, b"Content-Type: application/json\r\ncontent-type: application/json\r\n",
+        VALID, BodyRejection::MediaType);
+    let mut bounded = b"{\"current_password\":\"".to_vec();
+    bounded.extend_from_slice(&vec![b'a'; 1024]);
+    bounded.extend_from_slice(b"\",\"new_password\":\"");
+    bounded.extend_from_slice(&vec![b'b'; 1024]);
+    bounded.extend_from_slice(b"\"}");
+    account_witness(true, JSON, bounded.as_slice(), |req, _| {
+        let typed = extract_change_password(req).unwrap();
+        assert!(typed.current_password().decoded_bytes() == 1024);
+        assert!(typed.new_password().decoded_bytes() == 1024);
+        check_change(req)
+    });
+    let closing = bounded.len()-2;
+    bounded.truncate(closing);
+    bounded.push(b'b');
+    bounded.extend_from_slice(b"\"}");
+    account_failure(true, JSON, bounded.as_slice(), BodyRejection::Limit);
+    let mut current_over = b"{\"current_password\":\"".to_vec();
+    current_over.extend_from_slice(&vec![b'a'; 1025]);
+    current_over.extend_from_slice(b"\",\"new_password\":\"b\"}");
+    account_failure(true, JSON, current_over.as_slice(), BodyRejection::Limit);
+    let mut exact = VALID.to_vec();
+    exact.extend_from_slice(&vec![b' '; MAX_DOCUMENT_BYTES-VALID.len()]);
+    account_witness(true, JSON, exact.as_slice(), |req, _| check_change(req));
+    exact.push(b' ');
+    account_failure(true, JSON, exact.as_slice(), BodyRejection::Limit);
+    account_failure(true, b"", exact.as_slice(), BodyRejection::MediaType);
+    let router = account_fixture(true, |req, _| check_change(req));
+    let chunked = b"PATCH /account/password HTTP/1.1\r\nHost:x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2b\r\n{\"current_password\":\"a\",\"new_password\":\"b\"}\r\n0\r\n\r\n";
+    assert!(exchange(&router, chunked).unwrap().starts_with(b"HTTP/1.1 204 "));
+}
+
+#[test]
+fn actual_delete_account_shape_without_authority() {
+    const VALID: &[u8] = b"{\"password\":\"\\u0000\",\"totp_code\":\"ignored\",\"unknown\":true}";
+    account_witness(false, JSON, VALID, |req, _| {
+        let typed = extract_delete_account(req).unwrap();
+        assert!(typed.password().decoded_bytes() == 1);
+        assert!(typed.password().encoded_json() == b"\"\\u0000\"");
+        check_delete(req)
+    });
+    for body in [b"{\"password\":\"\"}".as_slice(), b"{\"password\":\"x\",\"totp_code\":null}",
+                 b"{\"password\":\"\\ud83d\\ude00\",\"unknown\":0,\"unknown\":1}"] {
+        account_witness(false, JSON, body, |req, _| check_delete(req));
+    }
+    for body in [b"[]".as_slice(), b"{}", b"{\"password\":null}",
+                 b"{\"password\":\"a\",\"passw\\u006frd\":\"b\"}",
+                 b"{\"password\":\"a\",\"totp_code\":false}",
+                 b"{\"password\":\"a\",\"totp_code\":null,\"totp_code\":\"x\"}"] {
+        account_failure(false, JSON, body, BodyRejection::Shape);
+    }
+    for body in [b"{".as_slice(), b"{\"password\":\"\\ud800\"}", b"{}{}"] {
+        account_failure(false, JSON, body, BodyRejection::Syntax);
+        account_failure(false, b"Content-Type: text/plain\r\n", body, BodyRejection::MediaType);
+    }
+    account_failure(false, b"Content-Type: application/vnd.atuin+json\r\n", VALID, BodyRejection::MediaType);
+    let mut bounded = b"{\"password\":\"".to_vec();
+    bounded.extend_from_slice(&vec![b'x'; 1024]);
+    bounded.extend_from_slice(b"\",\"totp_code\":\"");
+    bounded.extend_from_slice(&vec![b't'; 1024]);
+    bounded.extend_from_slice(b"\"}");
+    account_witness(false, JSON, bounded.as_slice(), |req, _| {
+        let typed = extract_delete_account(req).unwrap();
+        assert!(typed.password().decoded_bytes() == 1024);
+        check_delete(req)
+    });
+    let closing = bounded.len()-2;
+    bounded.truncate(closing);
+    bounded.push(b't');
+    bounded.extend_from_slice(b"\"}");
+    account_failure(false, JSON, bounded.as_slice(), BodyRejection::Limit);
+    let mut password_over = b"{\"password\":\"".to_vec();
+    password_over.extend_from_slice(&vec![b'x'; 1025]);
+    password_over.extend_from_slice(b"\"}");
+    account_failure(false, JSON, password_over.as_slice(), BodyRejection::Limit);
+    let mut exact = VALID.to_vec();
+    exact.extend_from_slice(&vec![b' '; MAX_DOCUMENT_BYTES-VALID.len()]);
+    account_witness(false, JSON, exact.as_slice(), |req, _| check_delete(req));
+    exact.push(b' ');
+    account_failure(false, JSON, exact.as_slice(), BodyRejection::Limit);
+    let router = account_fixture(false, |req, _| check_delete(req));
+    let chunked = b"DELETE /account HTTP/1.1\r\nHost:x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n{\"password\":\"x\"}\r\n0\r\n\r\n";
+    assert!(exchange(&router, chunked).unwrap().starts_with(b"HTTP/1.1 204 "));
 }

@@ -38,7 +38,8 @@ The new single-use pure flow returns the next prospective step:
 5. The matching actual Idle COMMIT acknowledgement and still-live owned
    delivery attempt are necessary before a positive adapter eligibility.
    Only the actual adapter may return the raw token once as the stock
-   `{"session": "...", "auth": "cli", "user_id": null}` response.
+   `{"session": "...", "auth": "cli"}` response. Like the stock response,
+   omit `user_id` when absent rather than serializing it as `null`.
 
 The generic `PgSessionPolicy` already owns typed selector, expiry and
 prospective retained-count arithmetic. This sequencing module does not

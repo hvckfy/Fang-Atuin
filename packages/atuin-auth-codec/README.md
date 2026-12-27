@@ -31,6 +31,55 @@ The pinned [stock HTTP oracle](../../fixtures/upstream-http-reference/README.md)
 
 The actual native Fang test-only router drives four new finite groups through buffered and chunked exchanges, including media-before-syntax/limit, shape vs syntax, exact/+1 local size, depth and decoded-password limit, stock-shaped registration ordering, case-folded duplicate headers, OWS and parser-level 400/413 before handler. Its fixed 204 signals successful assertions, never an auth response. All inputs are synthetic; no submitted value or body is logged or retained. The root and secure listeners still expose only existing health routes. No new dependency/FFI, provider, storage, route, capability or benchmark.
 
+## Borrowed account-change and account-delete extraction (source candidate)
+
+The same optional `http` module now exposes two additional **shape-only**
+entry points, `extract_change_password` and `extract_delete_account`.
+They accept an existing Fang Request and use the exact same complete
+document admission as registration/login. The already-admitted document
+is then passed to the existing required/optional-field logic; the raw
+`change_password` and `delete_account` entry points use that same logic
+unchanged. No additional application data, decoded password allocation,
+credential copy, new scalar operation, KDF, provider, principal or storage
+is introduced.
+
+The pinned stock handlers for [PATCH /account/password and DELETE /account](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/handlers/user.rs#L130-L184)
+extract the actual authenticated `UserAuth` before their JSON body.
+This ordering remains mandatory for a future concrete protected adapter:
+it must independently establish and correlate actual authority before
+calling either shape extractor, and revalidate the protected account under
+the actual same-lease lock before mutation. The existing opaque header
+shape is not such authority. These standalone functions deliberately
+perform no authentication, route-method/path dispatch, status selection,
+body ownership, password verification, revocation or account deletion.
+An HTTP transport may already have admitted/rejected framing before
+the application boundary. There is still no production account route,
+session issuance or protected startup activation.
+
+The two new native HTTP test groups privately compile only the exact
+stock PATCH/DELETE method/path shapes into synthetic Fang exchange
+fixtures. Their 204 is only a completed assertion witness, even though
+the fixtures deliberately do not authenticate; it is not a stock success
+response. They cover borrowed field identity with the original raw API,
+empty/Unicode/escaped NUL fields, optional TOTP and unknown-field shape,
+escaped duplicate names, missing and wrong field types, media-before-shape
+and syntax, local 16 KiB/body and 1,024-byte field boundaries, and actual
+chunked decoding. Existing MIME and header differences and unassigned
+local-limit status are unchanged. The two test names expand the existing
+exact native roster from 20 to 22; all original named scalar proof
+mutations, graph control scope and independent fixture gates remain
+mandatory. The existing separately isolated synthetic raw-session CI
+consumer must also reverify its exact updated source manifest on both
+approved provider profiles.
+
+The original protected-service owner policy is unchanged. For future
+stock wire issuance, the pinned [RegisterResponse/LoginResponse types](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-domain/src/api.rs#L30-L101)
+omit `user_id` when its value is absent; the stock handlers select
+`auth: Some("cli")` and `user_id: None`. Do not invent a null field or
+expose a session encoder without the actual one-shot owned issuance
+boundary. This source candidate makes no compatibility or benchmark claim
+until fresh hosted checks pass.
+
 ## Hosted verification
 
 Merged #32's [hosted proof/native/fixture gate](https://github.com/hvckfy/Fang-Atuin/actions/runs/51681173616) and [ordinary gate](https://github.com/hvckfy/Fang-Atuin/actions/runs/51681173438) passed on exact `d1a735b97265f1e7a2d120232d03614f3c2e8894`; they do not establish this new HTTP adapter. The unchanged fourteen production-called [scalar predicates/relations](src/policy.rt) retain the original ten and add exact output slice admission, paired-surrogate code-point conversion, UTF-8 continuation and scalar leading-byte selection. These local contracts do not prove the full string scan, JSON parser, whole-program secret erasure, auth or cryptography. Native finite tests retain the previous controls and add shape-vs-policy precedence (including simultaneous invalid name/type), exact empty/max/short/long decode, unchanged mismatched buffers, ASCII/BMP/non-BMP/escaped NUL and malformed/inconsistent witness boundaries. The independent Python stdlib JSON/UTF-8 decoder supplies expected **synthetic** bytes through a captured pipe; the native fixture emits only ten numeric byte counts and exact-match bits, including two maximum-byte documents. The outer log prints only the case count. No actual credential data, decoded values or raw fixture output are logged.
@@ -83,8 +132,9 @@ Seven scalar `#[total]` predicates are called by the reducer and have
 corresponding proof tactics. Hosted checks target the production and test
 theorem owners for 24 mutations, two equivalent guards and clean/restored
 native positives. The dedicated native self-check independently pins
-all 20 names (15 existing, five new decisions), cross-checks the declared
-source inventory, and rejects 20 corrupt report/name/count/exit controls.
+all 22 names (15 pre-flow tests, five decision tests and two account-shape
+tests), cross-checks the declared source inventory, and rejects 36 corrupt
+report/name/count/exit controls.
 It permits only the literal empty INFO separators at the two observed
 pinned Bazel terminal boundaries (not unrelated text or repeated
 separators). The diagnostic checker retains its 12 corrupt output/exit
