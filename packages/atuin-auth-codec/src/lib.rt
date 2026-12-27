@@ -353,7 +353,10 @@ fn login_document<'a>(object: JsonText<'a>) -> Result<Login<'a>, Error> {
 }
 
 pub fn change_password(raw: &[u8]) -> Result<ChangePassword<'_>, Error> {
-    let object = document(raw)?;
+    change_password_document(document(raw)?)
+}
+
+fn change_password_document<'a>(object: JsonText<'a>) -> Result<ChangePassword<'a>, Error> {
     let current = required(&object, "current_password", Field::CurrentPassword)?;
     let new = required(&object, "new_password", Field::NewPassword)?;
     check_totp(&object)?;
@@ -363,7 +366,10 @@ pub fn change_password(raw: &[u8]) -> Result<ChangePassword<'_>, Error> {
 }
 
 pub fn delete_account(raw: &[u8]) -> Result<DeleteAccount<'_>, Error> {
-    let object = document(raw)?;
+    delete_account_document(document(raw)?)
+}
+
+fn delete_account_document<'a>(object: JsonText<'a>) -> Result<DeleteAccount<'a>, Error> {
     let pw = required(&object, "password", Field::Password)?;
     check_totp(&object)?;
     Ok(DeleteAccount { password: password(pw, Field::Password)? })

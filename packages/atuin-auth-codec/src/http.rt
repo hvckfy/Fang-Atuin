@@ -5,9 +5,9 @@
 //! database action or application-side response.
 
 use fang::{JsonError, JsonLimits, JsonText, Request};
-use super::{authorization, login_document, policy, register_fields_document,
-    register_shape_fields, Error, HeaderError, Kind, Login, MAX_DOCUMENT_BYTES,
-    OpaqueHeader, RegisterShape};
+use super::{authorization, change_password_document, delete_account_document, login_document,
+    policy, register_fields_document, register_shape_fields, ChangePassword, DeleteAccount,
+    Error, HeaderError, Kind, Login, MAX_DOCUMENT_BYTES, OpaqueHeader, RegisterShape};
 
 /// Redacted body rejection class. No raw fields or parser diagnostics.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,6 +73,23 @@ pub fn extract_register_shape<'a>(request: &'a Request)
 /// existing bounded lookup name. No password decode, hashing or lookup.
 pub fn extract_login<'a>(request: &'a Request) -> Result<Login<'a>, BodyRejection> {
     login_document(document(request)?).map_err(from_shape)
+}
+
+/// Shape-only extraction of the two password fields from a buffered or
+/// decoded Fang request. The stock PATCH /account/password adapter must
+/// establish its actual user authority before calling this function.
+/// Neither a successful shape nor a parsed header confers authority.
+pub fn extract_change_password<'a>(request: &'a Request)
+    -> Result<ChangePassword<'a>, BodyRejection> {
+    change_password_document(document(request)?).map_err(from_shape)
+}
+
+/// Shape-only extraction of the password for stock DELETE /account.
+/// A future actual authorized route checks authority before extraction.
+/// This borrows only; no password verification, decoding or account action.
+pub fn extract_delete_account<'a>(request: &'a Request)
+    -> Result<DeleteAccount<'a>, BodyRejection> {
+    delete_account_document(document(request)?).map_err(from_shape)
 }
 
 /// Classify the actual matching Authorization fields in Fang wire order.
