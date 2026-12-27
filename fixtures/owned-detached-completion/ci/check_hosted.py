@@ -35,7 +35,7 @@ RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 RATTLE_TREE = "9493ee9075eac51400db09d3dbdb5c37357a0a0f"
 COMPILER = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 TEST_SETUP = "49ba08927c3c556c52c6f771eaca362a0dbd1b6e19fd2667c61d92c33a32278a"
-MANIFEST = "d1c1f4daa68fd067dcd51d8058ae417792ee351ca2ea2d0a4ebe2f66a44744af"
+MANIFEST = "33f8feacb4522fe604ca2e4862287ebfc4895730fbcbe2836704de13afc5f4ff"
 HELPERS = {
     "check_graph.py": "7f352886fdf6acabfb0eb6202ced3ed6afb08b0980794e5f14f3f7a89298421e",
     "pins.py": "73b5398c1f02210f40fa5de3ccad723378ca87e7617c9d2a7d4199737b060c36",
@@ -1173,7 +1173,7 @@ def test_receipt(bazel, name, report, paths, material, download, selected):
     for target,program in zip(TESTS,PROGRAMS):
         require(download_plan(report)==(download,selected),"wrong exact selected output materialization roster")
         before=verified_runfiles(report,paths,material,target,program)
-        run=bazel.command("test",download,"//:"+target,"--test_strategy=linux-sandbox",
+        run=bazel.command("test",download,"//:"+target,"--strategy=TestRunner=linux-sandbox",
                           "--nocache_test_results","--test_output=all","--test_timeout=180",
                           seconds=900)
         receipt(name+"-"+target.replace(".","-").replace("_","-")+"-stdio.json",stdio(run))
