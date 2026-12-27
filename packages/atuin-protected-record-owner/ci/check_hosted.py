@@ -1320,6 +1320,7 @@ def negative_graph_controls(graph,value,selected):
     result=[]
     output=selected["outputs"][0]
     def refused(label,edit,reason):
+        stage("forge-graph-control-"+label)
         raw=copy.deepcopy(value)
         g=graph.Graph(raw)
         a=g.makers[g.id(output)][0]
@@ -1345,6 +1346,7 @@ def negative_graph_controls(graph,value,selected):
         refused(label,remove(path),"wrong complete action input closure")
     refused("root",lambda raw,g,a:a.update(arguments=g.args(a)[:-1]+["src/main.rt"],paramFiles=[]),
             "wrong exact ordered action command")
+    stage("forge-graph-equivalent")
     equivalent=copy.deepcopy(value)
     for field in ("actions","depSetOfFiles","artifacts","pathFragments","targets"):
         equivalent[field].reverse()
@@ -1368,62 +1370,212 @@ def forge_expected(source):
         tick+"run"+tick+" is private","nothing named "+tick+"run"+tick+" is in scope"))
 
 
+
+FORGE_GATES={
+    "missing configured conditional verdict root":"configured-root",
+    "wrong exact ordered action command":"graph-command",
+    "wrong complete action input closure":"graph-input",
+    "wrong exact action environment":"graph-environment",
+    "missing or competing producer":"graph-producer",
+    "wrong exact producer owner/kind":"graph-producer",
+    "wrong complete output family":"graph-output",
+    "wrong selected product artifact kind":"graph-output-kind",
+    "competing configured output":"graph-configuration",
+    "wrong negative graph refusal":"graph-control-category",
+    "wrong actual negative source identity":"source-identity",
+    "wrong actual negative compiler":"compiler-identity",
+    "stale negative compiler output":"stale-output",
+    "wrong exact private-module diagnostic":"diagnostic-shape",
+    "negative compiler left output":"negative-output",
+    "positive repaired external import refused":"repair-status",
+    "empty actual external repair products":"repair-output",
+    "restored exact private import refused incorrectly":"restored-status",
+    "external compile changed selected proof output":"restored-proof",
+}
+
+
+def forge_failure_gate(error):
+    # All emitted categories are fixed; never exception text, traceback
+    # paths, raw compiler text or env. Pin traceback location roles to
+    # the exact local or reviewed graph modules already in scope.
+    roles={str(HERE/"check_graph.py"):"owner-graph",str(Path(__file__)):"owner-hosted",
+        str(FANG[0]/"packages/fang-session-store/ci/check_graph.py"):"store-graph",
+        str(FANG[0]/"packages/fang-session/ci/check_graph.py"):"session-graph"}
+    where=None
+    trace=error.__traceback__
+    while trace is not None:
+        role=roles.get(trace.tb_frame.f_code.co_filename)
+        if role and 0<trace.tb_lineno<=100000:
+            where={"source_role":role,"line":trace.tb_lineno}
+        trace=trace.tb_next
+    if isinstance(error,AssertionError):
+        kind=FORGE_GATES.get(str(error),"other-assertion")
+    elif isinstance(error,OSError):
+        kind="os"
+    elif isinstance(error,UnicodeError):
+        kind="encoding"
+    elif isinstance(error,subprocess.TimeoutExpired):
+        kind="process-timeout"
+    elif isinstance(error,(ValueError,TypeError,KeyError,IndexError)):
+        kind="value-shape"
+    else:
+        kind="other"
+    return {"category":kind,"source":where}
+
+
 def forge_result(run,expected):
-    require(run.returncode==1 and run.stdout in expected and run.stderr==b"","wrong exact private-module diagnostic")
-    return sha(run.stdout)
+    # Pinned compiler cli::finish(Err(report)) writes report+LF to
+    # stderr and returns failure. A direct, separated capture must
+    # match those exact bytes there, never in stdout.
+    require(run.returncode==1 and run.stderr in expected and run.stdout==b"","wrong exact private-module diagnostic")
+    return sha(run.stderr)
+
+
+def forge_stream_projection(raw,expected,role):
+    require(role in ("stdout","stderr") and type(raw) is bytes and len(raw)<=65536,
+        "wrong bounded direct compiler stream")
+    result={"role":role,"bytes":len(raw),"sha256":sha(raw),"exact_expected_shape":raw in expected}
+    try:
+        diagnostic=build_diagnostic(raw)
+    except Exception:
+        diagnostic={"schema":1,"bytes":len(raw),"sha256":sha(raw),"projection":"fixed-forge-reporter-refused"}
+    diagnostic["stream"]="forge-"+role
+    result["diagnostic"]=diagnostic
+    return result
+
+
+def forge_attempt(label,run,expected):
+    require(label in ("negative","repair","restored"),"wrong fixed external compiler action label")
+    receipt("forge-"+label+"-stdio.json",dict(LABELS,actual_exit=run.returncode,
+        expected_digests=[{"bytes":len(x),"sha256":sha(x)} for x in expected],
+        stdout=forge_stream_projection(run.stdout,expected,"stdout"),
+        stderr=forge_stream_projection(run.stderr,expected,"stderr")))
+
+
+def forge_stream_controls(work):
+    original,_=regular(work/FORGE,65536)
+    expected=forge_expected(original)
+    token=b"SYNTHETIC_PRIVATE_A3_FORGE_DIAGNOSTIC_CANARY"
+    count=0
+    for raw in expected:
+        require(forge_result(SimpleNamespace(returncode=1,stdout=b"",stderr=raw),expected)==sha(raw),
+            "correct exact compiler stderr control refused")
+        projection=forge_stream_projection(raw,expected,"stderr")
+        require(projection["exact_expected_shape"] and projection["sha256"]==sha(raw) and
+            any(row.get("compiler_source",{}).get("role")=="relative-forge" for row in
+                projection["diagnostic"]["rows"] if row.get("compiler_source")),
+            "wrong exact safe forge stream source role")
+        count+=1
+    bad=(SimpleNamespace(returncode=1,stdout=expected[0],stderr=b""),
+        SimpleNamespace(returncode=1,stdout=token,stderr=expected[0]),
+        SimpleNamespace(returncode=0,stdout=b"",stderr=expected[0]),
+        SimpleNamespace(returncode=1,stdout=b"",stderr=expected[0]+token+b"\n"),
+        SimpleNamespace(returncode=1,stdout=b"",stderr=expected[0][:-1]))
+    for run in bad:
+        try:
+            forge_result(run,expected)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("corrupt exact compiler stream accepted")
+        count+=1
+    for raw in (token+b"\n",b"\xff"+token+b"\n"):
+        projection=forge_stream_projection(raw,expected,"stderr")
+        require(not projection["exact_expected_shape"] and projection["sha256"]==sha(raw) and
+            token.decode() not in json.dumps(projection),"raw forge stream diagnostic leaked")
+        count+=1
+    require(forge_failure_gate(AssertionError(token.decode()))["category"]=="other-assertion",
+        "arbitrary forge exception was classified")
+    return count+1
 
 
 def forge(work,baseline):
-    stage("forge")
+    stage("forge-graph-query")
     value,stdio=graph_value(work,NEGATIVE_QUERY,"forge")
-    selected=GRAPH.negative_body(value)
-    controls=negative_graph_controls(GRAPH,value,selected)
+    stage("forge-graph-owner")
+    try:
+        selected=GRAPH.negative_body(value)
+    except Exception as error:
+        receipt("forge-graph-refused.json",dict(LABELS,**forge_failure_gate(error)))
+        raise
+    receipt("forge-selected-graph.json",dict(LABELS,graph={k:v for k,v in selected.items() if k!="words"},
+        graph_stdio=stdio))
+    stage("forge-graph-controls")
+    try:
+        controls=negative_graph_controls(GRAPH,value,selected)
+    except Exception as error:
+        receipt("forge-graph-controls-refused.json",dict(LABELS,**forge_failure_gate(error)))
+        raise
     del value
-    execution=Path(info(work,"execution_root"))
-    source=work/FORGE
-    original,_=regular(source,65536)
-    require((execution/FORGE).samefile(source),"wrong actual negative source identity")
-    hashes={}
-    for path in selected["inputs"]:
-        require(not Path(path).is_absolute() and ".." not in Path(path).parts,"wrong selected relative negative input")
-        data,_=regular((execution/path).resolve(strict=True),256*1024*1024)
-        hashes[path]=sha(data)
-    require(hashes[selected["inputs"][0]]==COMPILER,"wrong actual negative compiler")
-    outputs=[execution/x for x in selected["outputs"]]
-    require(not any(x.exists() or x.is_symlink() for x in outputs),"stale negative compiler output")
-    expected=forge_expected(original)
+    receipt("forge-graph-controls.json",dict(LABELS,graph_controls=controls))
+    stage("forge-inputs")
+    try:
+        execution=Path(info(work,"execution_root"))
+        source=work/FORGE
+        original,_=regular(source,65536)
+        require((execution/FORGE).samefile(source),"wrong actual negative source identity")
+        hashes={}
+        for path in selected["inputs"]:
+            require(not Path(path).is_absolute() and ".." not in Path(path).parts,"wrong selected relative negative input")
+            data,_=regular((execution/path).resolve(strict=True),256*1024*1024)
+            hashes[path]=sha(data)
+        require(hashes[selected["inputs"][0]]==COMPILER,"wrong actual negative compiler")
+        outputs=[execution/x for x in selected["outputs"]]
+        require(not any(x.exists() or x.is_symlink() for x in outputs),"stale negative compiler output")
+        expected=forge_expected(original)
+    except Exception as error:
+        receipt("forge-inputs-refused.json",dict(LABELS,**forge_failure_gate(error)))
+        raise
+    receipt("forge-inputs.json",dict(LABELS,actual_input_hashes=hashes,source_sha256=sha(original),
+        compiler_sha256=hashes[selected["inputs"][0]],outputs_absent=True))
     repaired=b"#![dialect(Rust)]\nuse atuin_protected_record_owner::StatusOwner;\nfn main() {}\n"
     command_env={"PATH":"/usr/bin:/bin","LANG":"C","LC_ALL":"C","TZ":"UTC",**GRAPH.MALLOC}
     try:
+        stage("forge-negative-command")
         run=capture(selected["words"],execution,limit=65536,timeout=300,env=command_env,separate=True)
+        forge_attempt("negative",run,expected)
+        stage("forge-negative-admission")
         digest=forge_result(run,expected)
         require(not any(x.exists() or x.is_symlink() for x in outputs),"negative compiler left output")
-        actual=run.stdout
-        variants=[(0,actual,b""),(2,actual,b""),(1,actual.replace(b"run",b"other",1),b""),
-            (1,actual.replace(b"^^^",b"^^",1),b""),(1,actual+b"warning: unrelated\n",b""),
-            (1,actual[:-1],b""),(1,actual,b"unexpected")]
+        stage("forge-negative-controls")
+        actual=run.stderr
+        variants=[(0,b"",actual),(2,b"",actual),(1,b"",actual.replace(b"run",b"other",1)),
+            (1,b"",actual.replace(b"^^^",b"^^",1)),(1,b"",actual+b"warning: unrelated\n"),
+            (1,b"",actual[:-1]),(1,b"unexpected",actual),(1,actual,b"")]
         for status,data,err in variants:
+            require((status,data,err)!=(1,b"",actual),"no-op actual private-module diagnostic control")
             try: forge_result(SimpleNamespace(returncode=status,stdout=data,stderr=err),expected)
             except AssertionError: pass
             else: raise AssertionError("corrupt actual private-module diagnostic accepted")
+        stage("forge-repair-command")
         source.write_bytes(repaired)
         fixed=capture(selected["words"],execution,limit=65536,timeout=300,env=command_env,separate=True)
+        forge_attempt("repair",fixed,expected)
+        stage("forge-repair-admission")
         require(fixed.returncode==0 and not fixed.stdout and not fixed.stderr,"positive repaired external import refused")
         repair_hashes=[sha(regular(path.resolve(strict=True),64*1024*1024)[0]) for path in outputs]
         require(all(path.is_file() and path.stat().st_size>0 for path in outputs),"empty actual external repair products")
+    except Exception as error:
+        receipt("forge-actual-refused.json",dict(LABELS,**forge_failure_gate(error)))
+        raise
     finally:
         source.write_bytes(original)
         for path in outputs:
             if path.exists() and not path.is_symlink():
                 path.unlink()
+    stage("forge-restored-command")
     restored=capture(selected["words"],execution,limit=65536,timeout=300,env=command_env,separate=True)
+    forge_attempt("restored",restored,expected)
+    stage("forge-restored-admission")
     require(forge_result(restored,expected)==digest and not any(x.exists() or x.is_symlink() for x in outputs),
             "restored exact private import refused incorrectly")
+    stage("forge-restored-proof")
     require(proof_material(work,baseline[0])==baseline[1]["root_proof_bytes"],"external compile changed selected proof output")
     receipt("forge.json",dict(LABELS,graph={k:v for k,v in selected.items() if k!="words"},
         graph_stdio=stdio,graph_controls=controls,actual_input_hashes=hashes,
-        actual_diagnostic_sha256=digest,restored_diagnostic_sha256=sha(restored.stdout),repair_output_sha256=repair_hashes,
+        actual_diagnostic_sha256=digest,restored_diagnostic_sha256=sha(restored.stderr),repair_output_sha256=repair_hashes,
         actual_refusal_controls=len(variants),positive_repair=True,restored_original=True))
+
 
 
 def mutated(pristine,row,matched=False):
@@ -1634,7 +1786,7 @@ def main():
             version_controls=HELPER.version_controls(),aquery_controls=HELPER.aquery_controls(STORE_LOGS),
             aquery_diagnostic_controls=aquery_diagnostic_controls(),call_table_count=len(CALL_TABLE),
             nightly_selection=nightly_channel_controls(work),build_diagnostic_controls=build_diagnostic_controls(),
-            build_ledger_controls=build_ledger_controls()))
+            build_ledger_controls=build_ledger_controls(),forge_stream_controls=forge_stream_controls(work)))
         try:
             baseline=positive(work,"baseline",clean,controls=True)
             if PART=="mutations":
