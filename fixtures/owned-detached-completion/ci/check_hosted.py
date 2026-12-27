@@ -35,7 +35,7 @@ RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 RATTLE_TREE = "9493ee9075eac51400db09d3dbdb5c37357a0a0f"
 COMPILER = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 TEST_SETUP = "49ba08927c3c556c52c6f771eaca362a0dbd1b6e19fd2667c61d92c33a32278a"
-MANIFEST = "e2641a20aadb37f296045d12f73b1dbe10bc0744df492206d8f672ff8e3a8614"
+MANIFEST = "27aa35e3735059e3d8aa1ef621d2462ad738887cf4ea4b4075ca3e3e61334b62"
 HELPERS = {
     "check_graph.py": "7f352886fdf6acabfb0eb6202ced3ed6afb08b0980794e5f14f3f7a89298421e",
     "pins.py": "73b5398c1f02210f40fa5de3ccad723378ca87e7617c9d2a7d4199737b060c36",
@@ -53,8 +53,8 @@ POLICY = "src/policy.rt"
 HEX = re.compile(r"[0-9a-f]{40}")
 SAFE = re.compile(r"[A-Za-z0-9_.+/-]+")
 CAP = 128 * 1024 * 1024
-# Only exact graph-bound theorem and typing primary files may use the
-# separate streaming evidence budget. No source, graph, binary, test or
+# Only exact graph-bound contract, theorem and typing primary files may
+# use the separate streaming evidence budget. No source, graph, binary, test or
 # other product gains a larger read ceiling.
 PROOF_STREAM_FILE_CAP = 1024 * 1024 * 1024
 PROOF_STREAM_TOTAL_CAP = 8 * 1024 * 1024 * 1024
@@ -725,11 +725,14 @@ def graph_proof_stream_role(report,path):
     role=report["records"].get(path)
     suffix_theorem=path.endswith((".theorem",".linked-theorem"))
     suffix_typing=path.endswith(".typing")
+    suffix_contract=path.endswith(".contracts")
     mnemonic=role["mnemonic"] if role is not None else None
-    if not (suffix_theorem or suffix_typing):
-        require(mnemonic not in ("RattleTheorem","RattleTyping"),"wrong graph-bound proof stream role")
+    if not (suffix_theorem or suffix_typing or suffix_contract):
+        require(mnemonic not in ("RattleTheorem","RattleTyping","RattleContracts"),
+                "wrong graph-bound proof stream role")
         return False
-    wanted="RattleTheorem" if suffix_theorem else "RattleTyping"
+    wanted=("RattleContracts" if suffix_contract else
+            "RattleTheorem" if suffix_theorem else "RattleTyping")
     require(role is not None and mnemonic==wanted and role["output"]==path and
             path in role["outputs"] and path not in role["tree_outputs"],
             "wrong graph-bound proof stream role")
@@ -1441,28 +1444,47 @@ def proof_stream_controls(private):
     else:
         raise AssertionError("wrong exact proof stream control")
 
-    # Finite internal role metadata controls: only primary theorem/typing
-    # artifacts from the admitted graph may reach the larger budget.
+    # Finite internal role metadata controls: only exact primary contract,
+    # theorem and typing artifacts may reach the same existing budget.
     def record(path,mnemonic,output=None,tree=False):
         return {"mnemonic":mnemonic,"output":output if output is not None else path,
                 "outputs":{path:1},"tree_outputs":[path] if tree else []}
     approved=(("fixture.theorem","RattleTheorem"),("fixture.linked-theorem","RattleTheorem"),
-              ("fixture.typing","RattleTyping"))
+              ("fixture.typing","RattleTyping"),("fixture.contracts","RattleContracts"))
     ordinary=(("fixture.rtb","RattleBodies"),("fixture.verdict","RattleVerdict"))
     for index,(path,mnemonic) in enumerate(approved,12):
-        detail("proof-stream-control","theorem",index)
+        detail("proof-stream-control","contract" if mnemonic=="RattleContracts" else "theorem",index)
         require(graph_proof_stream_role({"records":{path:record(path,mnemonic)}},path),
                 "wrong exact proof stream control")
-    for index,(path,mnemonic) in enumerate(ordinary,15):
+    for index,(path,mnemonic) in enumerate(ordinary,16):
         detail("proof-stream-control","other",index)
         require(not graph_proof_stream_role({"records":{path:record(path,mnemonic)}},path),
+                "wrong exact proof stream control")
+    # A primary contract's distinct graph-declared products remain on
+    # their existing ordinary path (the cache is a tree, not a byte read).
+    primary="fixture.contracts"
+    sides=tuple(primary+x for x in (".below",".records",".layouts",".cache"))
+    family=record(primary,"RattleContracts")
+    family["outputs"].update({x:i for i,x in enumerate(sides,2)})
+    family["tree_outputs"]=[primary+".cache"]
+    require(graph_proof_stream_role({"records":{primary:family}},primary),
+            "wrong exact proof stream control")
+    for index,path in enumerate(sides,18):
+        detail("proof-stream-control","contract-side",index)
+        require(not graph_proof_stream_role({"records":{primary:family}},path),
                 "wrong exact proof stream control")
     wrongs=(("fixture.theorem",None),
             ("fixture.theorem",record("fixture.theorem","RattleTyping")),
             ("fixture.typing",record("fixture.typing","RattleTyping",output="other.typing")),
             ("fixture.theorem",record("fixture.theorem","RattleTheorem",tree=True)),
-            ("fixture.verdict",record("fixture.verdict","RattleTheorem")))
-    for index,(path,wrong) in enumerate(wrongs,17):
+            ("fixture.verdict",record("fixture.verdict","RattleTheorem")),
+            ("fixture.contracts",None),
+            ("fixture.contracts",record("fixture.contracts","RattleTyping")),
+            ("fixture.contracts",record("fixture.contracts","RattleContracts",output="other.contracts")),
+            ("fixture.contracts",record("fixture.contracts","RattleContracts",tree=True)),
+            ("fixture.contracts",dict(record("fixture.contracts","RattleContracts"),outputs={})),
+            ("fixture.contracts.below",record("fixture.contracts.below","RattleContracts")))
+    for index,(path,wrong) in enumerate(wrongs,22):
         detail("proof-stream-control","other",index)
         try:
             graph_proof_stream_role({"records":{} if wrong is None else {path:wrong}},path)
@@ -1472,8 +1494,9 @@ def proof_stream_controls(private):
             raise AssertionError("wrong exact proof stream control")
     remove_normalized_root(root,initial)
     return {"exact_boundary_and_chunked_digest":True,"stream_refusals":11,
-            "eligible_proof_roles":3,"unchanged_ordinary_roles":2,
-            "wrong_role_refusals":5,"control_root_absent":True}
+            "eligible_proof_roles":4,"unchanged_ordinary_roles":2,
+            "unchanged_contract_sides":4,"wrong_role_refusals":11,
+            "contract_primary_with_declared_sides":True,"control_root_absent":True}
 
 def main():
     global EVIDENCE, DETAIL

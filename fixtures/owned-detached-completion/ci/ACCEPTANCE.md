@@ -1,6 +1,6 @@
 # Hosted acceptance for the isolated ordinary owned-completion fixture
 
-Historical [V4 run 52085277425](https://github.com/hvckfy/Fang-Atuin/actions/runs/52085277425), exact head `fde8e9c2125448ac5a9b742f8f36ae8694298d9f`, passed source, graph, build and physical-source admission. Its ordinary evidence reader refused a regular theorem above the existing 128 MiB read cap; cleanup succeeded, and neither named native test ran. The subsequent [V5 run 52088678369](https://github.com/hvckfy/Fang-Atuin/actions/runs/52088678369), exact head `e84293a759b99e7324c05800155e22e27e2f67fb`, passed finite bounded-reader controls, graph, build and physical-source admission, then refused a missing ordinary logic-hash evidence product before completing physical-product verification. No named native test ran, and cleanup succeeded. The missing-product cause is not proven. The proposed exact materialization request below has not been executed. The fixture still has no successful named native result.
+Historical [V4 run 52085277425](https://github.com/hvckfy/Fang-Atuin/actions/runs/52085277425), exact head `fde8e9c2125448ac5a9b742f8f36ae8694298d9f`, passed source, graph, build and physical-source admission. Its ordinary evidence reader refused a regular theorem above the existing 128 MiB read cap; cleanup succeeded, and neither named native test ran. The subsequent [V5 run 52088678369](https://github.com/hvckfy/Fang-Atuin/actions/runs/52088678369), exact head `e84293a759b99e7324c05800155e22e27e2f67fb`, passed finite bounded-reader controls, graph, build and physical-source admission, then refused a missing ordinary logic-hash evidence product before completing physical-product verification. No named native test ran, and cleanup succeeded. The missing-product cause is not proven. The subsequent [V6 run 52091642482](https://github.com/hvckfy/Fang-Atuin/actions/runs/52091642482), exact head `1e921df4b5804b8fcb493f2526ac1efeeea2c35e`, passed the exact selected-output request controls (113 regular products, two selected tree roots), graph, build and physical-source admission. Its complete physical-product check refused a different regular contract product above the existing 128 MiB ordinary read cap. Cleanup succeeded; neither named native test ran. The proposed primary-contract proof-reader eligibility below has not been executed. The fixture still has no successful named native result.
 
 This separate GitHub-hosted Ubuntu 24.04 workflow is scoped to the fixture,
 its exact local codec source and the pinned existing evidence helper files.
@@ -50,8 +50,10 @@ The actual test action must not declare local/no-sandbox/network escape requirem
   actual selected link-metadata controls, retain the accepted original.
 - Materialized regular proof products and the configured compiler are
   separately hashed. Only the exact already admitted graph-bound
-  RattleTheorem or RattleTyping primary regular product may use the
-  separately bounded proof digest reader. It checks the complete byte
+  RattleContracts, RattleTheorem or RattleTyping primary regular product may
+  use the separately bounded proof digest reader. The proposed extension is
+  only the exact RattleContracts primary; its side files and cache tree
+  remain in their existing roles. It checks the complete byte
   count and exact EOF, SHA-256, unchanged regular descriptor and named
   file identity/mode/size/stamps; it does not accumulate a full large
   product in memory. All source, graph, compiler, verdict, executable,
@@ -86,8 +88,8 @@ The actual test action must not declare local/no-sandbox/network escape requirem
 A successful compilation with the trusted standard disk cache does not by
 itself establish on-disk presence of every graph-bound evidence product.
 Pinned Bazel 9.3.1 defaults to top-level output materialization and its
-output checker also governs cached products. The proposed correction
-requests only the regular material products already required by the
+output checker also governs cached products. The exact selected-output
+request retains only the regular material products already required by the
 accepted graph, independently reconstructing that same sorted roster from
 selected producer output families, plus the already selected tree roots.
 Bazel's pinned output checker matches an exact tree-root selection against
@@ -105,16 +107,24 @@ and after native completion. The existing physical regular/tree product
 checks, independent source identity and before/after proof/native
 materialization equality remain mandatory. No missing product is
 accepted, substituted, synthesized or excluded. The negative scalar
-proof builds retain their original scope. The actual preceding V5
-missing-product refusal and successful cache restoration are consistent
-with a materialization mismatch, but do not establish the individual
-cause or any particular proof artifact size.
+proof builds retain their original scope. The V5 missing-product refusal
+and successful cache restoration were consistent with a materialization
+mismatch; the V6 selected-output request passed its controls before a
+different ordinary cap refusal. Neither establishes the individual V5
+cause or a particular proof artifact size.
 
 ## Bounded proof-product evidence reading
 
-The earlier coarse receipt establishes only that a regular theorem was
-above 128 MiB, not its actual size. The current separately bounded reader has an
-explicit separate ceiling of 1 GiB per eligible proof primary product
+The V4 and V6 coarse receipts establish only that a regular theorem and a
+regular contract product respectively exceeded 128 MiB, not their actual
+sizes. Pinned Rattle [proofs.bzl](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bazel/proofs.bzl#L160-L169)
+declares the regular primary output separately from its cache tree. The
+[contracts step](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/cli/rattle/src/proofs.rt#L134-L144)
+writes distinct side products, then the primary serialized artifact. The
+primary is already graph-bound and its material receipt requires nonempty
+regular bytes and a digest, not a decoded contract or side-file inspection.
+Only this primary is proposed for inclusion alongside the already eligible
+theorem and typing files, with the same existing explicit separate ceiling of 1 GiB per eligible proof primary product
 and 8 GiB in aggregate per materialization pass, with 1 MiB maximum read
 chunks and one 180-second absolute monotonic budget for streamed proof
 reads within each materialization pass. It allows
@@ -139,11 +149,14 @@ Harmless tiny ordinary text controls in the owned scratch check the
 exact byte ceiling/chunked digest and eleven fixed refusals: per-file
 ceiling, aggregate ceiling including exhaustion across successful
 reads, empty/nonregular/link case, expired deadline, and out-of-policy
-file/chunk/aggregate/time limits. Three
-eligible proof-role metadata controls, two ordinary-role controls and
-five wrong-role metadata refusals exercise the graph-bound stream
-selector without modifying the actual accepted graph or any actual
-proof product. Controls run only in the dedicated hosted job. No
+file/chunk/aggregate/time limits. Four eligible primary proof-role
+metadata controls, an additional primary-with-declared-sides control, the
+two retained ordinary-role controls, four distinct contract side/cache
+role controls and eleven wrong-role metadata refusals
+exercise the graph-bound stream selector without modifying the actual
+accepted graph or any actual proof product. Contract side regular files
+retain their ordinary read policy; the cache tree retains its existing
+physical tree-role check. Controls run only in the dedicated hosted job. No
 unproved image or real network target is involved.
 
 ## Finite scalar controls and restoration
