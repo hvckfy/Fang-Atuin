@@ -1,0 +1,103 @@
+name: One-time Ubuntu 26.04 strict sandbox pilot
+
+# Owner-approved isolated infrastructure pilot. Never merge into main.
+# No repository checkout, protected fixture, benchmark or source-proof claim.
+on:
+  push:
+    branches: [pilot/ubuntu-26-04-strict-sandbox]
+    paths: ['.github/workflows/ubuntu26-strict-sandbox-pilot.yml']
+
+permissions: {}
+
+jobs:
+  strict-sandbox-pilot:
+    if: github.repository == 'hvckfy/Fang-Atuin' && github.event_name == 'push' && github.ref == 'refs/heads/pilot/ubuntu-26-04-strict-sandbox' && github.event.created && !github.event.deleted && github.run_attempt == '1'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - name: Verify ordinary hosted pilot environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          printf '%s\n' 'pilot-hosted-label-admitted'
+
+      - name: Verify official Bazel 9.3.1 binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/atuin-ubuntu26-strict-sandbox-pilot"
+          mkdir -- "$root"
+          if ! curl --fail --location --silent --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize 77022209 \
+            --output "$root/bazel" \
+            https://github.com/bazelbuild/bazel/releases/download/9.3.1/bazel-9.3.1-linux-x86_64 \
+            >/dev/null 2>&1; then
+            printf '%s\n' 'pilot-toolchain-download-failed'
+            exit 1
+          fi
+          if ! test "$(stat -c %s "$root/bazel" 2>/dev/null)" = 77022209 ||
+             ! printf '%s  %s\n' 7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c "$root/bazel" | sha256sum --check --status >/dev/null 2>&1; then
+            printf '%s\n' 'pilot-toolchain-identity-failed'
+            exit 1
+          fi
+          chmod 0700 "$root/bazel"
+          if ! version=$(timeout 60s "$root/bazel" --version 2>/dev/null) ||
+             ! test "$version" = 'bazel 9.3.1'; then
+            printf '%s\n' 'pilot-toolchain-version-failed'
+            exit 1
+          fi
+          printf '%s\n' 'pilot-toolchain-verified'
+
+      - name: Single ordinary deterministic test with strict Linux sandbox
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/atuin-ubuntu26-strict-sandbox-pilot"
+          mkdir -- "$root/project"
+          cd "$root/project"
+          cat > MODULE.bazel <<'EOF'
+          module(name = "atuin_strict_sandbox_pilot")
+          EOF
+          cat > pilot.bzl <<'EOF'
+          def _ordinary_test_impl(ctx):
+              out = ctx.actions.declare_file(ctx.label.name + ".sh")
+              ctx.actions.write(out, "#!/bin/sh\nexit 0\n", is_executable = True)
+              return [DefaultInfo(executable = out)]
+
+          ordinary_test = rule(implementation = _ordinary_test_impl, test = True)
+          EOF
+          cat > BUILD.bazel <<'EOF'
+          load(":pilot.bzl", "ordinary_test")
+          ordinary_test(name = "ordinary", size = "small")
+          EOF
+          status=0
+          timeout 240s "$root/bazel" --batch --ignore_all_rc_files \
+            --output_user_root="$root/bazel-user" --output_base="$root/bazel-output" \
+            test --strategy=TestRunner=linux-sandbox \
+            --sandbox_default_allow_network=false --sandbox_enable_loopback_device=true \
+            --enable_runfiles --nocache_test_results --test_output=summary \
+            --test_timeout=30 --runs_per_test=1 --flaky_test_attempts=1 --test_sharding_strategy=disabled \
+            --color=no --curses=no //:ordinary \
+            >/dev/null 2>&1 || status=$?
+          printf 'pilot-strict-test-command-exit=%s\n' "$status"
+          if test "$status" = 0; then
+            printf '%s\n' 'pilot-strict-ordinary-test-command-succeeded'
+          fi
+          exit "$status"
+
+      - name: Clean only pilot-owned temporary files
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/atuin-ubuntu26-strict-sandbox-pilot"
+          test ! -L "$root"
+          if test -d "$root"; then
+            rm -rf -- "$root" >/dev/null 2>&1
+          fi
+          test ! -e "$root"
+          printf '%s\n' 'pilot-cleanup-complete'
