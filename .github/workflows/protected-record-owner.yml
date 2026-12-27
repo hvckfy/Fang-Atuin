@@ -38,6 +38,9 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository) ||
       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
        github.ref == 'refs/heads/main')
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -101,12 +104,25 @@ jobs:
         run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
       - name: Existing pinned conditional/system OpenSSL setup (CI only)
         run: bash fang-reference/packages/fang-tls-openssl/ci/install-openssl.sh
+      - name: Stage exact owner provenance archive (CI metadata only)
+        if: ${{ env.ATUIN_HEAD != '8504c90b9413c1b5961d0273e5446e421b90055e' || env.ATUIN_BASE != '0737225e81cff18a02945ea58bfb3a4c2eaea497' }}
+        env:
+          ATUIN_AUTHORITY_ARCHIVE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I -B packages/atuin-protected-record-owner/ci/current_scope.py --stage-archive
       - name: Actual exact native, source, conditional proof and selected disposable evidence
         id: scope
         run: |
           set -euo pipefail
+          test -z "${ATUIN_AUTHORITY_ARCHIVE_TOKEN+x}"
           export FANG_SOURCE_ROOT="$GITHUB_WORKSPACE/fang-reference"
           python3 -I -B packages/atuin-protected-record-owner/ci/check_hosted.py "$PART" "$MODE"
+      - name: Remove only this job's staged owner provenance archive
+        if: ${{ always() && (env.ATUIN_HEAD != '8504c90b9413c1b5961d0273e5446e421b90055e' || env.ATUIN_BASE != '0737225e81cff18a02945ea58bfb3a4c2eaea497') }}
+        run: |
+          set -euo pipefail
+          python3 -I -B packages/atuin-protected-record-owner/ci/current_scope.py --cleanup-archive
       - name: Remove only this run's exact disposable database and private state
         id: cleanup
         if: ${{ always() && matrix.part == 'positive' }}

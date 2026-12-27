@@ -205,14 +205,19 @@ def git(root,*args):
     return run.stdout
 
 
+APPROVED_CURRENT_ROWS=None
+HISTORICAL_HEAD="8504c90b9413c1b5961d0273e5446e421b90055e"
+
+
 def labels():
+    global APPROVED_CURRENT_ROWS
     require(os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.environ.get("RUNNER_OS")=="Linux" and
             os.environ.get("GITHUB_ACTIONS")=="true","wrong isolated hosted runner")
     head=os.environ.get("ATUIN_HEAD","")
     base=os.environ.get("ATUIN_BASE","")
     run=os.environ.get("GITHUB_RUN_ID","")
     attempt=os.environ.get("GITHUB_RUN_ATTEMPT","")
-    require(re.fullmatch(r"[0-9a-f]{40}",head) and base in (BASE,head) and
+    require(re.fullmatch(r"[0-9a-f]{40}",head) and re.fullmatch(r"[0-9a-f]{40}",base) and
             re.fullmatch(r"[1-9][0-9]{0,19}",run) and re.fullmatch(r"[1-9][0-9]{0,7}",attempt),
             "wrong exact run source identifiers")
     require(git(REPO,"rev-parse","HEAD")==head.encode()+b"\n" and
@@ -221,6 +226,11 @@ def labels():
             git(REPO,"diff","--exit-code","HEAD","--")==b"","wrong clean actual checkout/base")
     tree=git(REPO,"rev-parse","HEAD^{tree}").decode("ascii").strip()
     require(re.fullmatch(r"[0-9a-f]{40}",tree),"wrong exact Git tree shape")
+    if head==HISTORICAL_HEAD and base==BASE:
+        APPROVED_CURRENT_ROWS=None
+    else:
+        authority=exact_module("status_owner_current_scope",HERE/"current_scope.py")
+        APPROVED_CURRENT_ROWS=authority.approved_current(head,base,tree)
     return {"head":head,"base":base,"tree":tree,"run_id":run,"run_attempt":attempt,"provider":PROVIDER,"part":PART}
 
 
@@ -246,7 +256,15 @@ def source_rows():
     for line in prior[:-1].split(b"\0"):
         meta,path=line.decode("utf-8").split("\t",1)
         expected[path.removeprefix("packages/atuin-record-codec/")]=tuple(meta.split(" "))
-    require(prior.endswith(b"\0") and codec==expected and len(codec)==19,"wrong exact merged codec scope")
+    if APPROVED_CURRENT_ROWS is None:
+        require(prior.endswith(b"\0") and codec==expected and len(codec)==19,"wrong exact merged codec scope")
+    else:
+        # The external, exact subject roster is additional source identity,
+        # not proof or native acceptance. Existing physical file checks above
+        # and all later material/graph/control checks remain mandatory.
+        approved={r[0]:(r[1],r[2],r[3]) for r in APPROVED_CURRENT_ROWS
+                  if r[0].startswith(("packages/"+NAME+"/","packages/atuin-record-codec/"))}
+        require(rows==approved,"wrong independently approved current source roster")
     return rows,codec
 
 
