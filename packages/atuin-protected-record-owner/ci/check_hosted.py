@@ -49,7 +49,7 @@ FLAGS=("--trim_test_configuration=false","--nocache_test_results","--test_output
 SAFE_PATH="/usr/local/bin:/usr/bin:/bin"
 STAGE="identity"
 EVIDENCE=None
-GRAPH=PHYSICAL=FANG=UPSTREAM=CALL_TABLE=SHARED=MATERIAL=LOGS=STORE_LOGS=HELPER=LABELS=PART=PROVIDER=ENV=CODEC_ROWS=None
+GRAPH=PHYSICAL=FANG=UPSTREAM=CALL_TABLE=SHARED=MATERIAL=LOGS=STORE_LOGS=HELPER=LABELS=PART=PROVIDER=ENV=CODEC_ROWS=BUILD_LEDGER=None
 
 
 def require(ok,reason):
@@ -724,6 +724,14 @@ BUILD_DIAG_GATES={
     "bounded hosted output exceeded":"capture-overflow",
     "bounded hosted command timeout":"capture-timeout",
     "wrong exact pinned nightly toolchain selection":"channel-selection",
+    "unbound conditional build ledger owner":"conditional-ledger-owner",
+    "duplicate conditional build ledger owner":"conditional-ledger-owner",
+    "duplicate conditional build ledger owner heading":"conditional-ledger-owner",
+    "conditional build ledger follows success terminal":"conditional-ledger-order",
+    "wrong exact conditional build ledger framing":"conditional-ledger-frame",
+    "wrong exact conditional build ledger import block":"conditional-ledger-import",
+    "wrong exact conditional build ledger import closure":"conditional-ledger-closure",
+    "overlapping conditional build ledger exception":"conditional-ledger-overlap",
 }
 
 
@@ -920,15 +928,176 @@ def build_diagnostic_controls():
     return count+4
 
 
+
+# Exact build-log exception: the approved TLS import has a parameter
+# named "error", which alone trips the ordinary failure-word matcher.
+# It is admissible only as one declaration inside a full, exact ten-
+# import conditional ledger from a unique selected verdict action.
+BUILD_LEDGER_OPEN="    pub safe fn fang_tls_open(fd: i32, identity: &[u8], ca_file: &[u8], timeout_ms: u64, error: &mut i32) -> u64;"
+BUILD_LEDGER_OPEN_SHA="055d473884dd8575ac6ce2eab198a8b7c409f0f51f813691a4b4f428001784fc"
+BUILD_LEDGER_PIN="3c4665d0cd96f6e2a10e7e7742f27607fd3fa56921f4b6666cac6419a2475cd8"
+
+
+def load_build_ledger():
+    global BUILD_LEDGER
+    path="fang-api-auth/ci/check_verdict.py"
+    require(GRAPH.PINS[path]==BUILD_LEDGER_PIN,"wrong pinned build ledger checker")
+    BUILD_LEDGER=exact_module("fixed_build_import_ledger",FANG[0]/"packages"/path,BUILD_LEDGER_PIN)
+    ffi,_=regular(FANG[0]/"packages/fang-tls-openssl/src/ffi.rt",8192)
+    require(blob(ffi)=="399143ddbe6230e9482ab9ed0e290c7e47954cec" and
+        ffi.split(b"\n").count(BUILD_LEDGER_OPEN.encode("utf-8"))==1 and
+        sha(BUILD_LEDGER_OPEN.encode("utf-8"))==BUILD_LEDGER_OPEN_SHA,
+        "wrong pinned build ledger declaration")
+    require(len(GRAPH.ALL)==3 and len(set(GRAPH.ALL))==3 and
+        len(BUILD_LEDGER.LEDGER_BLOCKS)==10 and sorted(GRAPH.AXIOMS)==BUILD_LEDGER.AXIOMS and
+        len({tuple(block) for block in BUILD_LEDGER.LEDGER_BLOCKS})==10 and
+        all(len(block)==3 for block in BUILD_LEDGER.LEDGER_BLOCKS) and
+        [line for block in BUILD_LEDGER.LEDGER_BLOCKS for line in block
+             if STORE_LOGS.BROKEN.search(line)]==[BUILD_LEDGER_OPEN],
+        "wrong fixed exact imported ledger roster and failure-word exception")
+
+
+def build_ledger_context(lines):
+    owner_headers={"INFO: From Checking the verdict of //:"+name+":":name for name in GRAPH.ALL}
+    heading="note: "+BUILD_LEDGER.LEDGER_HEADER
+    expected={tuple(block) for block in BUILD_LEDGER.LEDGER_BLOCKS}
+    contexts={}
+    allowed=set()
+    for i,line in enumerate(lines):
+        if line!=heading:
+            continue
+        require(i>0 and lines[i-1] in owner_headers,"unbound conditional build ledger owner")
+        owner=owner_headers[lines[i-1]]
+        require(lines.count(lines[i-1])==1,"duplicate conditional build ledger owner heading")
+        require(owner not in contexts,"duplicate conditional build ledger owner")
+        end=i+2+4*len(expected)
+        require(end+2<=len(lines) and lines[i+1]=="" and
+            lines[end:end+2]==BUILD_LEDGER.LEDGER_FOOTER,"wrong exact conditional build ledger framing")
+        seen=set()
+        owner_allowed=[]
+        for pos in range(i+2,end,4):
+            block=tuple(lines[pos:pos+3])
+            require(block in expected and block not in seen and lines[pos+3]=="",
+                "wrong exact conditional build ledger import block")
+            seen.add(block)
+            if block[2]==BUILD_LEDGER_OPEN:
+                owner_allowed.append(pos+2)
+        require(seen==expected and len(owner_allowed)==1,
+            "wrong exact conditional build ledger import closure")
+        # No other line is exempted, even within this complete ledger.
+        index=owner_allowed[0]
+        require(index not in allowed,"overlapping conditional build ledger exception")
+        allowed.add(index)
+        contexts[owner]=(i-1,end+2,index)
+    return allowed,contexts
+
+
+def build_ledger_controls():
+    # Synthetic admission controls only. All three actual materialized
+    # verdict-ledger pairs remain mandatory even when build output was
+    # cached and prints a strict subset or no conditional verdict note.
+    terminal="INFO: Build completed successfully, 12 total actions\n"
+    blocks=BUILD_LEDGER.LEDGER_BLOCKS
+    def rendered(owner,ordered):
+        parts=["INFO: From Checking the verdict of //:"+owner+":","note: "+BUILD_LEDGER.LEDGER_HEADER,""]
+        for block in ordered:
+            parts.extend([*block,""])
+        return "\n".join([*parts,*BUILD_LEDGER.LEDGER_FOOTER])+"\n"
+    owners=[rendered(owner,blocks) for owner in GRAPH.ALL]
+    one=owners[0]
+    both=owners[0]+owners[2]
+    all_logs="".join(reversed(owners))
+    good=(terminal,one+terminal,both+terminal,all_logs+terminal,
+        rendered(GRAPH.ALL[0],list(reversed(blocks)))+terminal)
+    for count,text in zip((0,1,2,3,1),good):
+        raw=text.encode("utf-8")
+        allowed,contexts=build_ledger_context(text[:-1].split("\n"))
+        require(len(contexts)==len(allowed)==count and exact_build(SimpleNamespace(returncode=0,stdout=raw))==sha(raw),
+            "valid exact conditional build ledger control rejected")
+    bad=(
+        (0,one.replace("INFO: From Checking the verdict of //:"+GRAPH.ALL[0]+":",
+            "INFO: From Checking the verdict of //:unknown:",1)+terminal),
+        (0,one+one+terminal),
+        (0,terminal+one),
+        (0,one+"INFO: From Checking the verdict of //:"+GRAPH.ALL[0]+":\n"+terminal),
+        (0,one.replace("note: "+BUILD_LEDGER.LEDGER_HEADER,"unbound ledger",1)+terminal),
+        (0,one.replace(blocks[0][1]+"\n","",1)+terminal),
+        (0,one.replace(blocks[0][1],"    // Its type is `fn()`.",1)+terminal),
+        (0,one.replace(BUILD_LEDGER_OPEN,BUILD_LEDGER_OPEN.replace("timeout_ms","timeout"),1)+terminal),
+        (0,one.replace(BUILD_LEDGER_OPEN+"\n\n",BUILD_LEDGER_OPEN+"\n",1)+terminal),
+        (0,one.replace(BUILD_LEDGER.LEDGER_FOOTER[0]+"\n","",1)+terminal),
+        (0,one.replace("\n".join(blocks[1]),"\n".join(blocks[0]),1)+terminal),
+        (0,one.replace(blocks[0][0],blocks[0][0]+" altered",1)+terminal),
+        (0,one+BUILD_LEDGER_OPEN+"\n"+terminal),
+        (0,BUILD_LEDGER_OPEN+"\n"+terminal),
+        (0,one+"ERROR: unrelated failure\n"+terminal),
+        (0,one.replace(blocks[1][2],blocks[1][2]+" fatal",1)+terminal),
+        (1,one+terminal),
+        (0,one+terminal+terminal),
+    )
+    for status,text in bad:
+        require(status!=0 or text not in good,"no-op exact conditional build ledger control")
+        try:
+            exact_build(SimpleNamespace(returncode=status,stdout=text.encode("utf-8")))
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("corrupt exact conditional build ledger accepted")
+    return {"accepted_shapes":len(good),"refused_shapes":len(bad),"checker_sha256":BUILD_LEDGER_PIN,
+        "exact_exception_sha256":BUILD_LEDGER_OPEN_SHA}
+
+
+def actual_build_ledger_controls(run):
+    digest=exact_build(run)
+    lines=run.stdout.decode("utf-8")[:-1].split("\n")
+    allowed,contexts=build_ledger_context(lines)
+    require(len(allowed)==len(contexts),"wrong actual conditional build ledger controls scope")
+    count=0
+    # An owner may have no printed ledger on a cached action. If it
+    # did print one, exercise the actual owner block, never substitute
+    # a fabricated positive. The later materializer always checks all.
+    for owner,(begin,end,index) in contexts.items():
+        def replace_at(pos,value):
+            return lines[:pos]+[value]+lines[pos+1:]
+        variations=(
+            replace_at(begin,"INFO: From Checking the verdict of //:unknown:"),
+            replace_at(index,BUILD_LEDGER_OPEN+" error"),
+            replace_at(index-1,"    // Its type is `fn()`."),
+            replace_at(index+1,"not an exact blank"),
+            replace_at(end-1,"false footer"),
+            lines[:end]+lines[begin:end]+lines[end:],
+            lines[:begin]+lines[end:]+lines[begin:end],
+            lines[:begin]+[lines[begin]]+lines[begin:],
+            lines+[BUILD_LEDGER_OPEN],
+            lines+["ERROR: unrelated failure"],
+        )
+        for changed in variations:
+            require(changed!=lines,"no-op actual conditional build ledger control")
+            altered=("\n".join(changed)+"\n").encode("utf-8")
+            try:
+                exact_build(SimpleNamespace(returncode=0,stdout=altered))
+            except AssertionError:
+                count+=1
+            else:
+                raise AssertionError("corrupt actual conditional build ledger accepted")
+    require(exact_build(run)==digest,"restored actual conditional build ledger differs")
+    return {"observed_owners":sorted(contexts),"actual_refused_controls":count}
+
+
 def exact_build(run):
     text=run.stdout.decode("utf-8",errors="strict")
     require(run.returncode==0 and text.endswith("\n") and not STORE_LOGS.NATIVE_BAD_BYTES.search(text),
             "actual full proof/publication build framing/status refused")
     lines=text[:-1].split("\n")
     terminals=[line for line in lines if BUILD_TERMINAL.match(line)]
+    allowed,contexts=build_ledger_context(lines)
     require(len(terminals)==1 and BUILD_SUCCESS.fullmatch(terminals[0]) is not None and
-            not any(STORE_LOGS.BROKEN.search(line) for line in lines if line!=terminals[0]),
+            not any(STORE_LOGS.BROKEN.search(line) for index,line in enumerate(lines)
+                if line!=terminals[0] and index not in allowed),
             "actual full proof/publication build terminal refused")
+    terminal_index=lines.index(terminals[0])
+    require(all(end<=terminal_index for _,end,_ in contexts.values()),
+        "conditional build ledger follows success terminal")
     return sha(run.stdout)
 
 
@@ -1124,6 +1293,12 @@ def positive(work,label,source,controls=False,native=True):
         raise
     stage("build-controls")
     build_checks=build_controls(build) if controls else 0
+    if controls:
+        ledger_checks=actual_build_ledger_controls(build)
+    else:
+        _,contexts=build_ledger_context(build.stdout.decode("utf-8")[:-1].split("\n"))
+        ledger_checks={"observed_owners":sorted(contexts),"actual_refused_controls":0}
+    receipt(label+"-build-ledger.json",dict(LABELS,build_log_sha256=build_sha,**ledger_checks))
     stage("physical-source")
     actual_sources=physical(work,report)
     receipt(label+"-sources.json",dict(LABELS,source_sha256=source,**actual_sources))
@@ -1136,7 +1311,7 @@ def positive(work,label,source,controls=False,native=True):
     records=MATERIAL.validate(work,pairs,PROVIDER,GRAPH.store,controls)
     proofs=proof_material(work,report)
     result={"source_sha256":source,"graph_sha256":streams["stdout_sha256"],"build_log_sha256":build_sha,
-            "actual_build_terminal_controls":build_checks,
+            "actual_build_terminal_controls":build_checks,"actual_build_ledger_output":ledger_checks,
             "native":marks,"materialized":records,"root_proof_bytes":proofs}
     receipt(label+"-materialized.json",dict(LABELS,**result))
     return report,result
@@ -1432,6 +1607,8 @@ def main():
     LOGS=logs_module()
     stage("source-pins-store-logs")
     STORE_LOGS=exact_module("fixed_store_logs",FANG[0]/"packages/fang-session-store/ci/check_logs.py",PINS["store_logs"])
+    stage("source-pins-build-ledger")
+    load_build_ledger()
     stage("source-pins-store-hosted")
     HELPER=exact_module("fixed_store_hosted",FANG[0]/"packages/fang-session-store/ci/check_hosted.py",PINS["store_hosted"])
     stage("source-pins-store-material")
@@ -1456,7 +1633,8 @@ def main():
         receipt("toolchain.json",dict(LABELS,compiler_sha256=COMPILER,bazel="9.3.1",version_shape=shape,
             version_controls=HELPER.version_controls(),aquery_controls=HELPER.aquery_controls(STORE_LOGS),
             aquery_diagnostic_controls=aquery_diagnostic_controls(),call_table_count=len(CALL_TABLE),
-            nightly_selection=nightly_channel_controls(work),build_diagnostic_controls=build_diagnostic_controls()))
+            nightly_selection=nightly_channel_controls(work),build_diagnostic_controls=build_diagnostic_controls(),
+            build_ledger_controls=build_ledger_controls()))
         try:
             baseline=positive(work,"baseline",clean,controls=True)
             if PART=="mutations":
