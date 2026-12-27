@@ -1,0 +1,157 @@
+name: Ordinary owner-review identity probe child
+
+on:
+  workflow_dispatch:
+    inputs:
+      parent_run_id:
+        description: Exact benign launcher run ID
+        required: true
+        type: string
+      parent_workflow_sha:
+        description: Exact reviewed launcher and child source revision
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  observe:
+    # This job records public identity only. No environment or approval.
+    if: ${{ github.repository_id == '1509380187' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    steps:
+      - name: Observe the benign child and its stated launcher through public metadata
+        env:
+          PROBE_PARENT_RUN_ID: ${{ inputs.parent_run_id }}
+          PROBE_PARENT_SHA: ${{ inputs.parent_workflow_sha }}
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.request
+          
+          REPO = "hvckfy/Fang-Atuin"
+          REPO_ID = 1509380187
+          OWNER_ID = 174900658
+          API = "https://api.github.com/repos/" + REPO
+          LAUNCHER = ".github/workflows/owner-identity-probe-launcher.yml"
+          CHILD = ".github/workflows/owner-identity-probe-child.yml"
+          REF = "refs/heads/main"
+          MAX_JSON = 262144
+          
+          def require(condition):
+              if not condition:
+                  raise ValueError("ordinary identity probe refused")
+          
+          def number(value):
+              require(type(value) is str and re.fullmatch(r"[1-9][0-9]{0,18}", value) is not None)
+              value = int(value)
+              require(value <= 9223372036854775807)
+              return value
+          
+          def numeric(value):
+              require(type(value) is int and 0 < value <= 9223372036854775807)
+              return value
+          
+          def revision(value):
+              require(type(value) is str and re.fullmatch(r"[0-9a-f]{40}", value) is not None)
+              return value
+          
+          def unique(items):
+              result = {}
+              for key, value in items:
+                  require(key not in result)
+                  result[key] = value
+              return result
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          
+          opener = urllib.request.build_opener(NoRedirect())
+          
+          HEADERS = {"Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2026-03-10",
+                     "User-Agent": "fang-atuin-ordinary-identity-probe-v1"}
+          
+          def checked_json(request):
+              with opener.open(request, timeout=15) as response:
+                  require(response.status == 200 and response.geturl() == request.full_url)
+                  require(response.headers.get_content_type() in ("application/json", "application/vnd.github+json"))
+                  data = response.read(MAX_JSON + 1)
+              require(0 < len(data) <= MAX_JSON)
+              document = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+              require(type(document) is dict)
+              return document
+          
+          def json_request(path):
+              return checked_json(urllib.request.Request(API + path, headers=HEADERS, method="GET"))
+          
+          def current_main(sha):
+              ref = json_request("/git/ref/heads/main")
+              require(ref["ref"] == REF and ref["object"]["type"] == "commit")
+              require(revision(ref["object"]["sha"]) == sha)
+          
+          def context(workflow):
+              require(os.environ["GITHUB_REPOSITORY"] == REPO)
+              require(number(os.environ["GITHUB_REPOSITORY_ID"]) == REPO_ID)
+              require(number(os.environ["GITHUB_REPOSITORY_OWNER_ID"]) == OWNER_ID)
+              require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch")
+              require(os.environ["GITHUB_REF"] == REF)
+              require(os.environ["GITHUB_RUN_ATTEMPT"] == "1")
+              require(os.environ["GITHUB_WORKFLOW_REF"] == REPO + "/" + workflow + "@" + REF)
+              require(os.environ["RUNNER_OS"] == "Linux" and os.environ["RUNNER_ARCH"] == "X64")
+              sha = revision(os.environ["GITHUB_SHA"])
+              require(revision(os.environ["GITHUB_WORKFLOW_SHA"]) == sha)
+              return number(os.environ["GITHUB_RUN_ID"]), sha
+          
+          def run_metadata(run_id, workflow, sha):
+              run = json_request("/actions/runs/" + str(run_id))
+              require(numeric(run["id"]) == run_id and type(run["run_attempt"]) is int and run["run_attempt"] == 1)
+              require(run["event"] == "workflow_dispatch" and run["path"] == workflow)
+              require(run["head_branch"] == "main" and revision(run["head_sha"]) == sha)
+              require(numeric(run["repository"]["id"]) == REPO_ID)
+              require(numeric(run["head_repository"]["id"]) == REPO_ID)
+              require(run["status"] in ("in_progress", "completed"))
+              if run["status"] == "completed":
+                  require(run["conclusion"] == "success")
+              actor = run["actor"]
+              trigger = run["triggering_actor"]
+              require(actor["type"] in ("User", "Bot") and trigger["type"] in ("User", "Bot"))
+              return {"id": run_id, "workflow_id": numeric(run["workflow_id"]),
+                      "actor_id": numeric(actor["id"]), "actor_type": actor["type"],
+                      "triggering_actor_id": numeric(trigger["id"]), "triggering_actor_type": trigger["type"]}
+          
+          def owner_run(run):
+              require(run["actor_id"] == OWNER_ID and run["actor_type"] == "User")
+              require(run["triggering_actor_id"] == OWNER_ID and run["triggering_actor_type"] == "User")
+          
+          def emit(label, result):
+              print(label + " " + json.dumps(result, sort_keys=True, separators=(",", ":")))
+          
+          try:
+              child_id, sha = context(CHILD)
+              parent_id = number(os.environ["PROBE_PARENT_RUN_ID"])
+              require(parent_id != child_id)
+              require(revision(os.environ["PROBE_PARENT_SHA"]) == sha)
+              current_main(sha)
+              parent = run_metadata(parent_id, LAUNCHER, sha)
+              owner_run(parent)
+              child = run_metadata(child_id, CHILD, sha)
+              require(child["actor_id"] == number(os.environ["GITHUB_ACTOR_ID"]))
+              require(child["workflow_id"] != parent["workflow_id"])
+              distinct = (child["actor_type"] == "Bot" and child["triggering_actor_type"] == "Bot"
+                          and child["actor_id"] != OWNER_ID
+                          and child["triggering_actor_id"] == child["actor_id"])
+              emit("ORDINARY_IDENTITY_PROBE_CHILD_V1", {
+                  "kind": "benign-identity-only", "owner_approval": False,
+                  "repository_id": REPO_ID, "workflow_sha": sha, "attempt": 1,
+                  "parent": parent, "child": child, "distinct_app_observed": distinct})
+              require(distinct)
+          except Exception:
+              raise SystemExit("Ordinary identity child probe unavailable or not distinct") from None
+          PY
