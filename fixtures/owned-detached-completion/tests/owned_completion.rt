@@ -1,0 +1,314 @@
+#![dialect(Rust)]
+
+// Private finite ordinary loopback fixture. The input is an inert synthetic
+// registration shape with an empty password, never a credential or an
+// authorization result. No production listener, route, provider or database.
+
+use atuin_auth_codec::http::{DetachedBody, DetachedContentType, DetachedInput};
+use fang::{ApplicationError, CompletionConfig, CompletionSender, ConcurrentConfig, Request,
+    RequestValues, Response, RouterBuilder, Server, ServerConfig, Status};
+use owned_input_policy::policy::{input_fits, reserve_input};
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const BODY_CAP: usize = 64;
+const MEDIA_CAP: usize = 32;
+// Fixed initialized logical input bytes in this one fixture slot. This
+// is not Fang's completion/response cap or a physical memory measurement.
+const INPUT_BYTES: usize = BODY_CAP + MEDIA_CAP;
+const BODY: &[u8] = b"{\"username\":\"fixture\",\"email\":\"\",\"password\":\"\"}";
+const MEDIA: &[u8] = b"application/json";
+const NO_CONTENT: &[u8] = b"HTTP/1.0 204 No Content\r\nConnection: close\r\n\r\n";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase { Empty, Preparing, Queued, Running, Retired }
+
+struct Input {
+    body: [u8; BODY_CAP],
+    body_len: usize,
+    media: [u8; MEDIA_CAP],
+    media_len: usize,
+}
+
+impl Input {
+    fn detached(&self) -> DetachedInput<'_> {
+        DetachedInput::new(
+            DetachedContentType::Single(&self.media[..self.media_len]),
+            DetachedBody::Bytes(&self.body[..self.body_len]),
+        )
+    }
+}
+
+// Move-only test job. The original Request and its transport remain at
+// the actual Fang handler. Only fixed copied input, its original deadline
+// and the real one-shot sender cross the handoff boundary.
+struct Job {
+    input: Input,
+    deadline: Instant,
+    sender: CompletionSender,
+}
+
+struct Slot {
+    phase: Phase,
+    pending: Option<Job>,
+}
+
+struct Mailbox {
+    slot: Mutex<Slot>,
+    queued: AtomicBool,
+}
+
+impl Mailbox {
+    fn new() -> Self {
+        Self {
+            slot: Mutex::new(Slot { phase: Phase::Empty, pending: None }),
+            queued: AtomicBool::new(false),
+        }
+    }
+}
+
+fn invalid() -> io::Error { io::ErrorKind::InvalidData.into() }
+
+fn before(deadline: Instant) -> bool {
+    matches!(Instant::try_now(), Ok(now) if now < deadline)
+}
+
+// Called only after the actual exclusive one-slot reservation. The
+// temporary header-value reference roster is bounded by the admitted
+// Fang Request, and is not retained. No raw Authorization is collected.
+fn prepare(request: &Request, deadline: Instant, sender: CompletionSender)
+    -> Result<Job, ApplicationError> {
+    let body = request.body();
+    let values = request.header_values(b"Content-Type");
+    if values.len() != 1 { return Err(ApplicationError::Internal); }
+    let media = values[0];
+    let body_len = body.len();
+    let media_len = media.len();
+    if !input_fits(body_len, media_len) { return Err(ApplicationError::Internal); }
+    let mut body_bytes = [0u8; BODY_CAP];
+    let mut media_bytes = [0u8; MEDIA_CAP];
+    body_bytes[..body_len].copy_from_slice(body);
+    media_bytes[..media_len].copy_from_slice(media);
+    Ok(Job {
+        input: Input { body: body_bytes, body_len, media: media_bytes, media_len },
+        deadline,
+        sender,
+    })
+}
+
+fn admit(mail: &Mailbox, request: &Request, sender: CompletionSender)
+    -> Result<(), ApplicationError> {
+    let deadline = request.deadline().ok_or(ApplicationError::ServiceUnavailable)?;
+    if request.interruption().is_some() || !before(deadline) || sender.is_cancelled() {
+        return Err(ApplicationError::ServiceUnavailable);
+    }
+    // Never wait on this mailbox from the HTTP worker. It is preallocated
+    // and only one reservation is possible in this single-shot fixture.
+    let mut slot = mail.slot.try_lock().map_err(|_| ApplicationError::ServiceUnavailable)?;
+    let active = if slot.phase == Phase::Empty { 0 } else { 1 };
+    if !reserve_input(active, INPUT_BYTES) || slot.pending.is_some() {
+        return Err(ApplicationError::ServiceUnavailable);
+    }
+    slot.phase = Phase::Preparing;
+    // The logical count and whole fixed initialized byte allowance were
+    // charged before the media roster or any initialized input copy.
+    match prepare(request, deadline, sender) {
+        Ok(job) => {
+            // Recheck the live borrowed source and real sender immediately
+            // before handoff. A refused prepared owner is disposed first.
+            if request.interruption().is_some() || !before(deadline) || job.sender.is_cancelled() {
+                drop(job);
+                slot.phase = Phase::Retired;
+                return Err(ApplicationError::ServiceUnavailable);
+            }
+            slot.pending = Some(job);
+            slot.phase = Phase::Queued;
+            drop(slot);
+            mail.queued.store(true, Ordering::Release);
+            Ok(())
+        }
+        Err(error) => {
+            // prepare owned and disposed of the sender on failure. This
+            // finite fixture does not admit a later replacement job.
+            slot.phase = Phase::Retired;
+            Err(error)
+        }
+    }
+}
+
+fn complete(job: Job, stop: &AtomicBool) -> io::Result<()> {
+    let Job { input, deadline, mut sender } = job;
+    if stop.load(Ordering::Acquire) || !before(deadline) || sender.is_cancelled() {
+        return Err(invalid());
+    }
+    // Boolean equalities never format or output even synthetic input.
+    if &input.body[..input.body_len] != BODY ||
+       &input.media[..input.media_len] != MEDIA {
+        return Err(invalid());
+    }
+    // The provider-free detached adapter is actually used outside the
+    // HTTP worker. This is only shape admission, never RegisterShape::admit
+    // or an authentication/identity/password operation.
+    let shape = input.detached().extract_register_shape().map_err(|_| invalid())?;
+    drop(shape);
+    drop(input);
+    if stop.load(Ordering::Acquire) || !before(deadline) || sender.is_cancelled() {
+        return Err(invalid());
+    }
+    if !sender.set_status(Status::NoContent) { return Err(invalid()); }
+    if !sender.publish()? { return Err(invalid()); }
+    Ok(())
+}
+
+fn claim_and_complete(mail: &Mailbox, stop: &AtomicBool) -> io::Result<()> {
+    let job = {
+        let mut slot = mail.slot.lock().map_err(|_| invalid())?;
+        if slot.phase != Phase::Queued { return Err(invalid()); }
+        let job = slot.pending.take().ok_or(invalid())?;
+        slot.phase = Phase::Running;
+        job
+    };
+    // Only the external controller calls this. The logical charge is
+    // retained in Running through input disposal and sender publication
+    // or sender drop on any refusal.
+    let result = complete(job, stop);
+    let mut slot = mail.slot.lock().map_err(|_| invalid())?;
+    if slot.phase != Phase::Running || slot.pending.is_some() { return Err(invalid()); }
+    slot.phase = Phase::Retired;
+    result
+}
+
+fn wait_queued(mail: &Mailbox, stop: &AtomicBool) -> io::Result<()> {
+    let end = Instant::try_now().map_err(|_| invalid())?
+        .checked_add(Duration::from_secs(5)).ok_or(invalid())?;
+    // The bounded fixture controller, not an HTTP worker, observes the
+    // release-published flag. It never grabs the mailbox before the
+    // callback or retries a request. No busy spin or production scheduler.
+    while !mail.queued.load(Ordering::Acquire) {
+        if stop.load(Ordering::Acquire) || !before(end) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    if stop.load(Ordering::Acquire) || !before(end) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(())
+}
+
+fn connect(address: &SocketAddr) -> io::Result<TcpStream> {
+    let timeout = Duration::from_secs(5);
+    let stream = TcpStream::connect_timeout(address, timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    Ok(stream)
+}
+
+fn expect_no_content(stream: &mut TcpStream) -> io::Result<()> {
+    let mut actual = [0u8; 46];
+    stream.read_exact(&mut actual)?;
+    if actual.as_slice() != NO_CONTENT { return Err(invalid()); }
+    let mut tail = [0u8; 1];
+    if stream.read(&mut tail)? != 0 { return Err(invalid()); }
+    Ok(())
+}
+
+fn external(address: &SocketAddr, mail: &Mailbox, stop: &AtomicBool) -> io::Result<()> {
+    let mut first = connect(address)?;
+    first.write_all(b"POST /fixture/owned-shape HTTP/1.0\r\nHost:x\r\nContent-Type: application/json\r\nContent-Length: 47\r\n\r\n")?;
+    first.write_all(BODY)?;
+    wait_queued(mail, stop)?;
+
+    // The sole configured HTTP worker cannot deliver this independent
+    // ordinary response until it has returned from the first callback.
+    // The controller waits for the real exact wire response before it
+    // touches the queued input. This is a causal witness, not a sleep
+    // assertion that the callback happened to return.
+    let mut returned = connect(address)?;
+    returned.write_all(b"GET /fixture/returned HTTP/1.0\r\nHost:x\r\n\r\n")?;
+    expect_no_content(&mut returned)?;
+    drop(returned);
+
+    if stop.load(Ordering::Acquire) { return Err(invalid()); }
+    claim_and_complete(mail, stop)?;
+    expect_no_content(&mut first)?;
+    Ok(())
+}
+
+// The listener has stopped and the external controller has joined before
+// cleanup. Any never-claimed job is disposed of before Retired. This
+// synthetic one-shot mailbox never reuses a retired reservation.
+fn finish(mail: &Mailbox, succeeded: bool) -> io::Result<()> {
+    let (abandoned, was_retired) = {
+        let mut slot = mail.slot.lock().map_err(|_| invalid())?;
+        let completed = slot.phase == Phase::Retired && slot.pending.is_none();
+        let pending = slot.pending.take();
+        if pending.is_some() { slot.phase = Phase::Running; }
+        (pending, completed)
+    };
+    drop(abandoned);
+    let mut slot = mail.slot.lock().map_err(|_| invalid())?;
+    slot.phase = Phase::Retired;
+    if succeeded && (!was_retired || !mail.queued.load(Ordering::Acquire)) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+struct StopOnDrop<'a>(&'a AtomicBool);
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) { self.0.store(true, Ordering::Release); }
+}
+
+fn main() -> io::Result<()> {
+    // Finite scalar boundaries, not malformed network inputs or a stress
+    // test. These are the same predicates used by the admission callback.
+    assert!(reserve_input(0, INPUT_BYTES));
+    assert!(!reserve_input(1, INPUT_BYTES));
+    assert!(!reserve_input(0, INPUT_BYTES + 1));
+    assert!(input_fits(BODY_CAP, MEDIA_CAP));
+    assert!(!input_fits(BODY_CAP + 1, MEDIA_CAP));
+    assert!(!input_fits(BODY_CAP, MEDIA_CAP + 1));
+
+    let mailbox = Arc::new(Mailbox::new());
+    let for_route = mailbox.clone();
+    let mut routes = RouterBuilder::new(&[]);
+    routes.add_pattern_with_completion(b"POST", b"/fixture/owned-shape", 0,
+        move |request: &Request, _: &mut RequestValues, sender: CompletionSender| {
+            admit(&for_route, request, sender)
+        }, &[]).unwrap();
+    // Ordinary unrelated test-only route, no auth policy or post hook.
+    routes.add_pattern_with_context(b"GET", b"/fixture/returned",
+        |_, _| Ok(Response::no_content()), &[]).unwrap();
+    let router = routes.build().unwrap();
+
+    let timeout = Duration::from_secs(5);
+    let server = Server::bind("127.0.0.1:0", ServerConfig {
+        request_body_limit: BODY_CAP, request_body_budget: Some(2 * BODY_CAP),
+        response_body_limit: BODY_CAP, idle_timeout: timeout, read_timeout: timeout,
+        write_timeout: timeout, handler_timeout: Some(timeout),
+        ..ServerConfig::default()
+    })?;
+    let address = server.local_addr()?;
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| -> io::Result<()> {
+        let controller = scope.spawn(|| {
+            let _guard = StopOnDrop(&stop);
+            external(&address, &mailbox, &stop)
+        });
+        let serving = server.run_concurrent_with_completion(&router, &stop,
+            ConcurrentConfig { workers: 1, queue_capacity: 2, drain_timeout: Duration::ZERO },
+            CompletionConfig { extra_count: 1, initialized_bytes: 16512 });
+        // Also stop the bounded controller if serving refused first.
+        stop.store(true, Ordering::Release);
+        let controlled = controller.join().unwrap();
+        let cleaned = finish(&mailbox, serving.is_ok() && controlled.is_ok());
+        serving?;
+        controlled?;
+        cleaned
+    })
+}

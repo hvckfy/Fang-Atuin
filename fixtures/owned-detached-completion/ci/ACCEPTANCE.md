@@ -1,0 +1,125 @@
+# Hosted acceptance for the isolated ordinary owned-completion fixture
+
+Source proposal only; no hosted result has been obtained.
+
+This separate GitHub-hosted Ubuntu 24.04 workflow is scoped to the fixture,
+its exact local codec source and the pinned existing evidence helper files.
+No other workflow, production module, provider, root listener, account route
+or protected startup changes. Same-repository pull requests, reviewed main
+pushes and main-only dispatch; no home runner, `pull_request_target`,
+write permission, explicit credential, protected data, database or benchmark.
+The fixture registers precisely the two private ordinary loopback witnesses
+documented in its README. The Linux sandbox is required for the actual named
+program tests, with network disabled except its isolated loopback device.
+The actual test action must not declare local/no-sandbox/network escape requirements; this records the exact sandbox configuration and bounded fixture behavior, not an observed network namespace identity. No external target, malformed traffic, retries or stress.
+
+## Immutable source and proof identity
+
+- Gate admission binds the actual GitHub event, head, base, tree, run and
+  attempt, exact tracked fixture roster (ten sealed source leaves, including
+  its manifest, plus three gate files), workflow and the byte-pinned
+  existing checker helpers. The independent review pins this exact successor
+  tree. The manifest pins nine fixture source files, excludes itself to
+  avoid self-reference, and is separately SHA-256 pinned by the gate.
+  The separately verified local codec remains the fifteen exact files under
+  its original immutable subtree; existing old root/provider/codec pins
+  do not become evidence for this new fixture.
+- Only this scratch test module uses the pinned merged Fang #573 commit
+  and tree. The actual checkout and exact selected source/spec/proof
+  inventory are checked. The existing pinned Rattle commit/tree and
+  bootstrapped compiler are separately verified; the actual selected
+  Rattle source paths are bound to their Git blobs. Every actual symlink
+  component is checked for its Git mode 120000, exact literal link text
+  blob, stable confined pinned regular referent, bytes and mode, and same
+  physical referenced file in the actual Bazel external module. The
+  evidence records safe logical names, hashes, modes and link census,
+  never raw absolute paths or link text. The standard nonlocal logical
+  and source inventories, compiler Genrule action, checked logic producers
+  and generated call-table bytes reuse independently pinned existing
+  checker rules. No hidden alternate module, provider or root pin.
+- The configured graph binds the exact standard and selected Fang, codec,
+  fixture interface, codegen, body, contract, theorem, typing, verdict and
+  publication action roles and their actual sources/declared inputs,
+  commands, owners, environment and output families. The default verdict
+  requires `--no-fallback` and the real selected body hints; the pinned
+  Rattle rules use the distinct explicit `--baseline` generator for the
+  second verdict, without body hints and without a separate no-fallback
+  flag in that mode. Both are proved verdicts, not an unproved image or
+  fallback substitution. Neither declares or materializes its own axiom
+  ledger. Nineteen in-memory actual graph integrity controls, plus four
+  actual selected link-metadata controls, retain the accepted original.
+- Materialized regular proof products and the configured compiler are
+  separately hashed. Tree-artifact roles are bound in the graph; this
+  does not claim their contents form an independent proof checker. The
+  two materialized ELF verdicts are byte-identical to their distinct
+  published files and bound to the exact Bazel bin alias. The generated
+  test wrappers must match the pinned upstream ordinary program-test
+  script. Each actual named TestRunner has exactly the two ordered words
+  from pinned Bazel setup and its own local callable wrapper alias, with
+  no additional arguments. The digest of this actual command is retained.
+  The TestRunner inputs must reach the same published files, configured
+  wrapper and original pinned Bazel setup and exact graph output family;
+  actual regular test XML/cache-status files are separately hashed, not
+  used to replace the native result. Before and after each fresh named
+  test, both the wrapper alias and ELF alias under its actual runfiles
+  must name their own verified configured physical files, with exact
+  bytes and stable inode pairs in memory. Both exact test-log encloses
+  and actual successful single-target results are required. No stdout/stderr from the programs
+  is permitted beyond the pinned test-setup/exit envelope; any unexpected
+  output refuses. The verified local source snapshot, selected physical
+  source/actual Rattle symlink and generated call-table receipts, and all
+  required proof/native products must be unchanged after the native
+  cases. Only the finite link-integrity control record is excluded from
+  the physical-source equality projection, since the four controls run
+  before, not after, the native test. The revalidated projection hash is
+  retained with the native result.
+
+## Finite scalar controls and restoration
+
+The original source-called policy has two total scalar contracts. For each
+contract a single scalar-only body change in the private scratch copy
+must be refused by both exact original-contract theorem owners (the normal
+library and its test owner), with named goal, original source declaration,
+canonical error record/count, exit and unique build refusal. Both actual
+owners are graph-bound before the proof run. Six finite actual diagnostic
+integrity controls are required per original refusal. No unproved image,
+weakened-contract native run or network scenario is used for these
+controls. An algebraically equivalent pure body under the identical
+contract then must pass the same configured proof/native gate, including
+both named valid loopback tests. Restore the exact original bytes; recheck
+and rerun both fresh native targets, requiring the original published ELF
+identities and source snapshot. A trusted standard proof cache may accelerate
+immutable checks; no cache is published by this workflow and cache hits
+are not substitutes for fresh named native tests or actual scoped mutation
+refusals. The resulting evidence is not a claim that every proof was
+recomputed rather than reused.
+
+## Bounded execution and cleanup
+
+Only the exact checkout and disposable copied fixture/codec files are
+used. No inherited credential environment is supplied to the fixture
+Bazel subprocesses. The gate's own Bazel command wrapper enforces hard
+streaming output byte ceilings, fixed monotonic time limits and bounded
+retirement of its own live process group on refusal. Bazel runs in batch
+mode without a persistent server. The reused, pinned local Git helper
+has a fixed timeout and checks the captured output size after capture;
+it does not enforce the streaming ceiling. These checks do not claim a
+universal census or retirement of every possible descendant process.
+Once created, the gate's private scratch root is checked for its exact
+owned directory identity, removed and verified absent on its cleanup
+path, and the checked-out tracked source is revalidated. Cleanup failure
+refuses acceptance; the success receipt is written only after cleanup.
+Raw graph/command output remains in memory, is never retained in an
+artifact, and is never echoed. The artifact has only hashed bounded
+output receipts, scoped relative graph roles/IDs, source/product
+identities, fixed named case outcomes and cleanup status. A refusal
+reports only a fixed stage and typed fixed scope; unrelated compiler or
+test errors cannot satisfy the scoped proof rejection.
+
+Independent source review and actual hosted original artifact/job
+verification at the exact proposed head are both mandatory. This is a
+finite test-only ownership witness, not a proof of arbitrary concurrent
+execution, universal liveness, credential handling, session/record
+authority, protected startup, stock-client full compatibility or
+performance. No claim may be promoted from historical codec/provider
+receipts or from this source proposal alone.

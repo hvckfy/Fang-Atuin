@@ -1,0 +1,91 @@
+name: Isolated owned detached completion fixture
+
+on:
+  pull_request:
+    paths:
+      - 'fixtures/owned-detached-completion/**'
+      - 'packages/atuin-auth-codec/**'
+      - 'packages/atuin-protected-auth-flow/ci/check_graph.py'
+      - 'packages/atuin-protected-auth-flow/ci/check_logs.py'
+      - 'packages/atuin-protected-auth-flow/ci/source_identity.py'
+      - 'packages/atuin-protected-auth-flow/ci/pins.py'
+      - '.github/workflows/owned-detached-completion.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'fixtures/owned-detached-completion/**'
+      - 'packages/atuin-auth-codec/**'
+      - 'packages/atuin-protected-auth-flow/ci/check_graph.py'
+      - 'packages/atuin-protected-auth-flow/ci/check_logs.py'
+      - 'packages/atuin-protected-auth-flow/ci/source_identity.py'
+      - 'packages/atuin-protected-auth-flow/ci/pins.py'
+      - '.github/workflows/owned-detached-completion.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: owned-detached-completion-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ordinary-fixture:
+    # Same-repository candidate source or verified main only. GitHub-hosted,
+    # no pull_request_target, self-hosted runner, secrets or benchmark.
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.base.ref == 'main') ||
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+       github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      ATUIN_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      ATUIN_BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: hvckfy/Rattle-Fang
+          ref: b3321b8946c1f4387b4ba1ea68dca6bb80c7378d
+          path: fang-reference
+          persist-credentials: false
+      - name: Confirm exact source checkout and hosted runner
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$ATUIN_HEAD"
+          test "$(git -C fang-reference rev-parse HEAD)" = b3321b8946c1f4387b4ba1ea68dca6bb80c7378d
+          test "$(git -C fang-reference rev-parse HEAD^{tree})" = 85e395c475089a003d36a9223fbddb3a55e244d4
+          test -z "$(git -C fang-reference status --porcelain --untracked-files=no)"
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - name: Restore only the existing trusted standard proof cache
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('fixtures/owned-detached-completion/.bazelversion') }}
+      - name: Exact source and ordinary local proof/native evidence
+        id: owned
+        run: |
+          set -euo pipefail
+          python3 -I -B fixtures/owned-detached-completion/ci/check_hosted.py "$RUNNER_TEMP/owned-detached-completion-evidence"
+      - name: Retain sanitized exact scoped evidence
+        if: ${{ !cancelled() && steps.owned.outcome != 'skipped' && steps.owned.outcome != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: atuin-owned-detached-completion-${{ github.run_attempt }}-evidence
+          path: ${{ runner.temp }}/owned-detached-completion-evidence/
+          if-no-files-found: error
+          retention-days: 30

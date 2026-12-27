@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+load("@rattle//tests:defs.bzl", "program_test")
+
+# Private fixture-only scalar policy. No ordinary application depends on it.
+rattle_library(
+    name = "owned_input_policy",
+    deps = ["@rattle//library/std"],
+)
+
+# Explicit named test with only isolated loopback. The pinned program_test
+# also builds the separate baseline native image; both are required.
+program_test(
+    name = "owned_completion",
+    root = "tests/owned_completion.rt",
+    srcs = ["tests/owned_completion.rt"],
+    proofs = [],
+    deps = [":owned_input_policy", "@atuin_auth_codec//:atuin_auth_codec",
+            "@fang//:fang", "@rattle//library/std"],
+    interpret = False,
+    loopback = True,
+    fallback = False,
+)

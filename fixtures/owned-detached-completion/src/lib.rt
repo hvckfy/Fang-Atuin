@@ -1,0 +1,5 @@
+#![dialect(Rattle)]
+
+// Fixture-only scalar admission. Neither this module nor its consumers
+// implement a production authorization or a reusable queue.
+pub mod policy;
