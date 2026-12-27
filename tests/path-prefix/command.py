@@ -2,6 +2,7 @@
 import http.client
 from pathlib import Path
 import re
+import socket
 import subprocess
 import time
 
@@ -99,6 +100,68 @@ def verify_miss(method, expected, result):
                 "wrong method-miss body or metadata")
 
 
+def parse_wire_response(raw):
+    require(type(raw) is bytes and 0 < len(raw) <= 4096,
+            "wrong bounded raw response")
+    head, separator, body = raw.partition(b"\r\n\r\n")
+    require(separator == b"\r\n\r\n", "missing raw response header boundary")
+    lines = head.split(b"\r\n")
+    status = re.fullmatch(rb"HTTP/1\.1 ([0-9]{3}) [\x20-\x7e]*", lines[0])
+    require(status is not None, "wrong raw HTTP/1.1 status")
+    headers = []
+    for line in lines[1:]:
+        key, colon, value = line.partition(b":")
+        require(colon == b":" and re.fullmatch(rb"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+", key) is not None
+                and re.fullmatch(rb"[\t\x20-\x7e]*", value) is not None,
+                "wrong raw response header shape")
+        headers.append((key.decode("ascii"), value.strip(b" \t").decode("ascii")))
+    require(not field(headers, "transfer-encoding"), "unexpected raw transfer coding")
+    return int(status.group(1)), tuple(headers), body
+
+
+def wire_request(method, target):
+    # Only ordinary synthetic health and path-miss requests to this owned
+    # loopback command. Do not rely on an HTTP client's HEAD body handling.
+    require(method in ("GET", "HEAD") and
+            re.fullmatch(r"(?:/sync-ci|/v1/team-A_2)?/(?:healthz|ci-reference-no-route)", target) is not None,
+            "wrong bounded ordinary raw target")
+    request_bytes = (method + " " + target + " HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n"
+                     "Connection: close\r\n\r\n").encode("ascii")
+    deadline = time.monotonic() + 3
+    with socket.create_connection((HOST, PORT), timeout=2) as connection:
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "ordinary raw request deadline expired")
+        connection.settimeout(remaining)
+        connection.sendall(request_bytes)
+        raw = bytearray()
+        while True:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "ordinary raw response deadline expired")
+            connection.settimeout(remaining)
+            piece = connection.recv(4097 - len(raw))
+            if not piece:
+                require(time.monotonic() <= deadline, "ordinary raw response deadline expired")
+                break
+            raw.extend(piece)
+            require(len(raw) <= 4096, "ordinary raw response exceeds bound")
+    return parse_wire_response(bytes(raw))
+
+
+def raw_body_controls():
+    # A finite positive parser control plus a synthetic extra-body refusal.
+    # This proves the witness does not silently suppress HEAD wire bytes.
+    header = (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+              b"Atuin-Version: 18.29.0\r\nX-Clacks-Overhead: GNU Terry Pratchett, Kris Nova\r\n"
+              b"Connection: close\r\n\r\n")
+    verify_health("HEAD", parse_wire_response(header))
+    try:
+        verify_health("HEAD", parse_wire_response(header + HEALTH))
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("ordinary raw HEAD witness accepted extra body bytes")
+
+
 def stop(proc):
     if proc.poll() is None:
         proc.terminate()
@@ -153,6 +216,13 @@ def run_profile(prefix):
                     verify_health(method, result)
                 else:
                     verify_miss(method, expected, result)
+            # Keep all existing decoded response checks. Add only four
+            # ordinary raw HTTP/1.1 cases for this already-owned profile.
+            for method in ("GET", "HEAD"):
+                is_owned(proc)
+                verify_health(method, wire_request(method, path))
+                is_owned(proc)
+                verify_miss(method, 404, wire_request(method, root + "/ci-reference-no-route"))
             require(proc.poll() is None, "command stopped during fixture")
         finally:
             stop(proc)
@@ -175,13 +245,14 @@ def invalid_profile(prefix):
 
 def main():
     require(BINARY.is_file(), "native command not built")
+    raw_body_controls()
     for prefix in (None, b"", b"/sync-ci", b"/v1/team-A_2"):
         run_profile(prefix)
     for prefix in (b"/", b"relative", b"/a//b", b"/a/", b"/a%2fb", b"/a?b",
                    b"/a\\b", b"/\xff", b"/" + b"a" * 33, b"/a/b/c/d/e/f/g/h/i",
                    (b"/" + b"a" * 31) * 4 + b"a"):
         invalid_profile(prefix)
-    print("Actual command prefix and outer-response witnesses: four mounted profiles, eleven malformed settings rejected",
+    print("Actual command prefix and outer-response witnesses: four mounted profiles, sixteen ordinary raw-wire cases, eleven malformed settings rejected",
           flush=True)
 
 
