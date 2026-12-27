@@ -35,7 +35,7 @@ RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 RATTLE_TREE = "9493ee9075eac51400db09d3dbdb5c37357a0a0f"
 COMPILER = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 TEST_SETUP = "49ba08927c3c556c52c6f771eaca362a0dbd1b6e19fd2667c61d92c33a32278a"
-MANIFEST = "faee6e9abacec13e33f7a4f537261c26476282f6985d41aef60be599cfc18ce3"
+MANIFEST = "e2641a20aadb37f296045d12f73b1dbe10bc0744df492206d8f672ff8e3a8614"
 HELPERS = {
     "check_graph.py": "7f352886fdf6acabfb0eb6202ced3ed6afb08b0980794e5f14f3f7a89298421e",
     "pins.py": "73b5398c1f02210f40fa5de3ccad723378ca87e7617c9d2a7d4199737b060c36",
@@ -60,6 +60,10 @@ PROOF_STREAM_FILE_CAP = 1024 * 1024 * 1024
 PROOF_STREAM_TOTAL_CAP = 8 * 1024 * 1024 * 1024
 PROOF_STREAM_CHUNK = 1024 * 1024
 PROOF_STREAM_SECONDS = 180
+# Request only the exact existing graph-bound material obligations.
+DOWNLOAD_OUTPUTS_CAP = 512
+DOWNLOAD_PATH_CAP = 1024
+DOWNLOAD_ARG_CAP = 96 * 1024
 MAX_LOG = 32 * 1024 * 1024
 MAX_ERR = 1024 * 1024
 STAGE = "preflight"
@@ -91,7 +95,7 @@ DETAIL_STEPS = frozenset((
     "physical-link-text","physical-link-referent","physical-link-stability",
     "physical-call-census","physical-link-census","physical-link-controls",
     "material-bin-alias","material-product-read","material-product-shape",
-    "material-proof-stream","proof-stream-control",
+    "material-proof-stream","proof-stream-control","selected-download-plan",
     "material-proof-tree","material-published-image","material-ledger",
     "material-wrapper","material-test-setup","material-graph-test-setup",
     "cleanup-control","cleanup-root","cleanup-mount","cleanup-directory",
@@ -150,6 +154,8 @@ PREDICATES = {
     "unexpected streamed proof trailing bytes":"proof-stream-eof",
     "streamed proof product changed":"proof-stream-identity",
     "wrong exact proof stream control":"proof-stream-control",
+    "wrong exact selected output materialization roster":"selected-download-roster",
+    "wrong exact selected output materialization control":"selected-download-control",
     "wrong actual selected proof tree":"proof-tree",
     "wrong actual verdict/publication ELF identity":"verdict-publication",
     "unexpected physical axiom ledger":"axiom-ledger",
@@ -794,6 +800,126 @@ def streamed_proof_bytes(path,budget,file_cap,chunk_cap):
     budget.before_read()
     return {"bytes":count,"sha256":digest.hexdigest()}
 
+def download_plan(report):
+    """Existing material obligations, plus their selected graph tree roots.
+
+    Top-level output materialization alone is not evidence that these exact
+    transitive products are present after a cached build. No new output or
+    broader output directory is selected here.
+    """
+    reason="wrong exact selected output materialization roster"
+    directory=report["directory"]
+    require(type(directory) is str and
+            re.fullmatch(r"bazel-out/[A-Za-z0-9._+-]+/bin",directory) and
+            all(p not in ("",".","..") for p in directory.split("/")),reason)
+    require(type(report["selected"]) is list and 0<len(report["selected"])<=100000 and
+            all(type(x) is str for x in report["selected"]) and
+            report["selected"]==sorted(set(report["selected"])),reason)
+    existing=report["material"]
+    require(type(existing) is list and 0<len(existing)<=DOWNLOAD_OUTPUTS_CAP and
+            all(type(x) is str for x in existing) and existing==sorted(set(existing)),reason)
+    selected=set(report["selected"])
+    records=report["records"]
+    require(type(records) is dict and 0<len(records)<=DOWNLOAD_OUTPUTS_CAP,reason)
+    regular,trees,owners=set(),set(),{}
+    for key,row in records.items():
+        require(type(row) is dict and type(row.get("outputs")) is dict and
+                row.get("output")==key and key in row["outputs"] and
+                all(type(p) is str for p in row["outputs"]) and
+                type(row.get("tree_outputs")) is list and
+                all(type(p) is str for p in row["tree_outputs"]) and
+                row["tree_outputs"]==sorted(set(row["tree_outputs"])) and
+                set(row["tree_outputs"])<=set(row["outputs"]),reason)
+        outputs=set(row["outputs"])
+        if not outputs.intersection(selected):
+            continue
+        tree=set(row["tree_outputs"])
+        needed=(outputs-tree)|(tree&selected)
+        for p in needed:
+            require(p not in owners and p.startswith(directory+"/") and
+                    0<len(p)<=DOWNLOAD_PATH_CAP and SAFE.fullmatch(p) and
+                    all(x not in ("",".","..") for x in p.split("/")),reason)
+            owners[p]=key
+        regular.update(outputs-tree)
+        trees.update(tree&selected)
+    require(sorted(regular)==existing and not regular&trees and
+            0<len(regular|trees)<=DOWNLOAD_OUTPUTS_CAP,reason)
+    roster=sorted(regular|trees)
+    # Pinned Bazel's output checker matches the exact tree root against
+    # children of that tree. No wildcard or prefix of any broader directory.
+    pattern="^(?:"+"|".join(re.escape(p) for p in roster)+")$"
+    flag="--remote_download_regex="+pattern
+    require(len(flag.encode("ascii"))<=DOWNLOAD_ARG_CAP,reason)
+    return flag,{"regular_count":len(regular),"selected_tree_count":len(trees),
+                 "total_count":len(roster),"roster_sha256":sha(canonical(roster)),
+                 "regular_roster_sha256":sha(canonical(sorted(regular))),
+                 "selected_tree_roster_sha256":sha(canonical(sorted(trees))),
+                 "argument_sha256":sha(flag.encode("ascii")),
+                 "argument_bytes":len(flag.encode("ascii")),
+                 "output_cap":DOWNLOAD_OUTPUTS_CAP,"path_cap":DOWNLOAD_PATH_CAP,
+                 "argument_cap":DOWNLOAD_ARG_CAP}
+
+
+def download_controls(report):
+    reason="wrong exact selected output materialization control"
+    baseline=download_plan(report)
+    regular=report["material"]
+    require(len(regular)>1,reason)
+    # Corrupt only harmless in-memory metadata; the real graph and roster
+    # remain unchanged. No project file, cache or product is modified.
+    finite=[
+        ("missing-regular",dict(report,material=regular[1:])),
+        ("duplicate-regular",dict(report,material=sorted([*regular,regular[0]]))),
+        ("extra-regular",dict(report,material=sorted([*regular,report["directory"]+"/control.unselected-output"]))),
+        ("duplicate-selected",dict(report,selected=sorted([*report["selected"],report["selected"][0]]))),
+        ("invalid-directory",dict(report,directory=report["directory"]+"/.")),
+        ("no-producer-records",dict(report,records={})),
+    ]
+    d="bazel-out/synthetic/bin"
+    a,b,t,u=(d+"/"+x for x in ("a+1.out","side.out","checked.tree","unused.out"))
+    row={"output":a,"outputs":{a:1,b:2,t:3},"tree_outputs":[t]}
+    other={"output":u,"outputs":{u:4},"tree_outputs":[]}
+    small={"directory":d,"selected":sorted([a,t]),"material":sorted([a,b]),
+           "records":{a:row,u:other}}
+    synthetic=download_plan(small)
+    require(synthetic[1]["regular_count"]==2 and synthetic[1]["selected_tree_count"]==1 and
+            synthetic[1]["total_count"]==3,reason)
+    pattern=synthetic[0].removeprefix("--remote_download_regex=")
+    require(all(re.fullmatch(pattern,p) for p in (a,b,t)) and
+            all(not re.fullmatch(pattern,p) for p in (u,d+"/a11Xout",a+".extra",t+"/child")),reason)
+    finite.extend([
+        ("wrong-tree-membership",dict(small,records={a:dict(row,tree_outputs=[u]),u:other})),
+        ("duplicate-producer",dict(small,records={a:row,b:dict(row,output=b),u:other})),
+        ("wrong-output-owner",dict(small,records={a:dict(row,output=u),u:other})),
+        ("absolute-output",dict(small,material=sorted([a,"/side.out"]),
+                               records={a:dict(row,outputs={a:1,"/side.out":2,t:3}),u:other})),
+        ("long-output",dict(small,material=sorted([a,d+"/"+"a"*DOWNLOAD_PATH_CAP]),
+                           records={a:dict(row,outputs={a:1,d+"/"+"a"*DOWNLOAD_PATH_CAP:2,t:3}),u:other})),
+    ])
+    def size_case(count,padding):
+        paths=[d+"/"+("a"*padding)+f"{n:04d}.out" for n in range(count)]
+        return {"directory":d,"selected":[paths[0]],"material":sorted(paths),
+                "records":{paths[0]:{"output":paths[0],
+                           "outputs":{p:n+1 for n,p in enumerate(paths)},"tree_outputs":[]}}}
+    # Each path in the second case is within its individual bound and the
+    # count is within the roster bound, but the complete argument is not.
+    finite.extend([
+        ("excessive-roster",size_case(DOWNLOAD_OUTPUTS_CAP+1,0)),
+        ("excessive-argument",size_case(120,960)),
+    ])
+    require(len(finite)==13 and len({name for name,_ in finite})==13,reason)
+    for name,value in finite:
+        try:
+            download_plan(value)
+        except AssertionError as exc:
+            require(str(exc)=="wrong exact selected output materialization roster",reason)
+        else:
+            require(False,reason)
+    require(download_plan(report)==baseline and download_plan(small)==synthetic,reason)
+    return {"actual_metadata_refusals":6,"synthetic_metadata_refusals":7,
+            "exact_literal_pattern_control":True,"original_plan_unchanged":True}
+
+
 def materialize(bazel, report, paths):
     exe=paths["execution_root"]
     directory=report["directory"]
@@ -898,11 +1024,12 @@ def verified_runfiles(report, paths, material, target, program):
              "wrapper_runfile_same_inode":True},
             (st.st_dev,st.st_ino,mode.st_dev,mode.st_ino))
 
-def test_receipt(bazel, name, report, paths, material):
+def test_receipt(bazel, name, report, paths, material, download, selected):
     witnesses={}
     for target,program in zip(TESTS,PROGRAMS):
+        require(download_plan(report)==(download,selected),"wrong exact selected output materialization roster")
         before=verified_runfiles(report,paths,material,target,program)
-        run=bazel.command("test","//:"+target,"--test_strategy=linux-sandbox",
+        run=bazel.command("test",download,"//:"+target,"--test_strategy=linux-sandbox",
                           "--nocache_test_results","--test_output=all","--test_timeout=180",
                           seconds=900)
         receipt(name+"-"+target.replace(".","-").replace("_","-")+"-stdio.json",stdio(run))
@@ -917,6 +1044,7 @@ def test_receipt(bazel, name, report, paths, material):
         require(data==test_log(target),"wrong exact native status/output enclosure")
         after=verified_runfiles(report,paths,material,target,program)
         require(after==before,"actual named wrapper/image identity changed")
+        require(download_plan(report)==(download,selected),"wrong exact selected output materialization roster")
         extra={}
         for leaf in ("test.xml","test.cache_status"):
             physical=actual.parent/leaf
@@ -927,6 +1055,7 @@ def test_receipt(bazel, name, report, paths, material):
         witnesses[target]={"exit":0,"log_sha256":sha(data),**after[0],
                            "declared_test_outputs":extra,"test_log_bytes":len(data),
                            "runfile_identity_stable_before_after":True,"fresh_test":True,
+                           "selected_download_argument_sha256":selected["argument_sha256"],
                            "linux_sandbox_fixed_loopback_configuration":True}
     return witnesses
 
@@ -938,8 +1067,14 @@ def positive(bazel,variant,info,root,rows,expected,controls=False):
         report["controls"]=fixture_graph.graph_controls(base_graph,raw,{k:v for k,v in report.items()
                                                   if k not in ("raw_graph_sha256","source_sha256")})
     receipt(variant+"-graph.json",dict(info,**report))
+    stage(variant+"-selected-download")
+    detail("selected-download-plan")
+    download,selected=download_plan(report)
+    selected_controls=download_controls(report) if controls else None
+    receipt(variant+"-selected-download.json",dict(info,source_sha256=snap,
+            graph_sha256=report["raw_graph_sha256"],plan=selected,controls=selected_controls))
     stage(variant+"-build")
-    run=bazel.command("build","//:owned_input_policy","//:owned_input_policy.tests",
+    run=bazel.command("build",download,"//:owned_input_policy","//:owned_input_policy.tests",
                       *( "//:"+x for x in (*PROGRAMS,*TESTS)))
     receipt(variant+"-build-stdio.json",stdio(run))
     clean_lines(run)
@@ -950,7 +1085,7 @@ def positive(bazel,variant,info,root,rows,expected,controls=False):
     proof=materialize(bazel,report,paths)
     receipt(variant+"-physical.json",dict(info,source_sha256=snap,sources=physical,**proof))
     stage(variant+"-named-native")
-    tests=test_receipt(bazel,variant,report,paths,proof)
+    tests=test_receipt(bazel,variant,report,paths,proof,download,selected)
     stage(variant+"-post-native-physical")
     after=physical_sources(bazel,report,paths,rows,expected)
     fields={"rows","linked_rattle_sources","link_metadata_controls"}
@@ -958,10 +1093,12 @@ def positive(bazel,variant,info,root,rows,expected,controls=False):
             "wrong post-native physical source projection fields")
     projected_before={k:v for k,v in physical.items() if k!="link_metadata_controls"}
     projected_after={k:v for k,v in after.items() if k!="link_metadata_controls"}
+    require(download_plan(report)==(download,selected),"wrong exact selected output materialization roster")
     require(projected_after==projected_before and materialize(bazel,report,paths)==proof and
             snapshot(root,rows,expected)==snap,"actual native proof/physical source changed")
     receipt(variant+"-native.json",dict(info,source_sha256=snap,tests=tests,
             physical_source_projection_sha256=sha(canonical(projected_after)),
+            selected_download_rechecked=True,selected_download=selected,
             physical_sources_rechecked=True))
     return {"source_sha256":snap,"graph_sha256":report["raw_graph_sha256"],"images":proof["images"],"tests":tests}
 

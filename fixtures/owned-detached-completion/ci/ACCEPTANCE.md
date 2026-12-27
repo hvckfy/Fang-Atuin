@@ -1,6 +1,6 @@
 # Hosted acceptance for the isolated ordinary owned-completion fixture
 
-Historical [V4 run 52085277425](https://github.com/hvckfy/Fang-Atuin/actions/runs/52085277425), exact head `fde8e9c2125448ac5a9b742f8f36ae8694298d9f`, passed source, graph, build and physical-source admission. Its ordinary evidence reader refused a regular theorem above the existing 128 MiB read cap; cleanup succeeded, and neither named native test ran. The proposed bounded proof-product reader below has not been executed. The fixture still has no successful named native result.
+Historical [V4 run 52085277425](https://github.com/hvckfy/Fang-Atuin/actions/runs/52085277425), exact head `fde8e9c2125448ac5a9b742f8f36ae8694298d9f`, passed source, graph, build and physical-source admission. Its ordinary evidence reader refused a regular theorem above the existing 128 MiB read cap; cleanup succeeded, and neither named native test ran. The subsequent [V5 run 52088678369](https://github.com/hvckfy/Fang-Atuin/actions/runs/52088678369), exact head `e84293a759b99e7324c05800155e22e27e2f67fb`, passed finite bounded-reader controls, graph, build and physical-source admission, then refused a missing ordinary logic-hash evidence product before completing physical-product verification. No named native test ran, and cleanup succeeded. The missing-product cause is not proven. The proposed exact materialization request below has not been executed. The fixture still has no successful named native result.
 
 This separate GitHub-hosted Ubuntu 24.04 workflow is scoped to the fixture,
 its exact local codec source and the pinned existing evidence helper files.
@@ -81,17 +81,46 @@ The actual test action must not declare local/no-sandbox/network escape requirem
   before, not after, the native test. The revalidated projection hash is
   retained with the native result.
 
+## Exact selected-output materialization
+
+A successful compilation with the trusted standard disk cache does not by
+itself establish on-disk presence of every graph-bound evidence product.
+Pinned Bazel 9.3.1 defaults to top-level output materialization and its
+output checker also governs cached products. The proposed correction
+requests only the regular material products already required by the
+accepted graph, independently reconstructing that same sorted roster from
+selected producer output families, plus the already selected tree roots.
+Bazel's pinned output checker matches an exact tree-root selection against
+its own child products. No broad output directory, wildcard selection,
+new output or blanket download-all policy is requested. The bounded
+literal output selection has at most 512 entries, 1,024 characters per
+canonical configured product path and a 96 KiB single argument ceiling.
+Six actual graph-metadata refusal controls, seven harmless synthetic
+metadata refusal controls, and a literal exact-match/nonmember control
+run before the original positive build. The argument is passed directly,
+without shell interpolation, to each existing positive build and both
+named native tests. Its count and hashes are retained, and its exact
+unchanged selection is rechecked before and after each named native test
+and after native completion. The existing physical regular/tree product
+checks, independent source identity and before/after proof/native
+materialization equality remain mandatory. No missing product is
+accepted, substituted, synthesized or excluded. The negative scalar
+proof builds retain their original scope. The actual preceding V5
+missing-product refusal and successful cache restoration are consistent
+with a materialization mismatch, but do not establish the individual
+cause or any particular proof artifact size.
+
 ## Bounded proof-product evidence reading
 
 The earlier coarse receipt establishes only that a regular theorem was
-above 128 MiB, not its actual size. The proposed resource policy is an
+above 128 MiB, not its actual size. The current separately bounded reader has an
 explicit separate ceiling of 1 GiB per eligible proof primary product
 and 8 GiB in aggregate per materialization pass, with 1 MiB maximum read
 chunks and one 180-second absolute monotonic budget for streamed proof
 reads within each materialization pass. It allows
 a bounded larger digest without a full large in-memory buffer or any
 new disk copy, and limits the cumulative I/O even when multiple proof
-products are large. These are conservative proposed resource ceilings,
+products are large. These are conservative resource ceilings,
 not observed artifact-size claims. All existing 128 MiB read ceilings
 remain unchanged for other products and source/graph input. The private
 checker arms one one-shot alarm using only the remaining monotonic
