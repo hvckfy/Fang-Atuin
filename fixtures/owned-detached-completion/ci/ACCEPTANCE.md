@@ -1,6 +1,6 @@
 # Hosted acceptance for the isolated ordinary owned-completion fixture
 
-Source proposal only; no hosted result has been obtained.
+Historical [V4 run 52085277425](https://github.com/hvckfy/Fang-Atuin/actions/runs/52085277425), exact head `fde8e9c2125448ac5a9b742f8f36ae8694298d9f`, passed source, graph, build and physical-source admission. Its ordinary evidence reader refused a regular theorem above the existing 128 MiB read cap; cleanup succeeded, and neither named native test ran. The proposed bounded proof-product reader below has not been executed. The fixture still has no successful named native result.
 
 This separate GitHub-hosted Ubuntu 24.04 workflow is scoped to the fixture,
 its exact local codec source and the pinned existing evidence helper files.
@@ -49,7 +49,14 @@ The actual test action must not declare local/no-sandbox/network escape requirem
   ledger. Nineteen in-memory actual graph integrity controls, plus four
   actual selected link-metadata controls, retain the accepted original.
 - Materialized regular proof products and the configured compiler are
-  separately hashed. Tree-artifact roles are bound in the graph; this
+  separately hashed. Only the exact already admitted graph-bound
+  RattleTheorem or RattleTyping primary regular product may use the
+  separately bounded proof digest reader. It checks the complete byte
+  count and exact EOF, SHA-256, unchanged regular descriptor and named
+  file identity/mode/size/stamps; it does not accumulate a full large
+  product in memory. All source, graph, compiler, verdict, executable,
+  interface/body and other artifact reads retain their existing caps.
+  Tree-artifact roles are bound in the graph; this
   does not claim their contents form an independent proof checker. The
   two materialized ELF verdicts are byte-identical to their distinct
   published files and bound to the exact Bazel bin alias. The generated
@@ -73,6 +80,42 @@ The actual test action must not declare local/no-sandbox/network escape requirem
   the physical-source equality projection, since the four controls run
   before, not after, the native test. The revalidated projection hash is
   retained with the native result.
+
+## Bounded proof-product evidence reading
+
+The earlier coarse receipt establishes only that a regular theorem was
+above 128 MiB, not its actual size. The proposed resource policy is an
+explicit separate ceiling of 1 GiB per eligible proof primary product
+and 8 GiB in aggregate per materialization pass, with 1 MiB maximum read
+chunks and one 180-second absolute monotonic budget for streamed proof
+reads within each materialization pass. It allows
+a bounded larger digest without a full large in-memory buffer or any
+new disk copy, and limits the cumulative I/O even when multiple proof
+products are large. These are conservative proposed resource ceilings,
+not observed artifact-size claims. All existing 128 MiB read ceilings
+remain unchanged for other products and source/graph input. The private
+checker arms one one-shot alarm using only the remaining monotonic
+budget during a proof file read and disarms it on exit; each bounded
+chunk and the exact EOF/identity verification also check that same
+deadline. This does not claim that arbitrary uninterruptible kernel
+work is preemptible; the existing hosted job limit still applies.
+Regular-file type, no-follow final leaf, exact size, byte count, EOF,
+unchanged descriptor and named-file identity/stamps and digest are
+required. No theorem, proof tactic, contracts, codegen or native
+execution requirement is changed. The material receipt records the
+bounded streamed-product count and bytes, and exact before/after native
+materialization equality remains required.
+
+Harmless tiny ordinary text controls in the owned scratch check the
+exact byte ceiling/chunked digest and eleven fixed refusals: per-file
+ceiling, aggregate ceiling including exhaustion across successful
+reads, empty/nonregular/link case, expired deadline, and out-of-policy
+file/chunk/aggregate/time limits. Three
+eligible proof-role metadata controls, two ordinary-role controls and
+five wrong-role metadata refusals exercise the graph-bound stream
+selector without modifying the actual accepted graph or any actual
+proof product. Controls run only in the dedicated hosted job. No
+unproved image or real network target is involved.
 
 ## Finite scalar controls and restoration
 

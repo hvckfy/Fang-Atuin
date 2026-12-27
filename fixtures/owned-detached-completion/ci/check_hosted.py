@@ -35,7 +35,7 @@ RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 RATTLE_TREE = "9493ee9075eac51400db09d3dbdb5c37357a0a0f"
 COMPILER = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 TEST_SETUP = "49ba08927c3c556c52c6f771eaca362a0dbd1b6e19fd2667c61d92c33a32278a"
-MANIFEST = "fcc33541a9fbf35f0e500db850274fe7ce5a5f96d37ee015144176980cf8a40d"
+MANIFEST = "faee6e9abacec13e33f7a4f537261c26476282f6985d41aef60be599cfc18ce3"
 HELPERS = {
     "check_graph.py": "7f352886fdf6acabfb0eb6202ced3ed6afb08b0980794e5f14f3f7a89298421e",
     "pins.py": "73b5398c1f02210f40fa5de3ccad723378ca87e7617c9d2a7d4199737b060c36",
@@ -53,6 +53,13 @@ POLICY = "src/policy.rt"
 HEX = re.compile(r"[0-9a-f]{40}")
 SAFE = re.compile(r"[A-Za-z0-9_.+/-]+")
 CAP = 128 * 1024 * 1024
+# Only exact graph-bound theorem and typing primary files may use the
+# separate streaming evidence budget. No source, graph, binary, test or
+# other product gains a larger read ceiling.
+PROOF_STREAM_FILE_CAP = 1024 * 1024 * 1024
+PROOF_STREAM_TOTAL_CAP = 8 * 1024 * 1024 * 1024
+PROOF_STREAM_CHUNK = 1024 * 1024
+PROOF_STREAM_SECONDS = 180
 MAX_LOG = 32 * 1024 * 1024
 MAX_ERR = 1024 * 1024
 STAGE = "preflight"
@@ -84,6 +91,7 @@ DETAIL_STEPS = frozenset((
     "physical-link-text","physical-link-referent","physical-link-stability",
     "physical-call-census","physical-link-census","physical-link-controls",
     "material-bin-alias","material-product-read","material-product-shape",
+    "material-proof-stream","proof-stream-control",
     "material-proof-tree","material-published-image","material-ledger",
     "material-wrapper","material-test-setup","material-graph-test-setup",
     "cleanup-control","cleanup-root","cleanup-mount","cleanup-directory",
@@ -130,6 +138,18 @@ PREDICATES = {
     "wrong configured bazel-bin alias":"bin-alias",
     "empty required selected materialized proof/compiler product":"empty-proof-product",
     "wrong selected configured compiler":"configured-compiler",
+    "wrong graph-bound proof stream role":"proof-stream-role",
+    "wrong streamed proof limits":"proof-stream-limits",
+    "wrong streamed proof regular kind":"proof-stream-kind",
+    "empty streamed proof product":"proof-stream-empty",
+    "selected proof per-file byte cap":"proof-stream-file-cap",
+    "selected proof aggregate byte cap":"proof-stream-total-cap",
+    "selected proof streaming deadline":"proof-stream-deadline",
+    "wrong proof stream timer state":"proof-stream-timer-state",
+    "wrong exact streamed proof byte count":"proof-stream-byte-count",
+    "unexpected streamed proof trailing bytes":"proof-stream-eof",
+    "streamed proof product changed":"proof-stream-identity",
+    "wrong exact proof stream control":"proof-stream-control",
     "wrong actual selected proof tree":"proof-tree",
     "wrong actual verdict/publication ELF identity":"verdict-publication",
     "unexpected physical axiom ledger":"axiom-ledger",
@@ -215,7 +235,7 @@ def product_role(path, report):
     if path==report["compiler"]: return "compiler"
     if path.endswith(".contracts"): return "contract"
     if path.endswith((".below",".records",".layouts")): return "contract-side"
-    if path.endswith(".theorem"): return "theorem"
+    if path.endswith((".theorem",".linked-theorem")): return "theorem"
     if path.endswith(".typing"): return "typing"
     if path.endswith(".rti"): return "interface"
     if path.endswith(".rtb"): return "body"
@@ -675,15 +695,124 @@ def physical_sources(bazel, report, paths, local_rows, mutable, controls=False):
                 "wrong restored actual link metadata")
     return {"rows":result,"linked_rattle_sources":len(linked),"link_metadata_controls":checked}
 
+class ProofStreamBudget:
+    """Fixed-resource, ordinary proof digest budget for one material pass."""
+    def __init__(self,total,seconds):
+        require(type(total) is int and 0<total<=PROOF_STREAM_TOTAL_CAP and
+                type(seconds) is int and 0<seconds<=PROOF_STREAM_SECONDS,
+                "wrong streamed proof limits")
+        self.total=total
+        self.remaining=total
+        self.deadline=time.monotonic()+seconds
+
+    def before_read(self):
+        require(time.monotonic()<self.deadline,"selected proof streaming deadline")
+
+    def reserve(self,size):
+        require(0<size<=self.remaining,"selected proof aggregate byte cap")
+        self.remaining-=size
+
+def graph_proof_stream_role(report,path):
+    # This is not a suffix-only exception to the old cap. A streamed file
+    # must be the exact primary output of its already admitted proof action,
+    # with the same declared regular output identity.
+    role=report["records"].get(path)
+    suffix_theorem=path.endswith((".theorem",".linked-theorem"))
+    suffix_typing=path.endswith(".typing")
+    mnemonic=role["mnemonic"] if role is not None else None
+    if not (suffix_theorem or suffix_typing):
+        require(mnemonic not in ("RattleTheorem","RattleTyping"),"wrong graph-bound proof stream role")
+        return False
+    wanted="RattleTheorem" if suffix_theorem else "RattleTyping"
+    require(role is not None and mnemonic==wanted and role["output"]==path and
+            path in role["outputs"] and path not in role["tree_outputs"],
+            "wrong graph-bound proof stream role")
+    return True
+
+def proof_stream_timeout(_signum,_frame):
+    # A one-shot timer belongs only to this private checker process.
+    raise AssertionError("selected proof streaming deadline")
+
+def setup_proof_stream_timer():
+    require(signal.getsignal(signal.SIGALRM)==signal.SIG_DFL and
+            signal.getitimer(signal.ITIMER_REAL)==(0.0,0.0),
+            "wrong proof stream timer state")
+    signal.signal(signal.SIGALRM,proof_stream_timeout)
+
+def streamed_proof_digest(path,budget,file_cap,chunk_cap):
+    require(type(file_cap) is int and 0<file_cap<=PROOF_STREAM_FILE_CAP and
+            type(chunk_cap) is int and 0<chunk_cap<=PROOF_STREAM_CHUNK,
+            "wrong streamed proof limits")
+    budget.before_read()
+    require(signal.getsignal(signal.SIGALRM) is proof_stream_timeout and
+            signal.getitimer(signal.ITIMER_REAL)==(0.0,0.0),
+            "wrong proof stream timer state")
+    try:
+        # Use the remaining absolute monotonic budget, not a fresh timeout
+        # per file or chunk. The same fixed handler remains installed in
+        # the private checker; the one-shot alarm is always disarmed.
+        left=budget.deadline-time.monotonic()
+        require(left>0,"selected proof streaming deadline")
+        signal.setitimer(signal.ITIMER_REAL,left)
+        return streamed_proof_bytes(path,budget,file_cap,chunk_cap)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL,0.0)
+
+def streamed_proof_bytes(path,budget,file_cap,chunk_cap):
+    # Same stable regular-leaf contract as the pinned identity helper. The
+    # file is never followed by final-component symlink or accumulated in
+    # memory. Only the exact byte count and incremental SHA-256 are retained.
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+    stamp=lambda st:(st.st_dev,st.st_ino,st.st_size,st.st_mode,st.st_ctime_ns,st.st_mtime_ns)
+    try:
+        first=os.fstat(fd)
+        require(stat.S_ISREG(first.st_mode),"wrong streamed proof regular kind")
+        if "observed_leaf" in DETAIL:
+            DETAIL["observed_leaf"]["over_proof_file_cap"]=first.st_size>file_cap
+        require(first.st_size>0,"empty streamed proof product")
+        require(first.st_size<=file_cap,"selected proof per-file byte cap")
+        budget.reserve(first.st_size)
+        digest=hashlib.sha256()
+        count=0
+        while count<first.st_size:
+            budget.before_read()
+            maximum=min(chunk_cap,first.st_size-count)
+            chunk=os.read(fd,maximum)
+            require(type(chunk) is bytes and 0<len(chunk)<=maximum,"wrong exact streamed proof byte count")
+            count+=len(chunk)
+            digest.update(chunk)
+            budget.before_read()
+        require(count==first.st_size,"wrong exact streamed proof byte count")
+        budget.before_read()
+        require(os.read(fd,1)==b"","unexpected streamed proof trailing bytes")
+        budget.before_read()
+        final=os.fstat(fd)
+    finally:
+        os.close(fd)
+    at=path.stat(follow_symlinks=False)
+    require(stamp(first)==stamp(final)==stamp(at),"streamed proof product changed")
+    budget.before_read()
+    return {"bytes":count,"sha256":digest.hexdigest()}
+
 def materialize(bazel, report, paths):
     exe=paths["execution_root"]
     directory=report["directory"]
     detail("material-bin-alias")
     require((exe/directory).samefile(paths["bazel-bin"]),"wrong configured bazel-bin alias")
     info={}
+    budget=ProofStreamBudget(PROOF_STREAM_TOTAL_CAP,PROOF_STREAM_SECONDS)
+    streamed=0
+    streamed_bytes=0
     for index,path in enumerate(report["material"],1):
         detail("material-product-read",product_role(path,report),index)
         actual=exe/path
+        if graph_proof_stream_role(report,path):
+            detail("material-proof-stream",product_role(path,report),index)
+            observe_leaf(actual)
+            info[path]=streamed_proof_digest(actual,budget,PROOF_STREAM_FILE_CAP,PROOF_STREAM_CHUNK)
+            streamed+=1
+            streamed_bytes+=info[path]["bytes"]
+            continue
         observe_leaf(actual)
         data,st=identity.regular(actual)
         detail("material-product-shape")
@@ -692,6 +821,8 @@ def materialize(bazel, report, paths):
         if path==report["compiler"]:
             require(sha(data)==COMPILER and st.st_mode&stat.S_IXUSR,"wrong selected configured compiler")
         info[path]={"bytes":len(data),"sha256":sha(data)}
+    require(streamed>0 and 0<streamed_bytes==budget.total-budget.remaining<=PROOF_STREAM_TOTAL_CAP,
+            "wrong exact streamed proof byte count")
     for index,row in enumerate(report["records"].values(),1):
         if set(row["outputs"]).intersection(report["selected"]):
             for path in row["tree_outputs"]:
@@ -728,7 +859,10 @@ def materialize(bazel, report, paths):
         detail("material-graph-test-setup","test-setup",index)
         actual=(exe/row["test_setup"]).resolve(strict=True)
         require(identity.regular(actual)[0]==setup_data,"wrong actual graph test setup bytes")
-    return {"products":info,"images":images,"test_setup_sha256":TEST_SETUP}
+    return {"products":info,"images":images,"test_setup_sha256":TEST_SETUP,
+            "proof_stream":{"products":streamed,"bytes":streamed_bytes,
+                            "file_cap":PROOF_STREAM_FILE_CAP,"total_cap":PROOF_STREAM_TOTAL_CAP,
+                            "chunk_cap":PROOF_STREAM_CHUNK,"deadline_seconds":PROOF_STREAM_SECONDS}}
 
 def test_log(target):
     return ('exec ${PAGER:-/usr/bin/less} "$0" || exit 1\n' +
@@ -1083,6 +1217,127 @@ def cleanup_controls(private):
     return {"wrong_root_identity_refused":True,"owned_readonly_directory_removed":True,
             "symlink_peer_unchanged":True,"control_root_absent":True}
 
+def proof_stream_controls(private):
+    detail("proof-stream-control","theorem",0)
+    root=private/"proof-stream-controls"
+    root.mkdir(mode=0o700)
+    initial=root.lstat()
+    setup_proof_stream_timer()
+    fixed=b"0123456789abcdef"
+    good=root/"fixed"
+    over=root/"over"
+    empty=root/"empty"
+    directory=root/"directory"
+    good.write_bytes(fixed)
+    over.write_bytes(fixed+b"x")
+    empty.write_bytes(b"")
+    directory.mkdir(mode=0o700)
+    alias=root/"alias"
+    alias.symlink_to("fixed")
+    # Harmless tiny text fixtures exercise the same descriptor/hash path;
+    # neither a proof, generated executable nor any external target is used.
+    budget=ProofStreamBudget(16,10)
+    result=streamed_proof_digest(good,budget,16,5)
+    require(result=={"bytes":16,"sha256":sha(fixed)} and budget.remaining==0 and
+            signal.getitimer(signal.ITIMER_REAL)==(0.0,0.0),"wrong exact proof stream control")
+
+    def refuse(path,available,limit,chunk,expected,expired=False):
+        trial=ProofStreamBudget(available,10)
+        if expired: trial.deadline=time.monotonic()-1
+        try:
+            streamed_proof_digest(path,trial,limit,chunk)
+        except AssertionError as error:
+            require(error.args==(expected,) and trial.remaining==available and
+                    signal.getitimer(signal.ITIMER_REAL)==(0.0,0.0),"wrong exact proof stream control")
+        else:
+            raise AssertionError("wrong exact proof stream control")
+
+    detail("proof-stream-control","theorem",1)
+    refuse(over,32,16,5,"selected proof per-file byte cap")
+    detail("proof-stream-control","theorem",2)
+    refuse(good,15,16,5,"selected proof aggregate byte cap")
+    detail("proof-stream-control","theorem",3)
+    refuse(empty,16,16,5,"empty streamed proof product")
+    detail("proof-stream-control","theorem",4)
+    refuse(directory,16,16,5,"wrong streamed proof regular kind")
+    detail("proof-stream-control","theorem",5)
+    trial=ProofStreamBudget(16,10)
+    try:
+        streamed_proof_digest(alias,trial,16,5)
+    except OSError as error:
+        require(error.errno==errno.ELOOP and trial.remaining==16 and
+                signal.getitimer(signal.ITIMER_REAL)==(0.0,0.0),"wrong exact proof stream control")
+    else:
+        raise AssertionError("wrong exact proof stream control")
+    detail("proof-stream-control","theorem",6)
+    refuse(good,16,16,5,"selected proof streaming deadline",True)
+    detail("proof-stream-control","theorem",7)
+    refuse(good,16,PROOF_STREAM_FILE_CAP+1,5,"wrong streamed proof limits")
+    detail("proof-stream-control","theorem",8)
+    refuse(good,16,16,PROOF_STREAM_CHUNK+1,"wrong streamed proof limits")
+    detail("proof-stream-control","theorem",9)
+    try:
+        ProofStreamBudget(PROOF_STREAM_TOTAL_CAP+1,PROOF_STREAM_SECONDS)
+    except AssertionError as error:
+        require(error.args==("wrong streamed proof limits",),"wrong exact proof stream control")
+    else:
+        raise AssertionError("wrong exact proof stream control")
+    detail("proof-stream-control","theorem",10)
+    try:
+        ProofStreamBudget(PROOF_STREAM_TOTAL_CAP,PROOF_STREAM_SECONDS+1)
+    except AssertionError as error:
+        require(error.args==("wrong streamed proof limits",),"wrong exact proof stream control")
+    else:
+        raise AssertionError("wrong exact proof stream control")
+
+    # A separate, shared tiny budget is depleted by a successful digest;
+    # the second valid regular file must not reset that cumulative limit.
+    detail("proof-stream-control","theorem",11)
+    cumulative=ProofStreamBudget(24,10)
+    require(streamed_proof_digest(good,cumulative,16,5)==result and cumulative.remaining==8,
+            "wrong exact proof stream control")
+    try:
+        streamed_proof_digest(good,cumulative,16,5)
+    except AssertionError as error:
+        require(error.args==("selected proof aggregate byte cap",) and cumulative.remaining==8 and
+                signal.getitimer(signal.ITIMER_REAL)==(0.0,0.0),"wrong exact proof stream control")
+    else:
+        raise AssertionError("wrong exact proof stream control")
+
+    # Finite internal role metadata controls: only primary theorem/typing
+    # artifacts from the admitted graph may reach the larger budget.
+    def record(path,mnemonic,output=None,tree=False):
+        return {"mnemonic":mnemonic,"output":output if output is not None else path,
+                "outputs":{path:1},"tree_outputs":[path] if tree else []}
+    approved=(("fixture.theorem","RattleTheorem"),("fixture.linked-theorem","RattleTheorem"),
+              ("fixture.typing","RattleTyping"))
+    ordinary=(("fixture.rtb","RattleBodies"),("fixture.verdict","RattleVerdict"))
+    for index,(path,mnemonic) in enumerate(approved,12):
+        detail("proof-stream-control","theorem",index)
+        require(graph_proof_stream_role({"records":{path:record(path,mnemonic)}},path),
+                "wrong exact proof stream control")
+    for index,(path,mnemonic) in enumerate(ordinary,15):
+        detail("proof-stream-control","other",index)
+        require(not graph_proof_stream_role({"records":{path:record(path,mnemonic)}},path),
+                "wrong exact proof stream control")
+    wrongs=(("fixture.theorem",None),
+            ("fixture.theorem",record("fixture.theorem","RattleTyping")),
+            ("fixture.typing",record("fixture.typing","RattleTyping",output="other.typing")),
+            ("fixture.theorem",record("fixture.theorem","RattleTheorem",tree=True)),
+            ("fixture.verdict",record("fixture.verdict","RattleTheorem")))
+    for index,(path,wrong) in enumerate(wrongs,17):
+        detail("proof-stream-control","other",index)
+        try:
+            graph_proof_stream_role({"records":{} if wrong is None else {path:wrong}},path)
+        except AssertionError as error:
+            require(error.args==("wrong graph-bound proof stream role",),"wrong exact proof stream control")
+        else:
+            raise AssertionError("wrong exact proof stream control")
+    remove_normalized_root(root,initial)
+    return {"exact_boundary_and_chunked_digest":True,"stream_refusals":11,
+            "eligible_proof_roles":3,"unchanged_ordinary_roles":2,
+            "wrong_role_refusals":5,"control_root_absent":True}
+
 def main():
     global EVIDENCE, DETAIL
     temp=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -1104,6 +1359,8 @@ def main():
     try:
         stage("owned-cleanup-controls")
         receipt("cleanup-controls.json",dict(info,**cleanup_controls(private)))
+        stage("owned-proof-stream-controls")
+        receipt("proof-stream-controls.json",dict(info,**proof_stream_controls(private)))
         result=execute(info,private,upstream,fixed,codec)
     except Exception as error:
         # Keep the primary cause even if independent scratch cleanup refuses.
