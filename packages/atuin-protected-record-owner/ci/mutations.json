@@ -1,0 +1,179 @@
+{
+  "scope": "actual production-linked scalar policy; no PostgreSQL/crypto truth from these proofs",
+  "path": "src/policy.rt",
+  "owner_targets": [
+    "atuin_protected_record_owner",
+    "protected_record_owner_test"
+  ],
+  "mutants": [
+    {
+      "id": "positive-bigint",
+      "theorem": "positive_bigint",
+      "before": "{ value>0 && value<=9223372036854775807 }",
+      "after": "{ value>=0 && value<=9223372036854775807 }",
+      "native": "positive_identity_and_scope_edges",
+      "native_assert": "assert!(!policy::positive_bigint(0), \"A3_MUTANT_WITNESS_positive_bigint\");",
+      "matching_contract_before": "ltb 0 value",
+      "matching_contract_after": "leb 0 value",
+      "native_panic": "A3_MUTANT_WITNESS_positive_bigint",
+      "proof_defect_sha256": "414f96a7355bbf6955397b6a0686d4740ff81a9990a4d0abb9987b448d85c67d",
+      "native_matched_sha256": "daf24652977e5a8d3b95a2c4f8c12dac71f3ab8e442cbf1059625aeb3da199e3",
+      "native_line": 19
+    },
+    {
+      "id": "same-scope",
+      "theorem": "same_scope",
+      "before": "{ t==observed_t && a==observed_a }",
+      "after": "{ t==observed_t || a==observed_a }",
+      "native": "positive_identity_and_scope_edges",
+      "native_assert": "assert!(!policy::same_scope(13,101,14,101), \"A3_MUTANT_WITNESS_same_scope\");",
+      "matching_contract_before": "(eqb t observed_t && eqb a observed_a)",
+      "matching_contract_after": "(eqb t observed_t || eqb a observed_a)",
+      "native_panic": "A3_MUTANT_WITNESS_same_scope",
+      "proof_defect_sha256": "91f7cbeaabfb79988d2bc974061a7db022dc553a435a1686f444c4d175b3edb9",
+      "native_matched_sha256": "4fd11d37098fba6d2e0c9d9d6bc8e89a76d7b5952d1062d774fa732511865dbf",
+      "native_line": 24
+    },
+    {
+      "id": "same-number",
+      "theorem": "same_number",
+      "before": "{ a==b }",
+      "after": "{ a<=b }",
+      "native": "positive_identity_and_scope_edges",
+      "native_assert": "assert!(!policy::same_number(101,102), \"A3_MUTANT_WITNESS_same_number\");",
+      "matching_contract_before": "eqb a b",
+      "matching_contract_after": "leb a b",
+      "native_panic": "A3_MUTANT_WITNESS_same_number",
+      "proof_defect_sha256": "0914535419af92ddd1b40bf8279c70de13e0b0f1556cb63b1e5ea812f804fbb4",
+      "native_matched_sha256": "acb1e29993ed4f1c5bf36e6aa8b0b6372aa03a68bd56b327f0096dd8bab97a1d",
+      "native_line": 27
+    },
+    {
+      "id": "issuance-limit",
+      "theorem": "issuance_limit",
+      "before": "{ limit>0 && limit<=cap && cap<=9223372036854775807 }",
+      "after": "{ limit>0 && limit<cap && cap<=9223372036854775807 }",
+      "native": "stored_issuance_limit_floor_and_signed_edges",
+      "native_assert": "assert!(policy::issuance_limit(600,600), \"A3_MUTANT_WITNESS_issuance_limit\");",
+      "matching_contract_before": "leb limit cap",
+      "matching_contract_after": "ltb limit cap",
+      "native_panic": "A3_MUTANT_WITNESS_issuance_limit",
+      "proof_defect_sha256": "4d15d89048ad4a2bf0da135d6b60a1164b3cc3d9c90e050b72f4a086c0cefa03",
+      "native_matched_sha256": "c6018fce0b3a538c6e4e31c0fbba501e86eba0f46abc0d35a66f22c10853df44",
+      "native_line": 34
+    },
+    {
+      "id": "ordered-floor",
+      "theorem": "ordered_floor",
+      "before": "{ now>=floor && now<=9223372036854775807 }",
+      "after": "{ now>floor && now<=9223372036854775807 }",
+      "native": "stored_issuance_limit_floor_and_signed_edges",
+      "native_assert": "assert!(policy::ordered_floor(0,0), \"A3_MUTANT_WITNESS_ordered_floor\");",
+      "matching_contract_before": "leb floor now",
+      "matching_contract_after": "ltb floor now",
+      "native_panic": "A3_MUTANT_WITNESS_ordered_floor",
+      "proof_defect_sha256": "df29b85c21e97e5fc40dadc16457f9a564bf26b35d44d24dcf656bb0347c9b63",
+      "native_matched_sha256": "a442b6c13b5d30042eceec4c3981d6be3d6fd997f21562e0dda9042344db571e",
+      "native_line": 37
+    },
+    {
+      "id": "status-count",
+      "theorem": "status_count",
+      "before": "{ n<=128 }",
+      "after": "{ n<=129 }",
+      "native": "explicit_operator_count_and_order_bounds",
+      "native_assert": "assert!(!policy::status_count(129), \"A3_MUTANT_WITNESS_status_count\");",
+      "matching_contract_before": "leb n 128",
+      "matching_contract_after": "leb n 129",
+      "native_panic": "A3_MUTANT_WITNESS_status_count",
+      "proof_defect_sha256": "7e2459583fb125d4a8c43c11c4d0cdbfecf803f4ed9540868d17c088a4546be5",
+      "native_matched_sha256": "c955af1c778d8e1c33404c179e4dc3f204d7bc12f77f53fe0967e9e28ea09858",
+      "native_line": 48
+    },
+    {
+      "id": "body-limit",
+      "theorem": "body_limit",
+      "before": "{ requested>=2 && requested<=operator && operator<=1048576 }",
+      "after": "{ requested>=2 && operator<=1048576 }",
+      "native": "explicit_operator_count_and_order_bounds",
+      "native_assert": "assert!(!policy::body_limit(1048576,1048575), \"A3_MUTANT_WITNESS_body_limit\");",
+      "matching_contract_before": "(leb 2 requested && leb requested operator && leb operator 1048576)",
+      "matching_contract_after": "(leb 2 requested && leb operator 1048576)",
+      "native_panic": "A3_MUTANT_WITNESS_body_limit",
+      "proof_defect_sha256": "f16dcf8d23013630db864cbe5a3383c459ee4500ef519a37253fe0ab98958013",
+      "native_matched_sha256": "ccf2b87bf1b15e4cc2dad4cce41306c84c302bedc67809bc760170581f414013",
+      "native_line": 52
+    },
+    {
+      "id": "pool-capacity",
+      "theorem": "pool_capacity",
+      "before": "{ n>0 && n<=100 }",
+      "after": "{ n>0 && n<=101 }",
+      "native": "explicit_operator_count_and_order_bounds",
+      "native_assert": "assert!(!policy::pool_capacity(101), \"A3_MUTANT_WITNESS_pool_capacity\");",
+      "matching_contract_before": "leb n 100",
+      "matching_contract_after": "leb n 101",
+      "native_panic": "A3_MUTANT_WITNESS_pool_capacity",
+      "proof_defect_sha256": "c1170a65653470829f974876901b7a0aefbff990f9c731a43aba0c41a9648eae",
+      "native_matched_sha256": "b4c1bd25d902286ed22e92ed09afdf753c1242d40b43a3955e7190c7d20b0132",
+      "native_line": 56
+    },
+    {
+      "id": "byte-before",
+      "theorem": "byte_before",
+      "before": "{ left<right }",
+      "after": "{ left<=right }",
+      "native": "explicit_operator_count_and_order_bounds",
+      "native_assert": "assert!(!policy::byte_before(9,9), \"A3_MUTANT_WITNESS_byte_before\");",
+      "matching_contract_before": "ltb left right",
+      "matching_contract_after": "leb left right",
+      "native_panic": "A3_MUTANT_WITNESS_byte_before",
+      "proof_defect_sha256": "9a00529c382ee4ece35e6ba82d4d1aaa04877cbad9b152c95e1b510572e2796b",
+      "native_matched_sha256": "343e4235d37e239ef1d9d5771855df5ebcc523039506eaec7f7edd39e4b763ab",
+      "native_line": 58
+    }
+  ],
+  "equivalents": [
+    {
+      "id": "positive-equivalent",
+      "theorem": "positive_bigint",
+      "before": "{ value>0 && value<=9223372036854775807 }",
+      "after": "{ 0<value && value<=9223372036854775807 }",
+      "native": "positive_identity_and_scope_edges",
+      "source_sha256": "2cb93de717fd2155501288e04a92e3d2374d6e0deea6cd2a5bf4fce9c5a5fafa"
+    },
+    {
+      "id": "scope-equivalent",
+      "theorem": "same_scope",
+      "before": "{ t==observed_t && a==observed_a }",
+      "after": "{ a==observed_a && t==observed_t }",
+      "native": "positive_identity_and_scope_edges",
+      "source_sha256": "c152c89f0384caed3fcbd68d53f628a5ec45af9e4b53500773f6dc427340116f"
+    }
+  ],
+  "restored_policy_required": true,
+  "native_exact_names": [
+    "positive_identity_and_scope_edges",
+    "stored_issuance_limit_floor_and_signed_edges",
+    "explicit_operator_count_and_order_bounds",
+    "exact_pid_and_xid_shape",
+    "exact_identity_role_database_tls_and_settings_values",
+    "all_ten_catalogue_booleans_and_shape",
+    "marker_rejects_each_wrong_or_missing_field",
+    "strict_positive_locked_stamp_and_actual_stock_binding",
+    "exact_decoded_row_limit_and_epoch_not_substituted",
+    "exact_status_shape_scope_order_count_and_output_limit",
+    "actual_constructor_rejects_wider_pool_without_checkout"
+  ],
+  "advanced_ignored_exact_name": "atuin_protected_record_owner::run::hosted::actual_advanced_private_status_owner",
+  "advanced_actual_cases": [
+    "late-expiry",
+    "late-cancel",
+    "precommit-cancel",
+    "precommit-loss",
+    "commit-uncertain",
+    "local-deadline"
+  ],
+  "native_matching_contract_scope": "Separate paired diagnostic snapshot only: original altered body with original contract must refuse both actual proof owners; then same altered body with exactly its matching changed scalar contract must independently compile proof-enabled/no-fallback and fail only its named native assertion. No changed contract is exported; pristine restored.",
+  "pristine_policy_sha256": "a3954c7a6454fdc4110d8d32cd365dec9534e1732c3e274a5061768943e0f6c7"
+}

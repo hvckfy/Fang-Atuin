@@ -1,0 +1,401 @@
+#![dialect(Rust)]
+
+// Private hosted PG17.6 fixture. The #50 orchestrator must first provision
+// the exact disposable A3 schema. No arbitrary SQL input, raw token output,
+// owner secret in the protected reader, or production command.
+use atuin_protected_record_owner::{Error,StatusOwner};
+use fang_api_auth::{LegacyCliToken,LegacyCliTokenKey};
+use fang_postgres::{Field,Parameter,SessionLease,TransactionStatus};
+use fang_postgres_secure::{Config,Pool,SecureTransport,pool};
+use fang_tls_openssl::cleanse;
+use std::fs::{self,OpenOptions};
+use std::io::{self,Read};
+use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
+use std::net::SocketAddr;
+use std::sync::{Arc,atomic::AtomicBool};
+use std::thread;
+use std::time::{Duration,Instant,UNIX_EPOCH};
+
+// Only synthetic credentials in a private, trusted CI runner directory.
+// Linux x86-64 flags: a final-component symlink or replacement FIFO
+// cannot be followed/blocked on open. Do not accept arbitrary devices.
+const O_NOFOLLOW: i32 = 0o400000;
+const O_NONBLOCK: i32 = 0o4000;
+
+struct Secret { bytes: Vec<u8>, used: usize }
+impl Drop for Secret {
+    fn drop(&mut self) { cleanse(self.bytes.as_mut_slice()); }
+}
+
+fn private_file(meta: &fs::Metadata) -> bool {
+    meta.is_file() && (meta.permissions().mode() & 0o077)==0
+        && meta.len()>0 && meta.len()<=1024
+}
+
+fn password(path: &str) -> Result<Secret,Error> {
+    let before=fs::symlink_metadata(path).map_err(|_|Error::Configuration)?;
+    if !private_file(&before) { return Err(Error::Configuration); }
+    let mut file=OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path).map_err(|_|Error::Configuration)?;
+    let opened=file.metadata().map_err(|_|Error::Configuration)?;
+    if !private_file(&opened) || opened.len()!=before.len() { return Err(Error::Configuration); }
+    let mut secret=Secret { bytes:vec![0u8;1025], used:0 };
+    // Read a bounded buffer including one overflow sentinel even if the
+    // file grows. The trusted private directory must not be changed concurrently.
+    let mut interruptions=0usize;
+    while secret.used<secret.bytes.len() {
+        match file.read(&mut secret.bytes[secret.used..]) {
+            Ok(0)=>break,
+            Ok(n)=>{
+                if n>secret.bytes.len()-secret.used { return Err(Error::Configuration); }
+                secret.used+=n;
+            }
+            Err(error) if error.kind()==io::ErrorKind::Interrupted=>{
+                if interruptions==16 { return Err(Error::Configuration); }
+                interruptions+=1;
+            },
+            Err(_)=>return Err(Error::Configuration),
+        }
+    }
+    let after=file.metadata().map_err(|_|Error::Configuration)?;
+    if secret.used==0 || secret.used>1024 || !private_file(&after)
+        || secret.used as u64!=opened.len() || after.len()!=opened.len() {
+        return Err(Error::Configuration);
+    }
+    Ok(secret)
+}
+
+
+fn arg(args: &mut std::env::Args) -> Result<String,Error> {
+    String::from_utf8(args.next_bytes().ok_or(Error::Configuration)?.to_vec()).map_err(|_|Error::Configuration)
+}
+
+
+const TENANT:i64=13;
+const OWNER:&str="fang_at_v2_owner";
+const DB:&str="fang_atuin_v2_ci";
+const MAINT:i64=5062413524388757809;
+
+fn command(db:&mut SessionLease<'_,SecureTransport>,sql:&str,params:&[Parameter<'_>],tag:&[u8],
+    state:TransactionStatus)->Result<(),Error> {
+    let answer=db.query_command_with_timeout(sql,params,tag,state,Duration::from_secs(10)).map_err(|_|Error::Backend)?;
+    if answer.status!=state || answer.command.as_slice()!=tag || db.transaction_status()!=Some(state) {
+        return Err(Error::UnexpectedReply);
+    }
+    Ok(())
+}
+
+fn in_tx(db:&mut SessionLease<'_,SecureTransport>,sql:&str,params:&[Parameter<'_>],tag:&[u8])->Result<(),Error> {
+    command(db,sql,params,tag,TransactionStatus::InTransaction)
+}
+
+fn boolean_in(db:&mut SessionLease<'_,SecureTransport>,sql:&str,params:&[Parameter<'_>],
+    state:TransactionStatus)->Result<bool,Error> {
+    let r=db.query_with_timeout(sql,params,Duration::from_secs(2)).map_err(|_|Error::Backend)?;
+    if db.transaction_status()!=Some(state) || r.columns.len()!=1 ||
+        r.columns[0].name.as_slice()!=b"ok" || r.columns[0].oid!=16 || r.command.as_slice()!=b"SELECT 1" {
+        return Err(Error::UnexpectedReply);
+    }
+    match r.rows.as_slice() {
+        [row]=>match row.as_slice() {[Field::Bool(v)]=>Ok(*v),_=>Err(Error::UnexpectedReply)},
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+
+fn boolean(db:&mut SessionLease<'_,SecureTransport>,sql:&str,params:&[Parameter<'_>])->Result<bool,Error> {
+    boolean_in(db,sql,params,TransactionStatus::InTransaction)
+}
+
+fn begin<'a>(pool:&'a Pool,exclusive:bool)->Result<SessionLease<'a,SecureTransport>,Error> {
+    let mut db=pool.checkout(Duration::from_secs(5)).map_err(|_|Error::Backend)?;
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::Identity);}
+    command(&mut db,"BEGIN",&[],b"BEGIN",TransactionStatus::InTransaction)?;
+    in_tx(&mut db,"SET LOCAL search_path TO pg_catalog",&[],b"SET")?;
+    in_tx(&mut db,"SET LOCAL row_security TO off",&[],b"SET")?;
+    let sql=if exclusive {"SELECT pg_catalog.pg_try_advisory_xact_lock($1::pg_catalog.int8) AS ok"}
+        else {"SELECT pg_catalog.pg_try_advisory_xact_lock_shared($1::pg_catalog.int8) AS ok"};
+    if !boolean(&mut db,sql,&[Parameter::I64(MAINT)])? {return Err(Error::LockBusy);}
+    Ok(db)
+}
+
+fn commit(db:&mut SessionLease<'_,SecureTransport>)->Result<(),Error> {
+    command(db,"COMMIT",&[],b"COMMIT",TransactionStatus::Idle)
+}
+fn rollback(db:&mut SessionLease<'_,SecureTransport>)->Result<(),Error> {
+    command(db,"ROLLBACK",&[],b"ROLLBACK",TransactionStatus::Idle)
+}
+
+fn token()->Result<LegacyCliToken,Error> {
+    LegacyCliToken::generate().map_err(|_|Error::Backend)
+}
+
+// Fixture-only fixed synthetic key. Generate each actual independent
+// synthetic CLI bearer with the real provider; persist only its digest.
+fn key()->Result<LegacyCliTokenKey,Error> {
+    LegacyCliTokenKey::import(&[0x6a;32]).map_err(|_|Error::Configuration)
+}
+fn seconds()->Result<i64,Error> {
+    let now=UNIX_EPOCH.try_elapsed().map_err(|_|Error::Clock)?.as_secs();
+    if now<1000 || now>9223372036854774000 {return Err(Error::Clock);}
+    Ok(now as i64)
+}
+
+struct Tokens {
+    a:LegacyCliToken,b:LegacyCliToken,expired:LegacyCliToken,revoked:LegacyCliToken,
+    old_epoch:LegacyCliToken,future:LegacyCliToken,overcap:LegacyCliToken,old_key:LegacyCliToken,
+    missing:LegacyCliToken,
+}
+fn tokens()->Result<Tokens,Error> {
+    Ok(Tokens{a:token()?,b:token()?,expired:token()?,revoked:token()?,old_epoch:token()?,
+        future:token()?,overcap:token()?,old_key:token()?,missing:token()?})
+}
+fn insert_digest(db:&mut SessionLease<'_,SecureTransport>,key:&LegacyCliTokenKey,token:&LegacyCliToken,
+    account:i64,key_id:i64,issued:i64,expires:i64,limit:i64,epoch:i64,revoked:bool)->Result<(),Error> {
+    let digest=key.digest(token).map_err(|_|Error::Backend)?;
+    in_tx(db,"INSERT INTO fang_session_store_a3.session_digest VALUES(2,$1::pg_catalog.int8,$2::pg_catalog.bytea,$3::pg_catalog.int8,$4::pg_catalog.int8,$5::pg_catalog.int8,$6::pg_catalog.int8,$7::pg_catalog.int8,$8::pg_catalog.int8,$9::pg_catalog.bool)",
+        &[Parameter::I64(key_id),Parameter::Bytes(digest.as_bytes()),Parameter::I64(TENANT),Parameter::I64(account),
+          Parameter::I64(issued),Parameter::I64(expires),Parameter::I64(limit),Parameter::I64(epoch),Parameter::Bool(revoked)],b"INSERT 0 1")
+}
+
+fn seed(pool:&Pool,t:&Tokens)->Result<(),Error> {
+    let mut db=begin(pool,true)?;
+    if !boolean(&mut db,"SELECT (SELECT count(*) FROM public.users)=0 AND (SELECT count(*) FROM public.store)=0 AND (SELECT count(*) FROM fang_session_store_a3.account_scope)=0 AND (SELECT count(*) FROM fang_session_store_a3.session_digest)=0 AND (SELECT count(*) FROM fang_atuin_protected_auth_v2.user_binding)=0 AS ok",&[])? {
+        return Err(Error::UnexpectedReply);
+    }
+    in_tx(&mut db,"INSERT INTO public.users(id,username,email,password) VALUES(101,'a3-status-ci-a','a3-status-ci-a@example.invalid','synthetic-unused-a'),(102,'a3-status-ci-b','a3-status-ci-b@example.invalid','synthetic-unused-b')",&[],b"INSERT 0 2")?;
+    in_tx(&mut db,"INSERT INTO fang_session_store_a3.account_scope VALUES(13,101,2,2,0,7),(13,102,2,2,0,1)",&[],b"INSERT 0 2")?;
+    in_tx(&mut db,"INSERT INTO fang_atuin_protected_auth_v2.user_binding VALUES(13,101,101),(13,102,102)",&[],b"INSERT 0 2")?;
+    let now=seconds()?;
+    let key=key()?;
+    insert_digest(&mut db,&key,&t.a,101,7,now,now+600,600,2,false)?;
+    insert_digest(&mut db,&key,&t.b,102,7,now,now+600,600,2,false)?;
+    insert_digest(&mut db,&key,&t.expired,101,7,now-120,now-1,600,2,false)?;
+    insert_digest(&mut db,&key,&t.revoked,101,7,now,now+600,600,2,true)?;
+    insert_digest(&mut db,&key,&t.old_epoch,101,7,now,now+600,600,1,false)?;
+    insert_digest(&mut db,&key,&t.future,101,7,now+300,now+360,600,2,false)?;
+    // Shape/own retained issuance window is valid, but the bound is wider
+    // than the explicit fixed A3 marker. This one must refuse before data.
+    insert_digest(&mut db,&key,&t.overcap,101,7,now,now+60,601,2,false)?;
+    insert_digest(&mut db,&key,&t.old_key,101,8,now,now+600,600,2,false)?;
+    in_tx(&mut db,"UPDATE fang_session_store_a3.store_meta SET total_retained=8 WHERE singleton=1",&[],b"UPDATE 1")?;
+    in_tx(&mut db,"INSERT INTO public.store(id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES('00000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-000000000102','00000000-0000-0000-0000-000000000103',0,100,'v0','history','synthetic','synthetic',101),('00000000-0000-0000-0000-000000000104','00000000-0000-0000-0000-000000000102','00000000-0000-0000-0000-000000000103',7,100,'v0','history','synthetic','synthetic',101),('00000000-0000-0000-0000-000000000105','00000000-0000-0000-0000-000000000102','00000000-0000-0000-0000-000000000103',9,100,'v0','history','synthetic','synthetic',102)",&[],b"INSERT 0 3")?;
+    commit(&mut db)
+}
+
+fn expect_body(owner:&StatusOwner,token:&LegacyCliToken,want:&[u8])->Result<(),Error> {
+    let cancelled=AtomicBool::new(false);
+    match owner.status(token,1048576,Duration::from_secs(10),&cancelled)? {
+        Some(body) if body.as_slice()==want=>Ok(()),
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+fn expect_none(owner:&StatusOwner,token:&LegacyCliToken)->Result<(),Error> {
+    let cancelled=AtomicBool::new(false);
+    match owner.status(token,1048576,Duration::from_secs(10),&cancelled)? {
+        None=>Ok(()),
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+fn expect_error(owner:&StatusOwner,token:&LegacyCliToken,body_limit:usize,wanted:Error,cancel:bool)->Result<(),Error> {
+    let flag=AtomicBool::new(cancel);
+    match owner.status(token,body_limit,Duration::from_secs(10),&flag) {
+        Err(actual) if wanted==actual=>Ok(()),
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+
+fn owner_change(pool:&Pool,sql:&str,tag:&[u8])->Result<(),Error> {
+    let mut db=begin(pool,true)?;
+    in_tx(&mut db,sql,&[],tag)?;
+    commit(&mut db)
+}
+
+fn actual_row_lock_and_pid(db:&mut SessionLease<'_,SecureTransport>)->Result<i32,Error> {
+    let r=db.query_with_timeout("SELECT pg_catalog.pg_backend_pid() AS pid FROM fang_session_store_a3.account_scope WHERE tenant_id=13 AND account_id=101 FOR UPDATE",&[],Duration::from_secs(3)).map_err(|_|Error::Backend)?;
+    if r.columns.len()!=1 || r.columns[0].name.as_slice()!=b"pid" || r.columns[0].oid!=23 ||
+        r.command.as_slice()!=b"SELECT 1" || db.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(Error::UnexpectedReply);}
+    match r.rows.as_slice() {
+        [row]=>match row.as_slice() {[Field::I32(pid)] if *pid>0=>Ok(*pid),_=>Err(Error::UnexpectedReply)},
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+
+// Real cooperating writer wins the account lock. Independent observer
+// checks the actual reader is blocked by that exact backend before
+// allowing the writer's real epoch+revision+revocation commit.
+fn wait_blocked(observer:&mut SessionLease<'_,SecureTransport>,pid:i32)->Result<bool,Error> {
+    let start=Instant::try_now().map_err(|_|Error::Clock)?;
+    for _ in 0..250 {
+        if boolean_in(observer,"SELECT count(*)=1 AS ok FROM pg_catalog.pg_stat_activity a WHERE a.datname OPERATOR(pg_catalog.=) 'fang_atuin_v2_ci' AND a.usename OPERATOR(pg_catalog.=) 'fang_at_v2_record_read' AND $1::pg_catalog.int4 OPERATOR(pg_catalog.=) ANY(pg_catalog.pg_blocking_pids(a.pid))",&[Parameter::I32(pid)],TransactionStatus::Idle)? {
+            return Ok(true);
+        }
+        let now=Instant::try_now().map_err(|_|Error::Clock)?;
+        if now.checked_duration_since(start).ok_or(Error::Clock)? >= Duration::from_secs(5) {break;}
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(false)
+}
+
+fn race(pool:&Pool,owner:Arc<StatusOwner>,bearer:LegacyCliToken)->Result<(),Error> {
+    let mut holder=begin(pool,false)?;
+    let pid=actual_row_lock_and_pid(&mut holder)?;
+    let mut observer=pool.checkout(Duration::from_secs(2)).map_err(|_|Error::Backend)?;
+    let handle=thread::spawn(move || {
+        let cancelled=AtomicBool::new(false);
+        owner.status(&bearer,1048576,Duration::from_secs(15),&cancelled)
+    });
+    // Idle implicit PG statements refresh pg_stat_activity each time;
+    // no stale transaction statistics snapshot held across probes.
+    let observed=wait_blocked(&mut observer,pid);
+    drop(observer);
+    // Every post-spawn path releases the cooperating holder and joins the
+    // bounded reader. Preserve the earliest actual failure, not a detached
+    // worker or synthetic generic success. No retry.
+    let outcome=match observed {
+        Ok(true)=>{
+            let changed=in_tx(&mut holder,"UPDATE fang_session_store_a3.account_scope SET credential_epoch=3,verifier_revision=3 WHERE tenant_id=13 AND account_id=101 AND credential_epoch=2 AND verifier_revision=2",&[],b"UPDATE 1")
+                .and_then(|_|in_tx(&mut holder,"UPDATE fang_session_store_a3.session_digest SET revoked=true WHERE tenant_id=13 AND account_id=101",&[],b"UPDATE 7"));
+            match changed {
+                Ok(())=>commit(&mut holder),
+                Err(error)=>{let _=rollback(&mut holder); Err(error)},
+            }
+        },
+        Ok(false)=>{let _=rollback(&mut holder);Err(Error::UnexpectedReply)},
+        Err(error)=>{let _=rollback(&mut holder);Err(error)},
+    };
+    drop(holder);
+    // In the Rust dialect join returns Result<T, Infallible>. The
+    // worker's own Result is still inside that successful join.
+    let joined=handle.join();
+    outcome?;
+    match joined {
+        Ok(Ok(None))=>Ok(()),
+        Ok(Ok(Some(_)))=>Err(Error::UnexpectedReply),
+        Ok(Err(error))=>Err(error),
+        Err(never)=>match never {},
+    }
+}
+
+fn actual_floor(pool:&Pool)->Result<i64,Error> {
+    let mut db=begin(pool,true)?;
+    let r=db.query_with_timeout("SELECT clock_floor_seconds FROM fang_session_store_a3.account_scope WHERE tenant_id=13 AND account_id=101",&[],Duration::from_secs(2)).map_err(|_|Error::Backend)?;
+    if db.transaction_status()!=Some(TransactionStatus::InTransaction) || r.columns.len()!=1 ||
+        r.columns[0].name.as_slice()!=b"clock_floor_seconds" || r.columns[0].oid!=20 || r.command.as_slice()!=b"SELECT 1" {
+        return Err(Error::UnexpectedReply);
+    }
+    let floor=match r.rows.as_slice() {
+        [row]=>match row.as_slice() {[Field::I64(f)] if *f>=0=>*f,_=>return Err(Error::UnexpectedReply)},
+        _=>return Err(Error::UnexpectedReply),
+    };
+    rollback(&mut db)?;
+    Ok(floor)
+}
+
+fn set_floor(pool:&Pool,value:i64)->Result<(),Error> {
+    let mut db=begin(pool,true)?;
+    in_tx(&mut db,"UPDATE fang_session_store_a3.account_scope SET clock_floor_seconds=$1::pg_catalog.int8 WHERE tenant_id=13 AND account_id=101",&[Parameter::I64(value)],b"UPDATE 1")?;
+    commit(&mut db)
+}
+
+fn series_controls(pool:&Pool,reader:&StatusOwner,token:&LegacyCliToken)->Result<(),Error> {
+    // All generated rows share the known host. 127 additional distinct
+    // tags plus the original history tag exercise the actual +1 sentinel.
+    owner_change(pool,"INSERT INTO public.store(id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) SELECT ('10000000-0000-0000-0000-'||pg_catalog.lpad(i::pg_catalog.text,12,'0'))::pg_catalog.uuid,'00000000-0000-0000-0000-000000000102','00000000-0000-0000-0000-000000000103',0,100,'v0','series-'||pg_catalog.lpad(i::pg_catalog.text,3,'0'),'synthetic','synthetic',101 FROM pg_catalog.generate_series(1,127) AS g(i)",b"INSERT 0 127")?;
+    let mut want=b"{\"hosts\":{\"00000000-0000-0000-0000-000000000103\":{\"history\":7".to_vec();
+    for index in 1..128 {
+        want.extend_from_slice(b",\"series-");
+        if index<100 {want.push(b'0');}
+        if index<10 {want.push(b'0');}
+        want.extend_from_slice(index.to_string().as_bytes());
+        want.extend_from_slice(b"\":0");
+    }
+    want.extend_from_slice(b"}}}");
+    expect_body(reader,token,want.as_slice())?;
+    owner_change(pool,"INSERT INTO public.store(id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES('10000000-0000-0000-0000-000000000128','00000000-0000-0000-0000-000000000102','00000000-0000-0000-0000-000000000103',0,100,'v0','series-128','synthetic','synthetic',101)",b"INSERT 0 1")?;
+    let unexpected=expect_error(reader,token,1048576,Error::UnexpectedReply,false);
+    owner_change(pool,"DELETE FROM public.store WHERE user_id=101 AND tag LIKE 'series-%'",b"DELETE 128")?;
+    unexpected?;
+    expect_body(reader,token,b"{\"hosts\":{\"00000000-0000-0000-0000-000000000103\":{\"history\":7}}}")
+}
+
+fn cleanup(pool:&Pool)->Result<(),Error> {
+    let mut db=begin(pool,true)?;
+    in_tx(&mut db,"DELETE FROM public.store WHERE user_id IN (101,102)",&[],b"DELETE 3")?;
+    in_tx(&mut db,"DELETE FROM fang_session_store_a3.session_digest WHERE tenant_id=13 AND account_id IN (101,102)",&[],b"DELETE 8")?;
+    in_tx(&mut db,"DELETE FROM fang_atuin_protected_auth_v2.user_binding WHERE tenant_id=13 AND account_id IN (101,102)",&[],b"DELETE 2")?;
+    in_tx(&mut db,"DELETE FROM fang_session_store_a3.account_scope WHERE tenant_id=13 AND account_id IN (101,102)",&[],b"DELETE 2")?;
+    in_tx(&mut db,"DELETE FROM public.users WHERE id IN (101,102)",&[],b"DELETE 2")?;
+    in_tx(&mut db,"UPDATE fang_session_store_a3.store_meta SET total_retained=0 WHERE singleton=1",&[],b"UPDATE 1")?;
+    commit(&mut db)
+}
+
+fn main()->Result<(),Error> {
+    let mut args=std::env::args();args.next_bytes();
+    if arg(&mut args)?.as_str()!="--disposable-ci" {return Err(Error::Configuration);}
+    let owner_path=arg(&mut args)?;
+    let read_path=arg(&mut args)?;
+    let ca=arg(&mut args)?;
+    if args.next_bytes().is_some() {return Err(Error::Configuration);}
+    let address:SocketAddr="127.0.0.1:15445".parse().unwrap();
+    let owner_secret=password(owner_path.as_str())?;
+    let config=Config::new(address,"localhost",ca.as_str(),OWNER,DB,&owner_secret.bytes[..owner_secret.used]).map_err(|_|Error::Configuration)?;
+    let pool=pool(config,2,Duration::from_secs(30)).map_err(|_|Error::Configuration)?;
+    drop(owner_secret);
+    let read_secret=password(read_path.as_str())?;
+    let reader=Arc::new(StatusOwner::new(address,"localhost",ca.as_str(),&read_secret.bytes[..read_secret.used],key()?,2,1048576)?);
+    // A second fixture-only owner proves the requested body limit cannot
+    // exceed its actual operator cap, even when the codec itself allows it.
+    let low_reader=StatusOwner::new(address,"localhost",ca.as_str(),&read_secret.bytes[..read_secret.used],key()?,1,64)?;
+    drop(read_secret);
+    let tokens=tokens()?;
+    seed(&pool,&tokens)?;
+    expect_body(&reader,&tokens.a,b"{\"hosts\":{\"00000000-0000-0000-0000-000000000103\":{\"history\":7}}}")?;
+    expect_body(&reader,&tokens.b,b"{\"hosts\":{\"00000000-0000-0000-0000-000000000103\":{\"history\":9}}}")?;
+    expect_none(&reader,&tokens.expired)?;
+    expect_none(&reader,&tokens.revoked)?;
+    expect_none(&reader,&tokens.old_epoch)?;
+    expect_none(&reader,&tokens.future)?;
+    expect_none(&reader,&tokens.old_key)?;
+    expect_none(&reader,&tokens.missing)?;
+    expect_error(&reader,&tokens.overcap,1048576,Error::Refused,false)?;
+    expect_error(&reader,&tokens.a,2,Error::Output,false)?;
+    expect_error(&reader,&tokens.a,1048577,Error::Configuration,false)?;
+    expect_error(&low_reader,&tokens.a,128,Error::Configuration,false)?;
+    drop(low_reader);
+    expect_error(&reader,&tokens.a,1048576,Error::Cancelled,true)?;
+
+    let mut maintenance=begin(&pool,true)?;
+    expect_error(&reader,&tokens.a,1048576,Error::LockBusy,false)?;
+    rollback(&mut maintenance)?;
+    drop(maintenance);
+
+    owner_change(&pool,"UPDATE fang_session_store_a3.store_meta SET config_generation=12 WHERE singleton=1",b"UPDATE 1")?;
+    let unexpected=expect_error(&reader,&tokens.a,1048576,Error::Marker,false);
+    owner_change(&pool,"UPDATE fang_session_store_a3.store_meta SET config_generation=11 WHERE singleton=1",b"UPDATE 1")?;
+    unexpected?;
+    // Real reversible grant drift, not an ADD/DROP tombstone. Exact
+    // existing password-column grants to other roles remain intact.
+    owner_change(&pool,"GRANT SELECT(password) ON public.users TO fang_at_v2_record_read",b"GRANT")?;
+    let unexpected=expect_error(&reader,&tokens.a,1048576,Error::Catalogue,false);
+    owner_change(&pool,"REVOKE SELECT(password) ON public.users FROM fang_at_v2_record_read",b"REVOKE")?;
+    unexpected?;
+    expect_body(&reader,&tokens.a,b"{\"hosts\":{\"00000000-0000-0000-0000-000000000103\":{\"history\":7}}}")?;
+
+    let floor=actual_floor(&pool)?;
+    set_floor(&pool,seconds()?+1000)?;
+    let unexpected=expect_error(&reader,&tokens.a,1048576,Error::Clock,false);
+    set_floor(&pool,floor)?;
+    unexpected?;
+    let restored=actual_floor(&pool)?;
+    if restored!=floor {return Err(Error::UnexpectedReply);}
+
+    // A valid B account with no record rows gets the stock empty map.
+    owner_change(&pool,"DELETE FROM public.store WHERE user_id=102 AND id='00000000-0000-0000-0000-000000000105'",b"DELETE 1")?;
+    expect_body(&reader,&tokens.b,b"{\"hosts\":{}}")?;
+    owner_change(&pool,"INSERT INTO public.store(id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES('00000000-0000-0000-0000-000000000105','00000000-0000-0000-0000-000000000102','00000000-0000-0000-0000-000000000103',9,100,'v0','history','synthetic','synthetic',102)",b"INSERT 0 1")?;
+    series_controls(&pool,&reader,&tokens.a)?;
+    race(&pool,reader.clone(),tokens.a)?;
+    expect_body(&reader,&tokens.b,b"{\"hosts\":{\"00000000-0000-0000-0000-000000000103\":{\"history\":9}}}")?;
+    cleanup(&pool)?;
+    Ok(())
+}

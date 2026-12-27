@@ -1,0 +1,407 @@
+#![dialect(Rust)]
+
+// Private test-only child of Run. The ordinary compiled library contains
+// no test-only phase, file, timing hook, extra authority or endpoint.
+// The hosted controller invokes this *ignored* test's exact materialized
+// test ID in an isolated disposable PG17.6 instance. No fabricated time,
+// Row/QueryResult, command ack or lease is accepted by the real operation.
+use super::{Budget,Run,Pending,catalog,decode};
+use super::super::{Error,StatusOwner};
+use fang_session_store::DigestSelector;
+use atuin_record_codec::RecordDocumentLimit;
+use fang_api_auth::{LegacyCliToken,LegacyCliTokenKey};
+use fang_postgres::{Field,Parameter,SessionLease,TransactionStatus};
+use fang_postgres_secure::{Config,Pool,SecureTransport,pool};
+use fang_tls_openssl::cleanse;
+use std::fs::{self,OpenOptions};
+use std::io::{self,Read,Write};
+use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
+use std::sync::atomic::{AtomicBool,Ordering};
+use std::thread;
+use std::time::{Duration,Instant,UNIX_EPOCH};
+
+const O_NOFOLLOW: i32 = 0o400000;
+const O_NONBLOCK: i32 = 0o4000;
+
+struct Secret { bytes: Vec<u8>, used: usize }
+impl Drop for Secret {
+    fn drop(&mut self) { cleanse(self.bytes.as_mut_slice()); }
+}
+
+fn private_file(meta: &fs::Metadata) -> bool {
+    meta.is_file() && (meta.permissions().mode() & 0o077)==0
+        && meta.len()>0 && meta.len()<=1024
+}
+
+fn password(path: &str) -> Result<Secret,Error> {
+    let before=fs::symlink_metadata(path).map_err(|_|Error::Configuration)?;
+    if !private_file(&before) { return Err(Error::Configuration); }
+    let mut file=OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path).map_err(|_|Error::Configuration)?;
+    let opened=file.metadata().map_err(|_|Error::Configuration)?;
+    if !private_file(&opened) || opened.len()!=before.len() { return Err(Error::Configuration); }
+    let mut secret=Secret { bytes:vec![0u8;1025], used:0 };
+    // Read a bounded buffer including one overflow sentinel even if the
+    // file grows. The trusted private directory must not be changed concurrently.
+    let mut interruptions=0usize;
+    while secret.used<secret.bytes.len() {
+        match file.read(&mut secret.bytes[secret.used..]) {
+            Ok(0)=>break,
+            Ok(n)=>{
+                if n>secret.bytes.len()-secret.used { return Err(Error::Configuration); }
+                secret.used+=n;
+            }
+            Err(error) if error.kind()==io::ErrorKind::Interrupted=>{
+                if interruptions==16 { return Err(Error::Configuration); }
+                interruptions+=1;
+            },
+            Err(_)=>return Err(Error::Configuration),
+        }
+    }
+    let after=file.metadata().map_err(|_|Error::Configuration)?;
+    if secret.used==0 || secret.used>1024 || !private_file(&after)
+        || secret.used as u64!=opened.len() || after.len()!=opened.len() {
+        return Err(Error::Configuration);
+    }
+    Ok(secret)
+}
+
+const TENANT:i64=13;
+const OWNER:&str="fang_at_v2_owner";
+const DB:&str="fang_atuin_v2_ci";
+const MAINT:i64=5062413524388757809;
+
+fn command(db:&mut SessionLease<'_,SecureTransport>,sql:&str,params:&[Parameter<'_>],tag:&[u8],
+    state:TransactionStatus)->Result<(),Error> {
+    let answer=db.query_command_with_timeout(sql,params,tag,state,Duration::from_secs(10)).map_err(|_|Error::Backend)?;
+    if answer.status!=state || answer.command.as_slice()!=tag || db.transaction_status()!=Some(state) {
+        return Err(Error::UnexpectedReply);
+    }
+    Ok(())
+}
+
+fn in_tx(db:&mut SessionLease<'_,SecureTransport>,sql:&str,params:&[Parameter<'_>],tag:&[u8])->Result<(),Error> {
+    command(db,sql,params,tag,TransactionStatus::InTransaction)
+}
+
+fn boolean_in(db:&mut SessionLease<'_,SecureTransport>,sql:&str,params:&[Parameter<'_>],
+    state:TransactionStatus)->Result<bool,Error> {
+    let r=db.query_with_timeout(sql,params,Duration::from_secs(2)).map_err(|_|Error::Backend)?;
+    if db.transaction_status()!=Some(state) || r.columns.len()!=1 ||
+        r.columns[0].name.as_slice()!=b"ok" || r.columns[0].oid!=16 || r.command.as_slice()!=b"SELECT 1" {
+        return Err(Error::UnexpectedReply);
+    }
+    match r.rows.as_slice() {
+        [row]=>match row.as_slice() {[Field::Bool(v)]=>Ok(*v),_=>Err(Error::UnexpectedReply)},
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+
+fn boolean(db:&mut SessionLease<'_,SecureTransport>,sql:&str,params:&[Parameter<'_>])->Result<bool,Error> {
+    boolean_in(db,sql,params,TransactionStatus::InTransaction)
+}
+
+fn begin<'a>(pool:&'a Pool,exclusive:bool)->Result<SessionLease<'a,SecureTransport>,Error> {
+    let mut db=pool.checkout(Duration::from_secs(5)).map_err(|_|Error::Backend)?;
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::Identity);}
+    command(&mut db,"BEGIN",&[],b"BEGIN",TransactionStatus::InTransaction)?;
+    in_tx(&mut db,"SET LOCAL search_path TO pg_catalog",&[],b"SET")?;
+    in_tx(&mut db,"SET LOCAL row_security TO off",&[],b"SET")?;
+    let sql=if exclusive {"SELECT pg_catalog.pg_try_advisory_xact_lock($1::pg_catalog.int8) AS ok"}
+        else {"SELECT pg_catalog.pg_try_advisory_xact_lock_shared($1::pg_catalog.int8) AS ok"};
+    if !boolean(&mut db,sql,&[Parameter::I64(MAINT)])? {return Err(Error::LockBusy);}
+    Ok(db)
+}
+
+fn commit(db:&mut SessionLease<'_,SecureTransport>)->Result<(),Error> {
+    command(db,"COMMIT",&[],b"COMMIT",TransactionStatus::Idle)
+}
+fn rollback(db:&mut SessionLease<'_,SecureTransport>)->Result<(),Error> {
+    command(db,"ROLLBACK",&[],b"ROLLBACK",TransactionStatus::Idle)
+}
+
+fn key()->Result<LegacyCliTokenKey,Error> {
+    LegacyCliTokenKey::import(&[0x6a;32]).map_err(|_|Error::Configuration)
+}
+fn seconds()->Result<i64,Error> {
+    let now=UNIX_EPOCH.try_elapsed().map_err(|_|Error::Clock)?.as_secs();
+    if now<1000 || now>9223372036854774000 {return Err(Error::Clock);}
+    Ok(now as i64)
+}
+
+fn insert_digest(db:&mut SessionLease<'_,SecureTransport>,key:&LegacyCliTokenKey,token:&LegacyCliToken,
+    account:i64,key_id:i64,issued:i64,expires:i64,limit:i64,epoch:i64,revoked:bool)->Result<(),Error> {
+    let digest=key.digest(token).map_err(|_|Error::Backend)?;
+    in_tx(db,"INSERT INTO fang_session_store_a3.session_digest VALUES(2,$1::pg_catalog.int8,$2::pg_catalog.bytea,$3::pg_catalog.int8,$4::pg_catalog.int8,$5::pg_catalog.int8,$6::pg_catalog.int8,$7::pg_catalog.int8,$8::pg_catalog.int8,$9::pg_catalog.bool)",
+        &[Parameter::I64(key_id),Parameter::Bytes(digest.as_bytes()),Parameter::I64(TENANT),Parameter::I64(account),
+          Parameter::I64(issued),Parameter::I64(expires),Parameter::I64(limit),Parameter::I64(epoch),Parameter::Bool(revoked)],b"INSERT 0 1")
+}
+
+const ACCOUNT:i64=201;
+const EXPECTED_BODY:&[u8]=b"{\"hosts\":{\"00000000-0000-0000-0000-000000000203\":{\"history\":17}}}";
+
+fn env(name:&str)->Result<String,Error> {
+    std::env::var(name).map_err(|_|Error::Configuration)
+}
+
+fn phase(path:&str,name:&str,data:&[u8])->Result<(),Error> {
+    // All values are fixed stage names or positive numeric witnesses only.
+    // The controller owns a fresh private directory; final files cannot
+    // be replaced or opened via symlink. No secret bytes are ever written.
+    let target=format!("{}/{}",path,name);
+    let temporary=format!("{}/{}.tmp",path,name);
+    match fs::symlink_metadata(target.as_str()) {
+        Err(error) if error.kind()==io::ErrorKind::NotFound=>{},
+        _=>return Err(Error::UnexpectedReply),
+    }
+    let mut file=OpenOptions::new().write(true).create_new(true).mode(0o600)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK).open(temporary.as_str()).map_err(|_|Error::Configuration)?;
+    file.write_all(data).map_err(|_|Error::Backend)?;
+    drop(file);
+    // Private runner directory, atomic completed-message publication;
+    // no partially-written numeric frame can be read by the observer.
+    fs::rename(temporary.as_str(),target.as_str()).map_err(|_|Error::Backend)
+}
+
+fn wait_phase(path:&str,name:&str,budget:&Budget<'_>)->Result<(),Error> {
+    let target=format!("{}/{}",path,name);
+    let start=Instant::try_now().map_err(|_|Error::Clock)?;
+    loop {
+        budget.remaining(true)?;
+        match fs::symlink_metadata(target.as_str()) {
+            Ok(meta)=>{
+                if !private_file(&meta) || meta.len()!=3 {return Err(Error::UnexpectedReply);}
+                let data=password(target.as_str())?;
+                if &data.bytes[..data.used]!=b"ok\n" {return Err(Error::UnexpectedReply);}
+                return Ok(());
+            },
+            Err(error) if error.kind()==io::ErrorKind::NotFound=>{},
+            Err(_)=>return Err(Error::Backend),
+        }
+        let now=Instant::try_now().map_err(|_|Error::Clock)?;
+        if now.checked_duration_since(start).ok_or(Error::Clock)? >= Duration::from_secs(12) {
+            return Err(Error::Deadline);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn seed(pool:&Pool,token:&LegacyCliToken,expires:i64)->Result<(),Error> {
+    let mut db=begin(pool,true)?;
+    if !boolean(&mut db,"SELECT (SELECT count(*) FROM public.users)=0 AND (SELECT count(*) FROM public.store)=0 AND (SELECT count(*) FROM fang_session_store_a3.account_scope)=0 AND (SELECT count(*) FROM fang_session_store_a3.session_digest)=0 AND (SELECT count(*) FROM fang_atuin_protected_auth_v2.user_binding)=0 AS ok",&[])? {
+        return Err(Error::UnexpectedReply);
+    }
+    in_tx(&mut db,"INSERT INTO public.users(id,username,email,password) VALUES(201,'a3-clock-ci','a3-clock-ci@example.invalid','synthetic-unused-clock')",&[],b"INSERT 0 1")?;
+    in_tx(&mut db,"INSERT INTO fang_session_store_a3.account_scope VALUES(13,201,2,2,0,1)",&[],b"INSERT 0 1")?;
+    in_tx(&mut db,"INSERT INTO fang_atuin_protected_auth_v2.user_binding VALUES(13,201,201)",&[],b"INSERT 0 1")?;
+    let now=seconds()?;
+    if expires<=now || expires-now>600 {return Err(Error::Clock);}
+    insert_digest(&mut db,&key()?,token,201,7,now,expires,600,2,false)?;
+    in_tx(&mut db,"UPDATE fang_session_store_a3.store_meta SET total_retained=1 WHERE singleton=1",&[],b"UPDATE 1")?;
+    in_tx(&mut db,"INSERT INTO public.store(id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES('00000000-0000-0000-0000-000000000201','00000000-0000-0000-0000-000000000202','00000000-0000-0000-0000-000000000203',17,100,'v0','history','synthetic','synthetic',201)",&[],b"INSERT 0 1")?;
+    commit(&mut db)
+}
+
+fn floor(pool:&Pool)->Result<i64,Error> {
+    let mut db=pool.checkout(Duration::from_secs(3)).map_err(|_|Error::Backend)?;
+    let result=db.query_with_timeout("SELECT clock_floor_seconds FROM fang_session_store_a3.account_scope WHERE tenant_id=13 AND account_id=201",&[],Duration::from_secs(3)).map_err(|_|Error::Backend)?;
+    if db.transaction_status()!=Some(TransactionStatus::Idle) || result.columns.len()!=1 ||
+        result.columns[0].name.as_slice()!=b"clock_floor_seconds" || result.columns[0].oid!=20 || result.command.as_slice()!=b"SELECT 1" {return Err(Error::UnexpectedReply);}
+    match result.rows.as_slice() {
+        [row]=>match row.as_slice() {[Field::I64(value)] if *value>=0=>Ok(*value),_=>Err(Error::UnexpectedReply)},
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+
+fn cleanup(pool:&Pool)->Result<(),Error> {
+    let mut db=begin(pool,true)?;
+    in_tx(&mut db,"DELETE FROM public.store WHERE user_id=201",&[],b"DELETE 1")?;
+    in_tx(&mut db,"DELETE FROM fang_session_store_a3.session_digest WHERE tenant_id=13 AND account_id=201",&[],b"DELETE 1")?;
+    in_tx(&mut db,"DELETE FROM fang_atuin_protected_auth_v2.user_binding WHERE tenant_id=13 AND account_id=201",&[],b"DELETE 1")?;
+    in_tx(&mut db,"DELETE FROM fang_session_store_a3.account_scope WHERE tenant_id=13 AND account_id=201",&[],b"DELETE 1")?;
+    in_tx(&mut db,"DELETE FROM public.users WHERE id=201",&[],b"DELETE 1")?;
+    in_tx(&mut db,"UPDATE fang_session_store_a3.store_meta SET total_retained=0 WHERE singleton=1",&[],b"UPDATE 1")?;
+    commit(&mut db)
+}
+
+fn slot_reusable(reader:&StatusOwner,retired:i32)->Result<(),Error> {
+    // Capacity is exactly one. A new actual checkout after dropping the
+    // previous owner proves local slot retirement, not immediate backend
+    // cancel. The controller checks the old backend has actually exited.
+    let mut lease=reader.pool.checkout(Duration::from_secs(3)).map_err(|_|Error::Backend)?;
+    let reply=lease.query_with_timeout(catalog::PID,&[],Duration::from_secs(3)).map_err(|_|Error::Backend)?;
+    let fresh=decode::pid(&reply)?;
+    if fresh==retired || lease.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::UnexpectedReply);}
+    drop(lease);
+    Ok(())
+}
+
+fn deadline_case(path:&str,pool:&Pool,reader:&StatusOwner,token:&LegacyCliToken)->Result<(),Error> {
+    let mut holder=begin(pool,false)?;
+    let reply=holder.query_with_timeout("SELECT pg_catalog.pg_backend_pid() AS backend_pid FROM fang_session_store_a3.account_scope WHERE tenant_id=13 AND account_id=201 FOR UPDATE",&[],Duration::from_secs(3)).map_err(|_|Error::Backend)?;
+    let pid=decode::pid(&reply)?;
+    if holder.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(Error::UnexpectedReply);}
+    phase(path,"blocked-holder",format!("{}\n",pid).as_bytes())?;
+    let cancelled=AtomicBool::new(false);
+    let start=Instant::try_now().map_err(|_|Error::Clock)?;
+    let result=reader.status(token,1048576,Duration::from_secs(8),&cancelled);
+    // Always release the holder before checking outcomes. A closed local
+    // reader transport need not cancel backend work while the holder is
+    // still alive. The observer separately proves bounded later absence.
+    let released=rollback(&mut holder);
+    drop(holder);
+    released?;
+    let elapsed=Instant::try_now().map_err(|_|Error::Clock)?.checked_duration_since(start).ok_or(Error::Clock)?;
+    if !matches!(result,Err(Error::Finish)) || elapsed<Duration::from_secs(7) || elapsed>Duration::from_secs(15) ||
+        floor(pool)?!=0 {return Err(Error::UnexpectedReply);}
+    // The controller requires a real exact observed blocked reader PID
+    // before allowing this case to pass. It supplies no trusted authority.
+    let witness=Budget::new(Duration::from_secs(15),&cancelled)?;
+    phase(path,"deadline-returned",b"ok\n")?;
+    wait_phase(path,"deadline-observer", &witness)?;
+    // A real subsequent operation is a separately requested action, not
+    // an automatic retry of the failed one. It proves capacity-one slot
+    // is reusable only after actual observer confirms the old backend gone.
+    match reader.status(token,1048576,Duration::from_secs(8),&cancelled)? {
+        Some(body) if body.as_slice()==EXPECTED_BODY=>Ok(()),
+        _=>Err(Error::UnexpectedReply),
+    }
+}
+
+fn locked_case(path:&str,mode:&str,pool:&Pool,reader:&StatusOwner,token:&LegacyCliToken,expires:i64)->Result<(),Error> {
+    let cancelled=AtomicBool::new(false);
+    let budget=Budget::new(Duration::from_secs(60),&cancelled)?;
+    let digest=reader.key.digest(token).map_err(|_|Error::Backend)?;
+    let selector=DigestSelector::legacy_cli(&digest,reader.key_id);
+    let limit=RecordDocumentLimit::new(1048576).map_err(|_|Error::Configuration)?;
+    let lease=reader.pool.checkout(budget.remaining(false)?).map_err(super::pg_error)?;
+    let mut run=Run::new(lease,&budget);
+    let pending=match run.execute(&selector,limit)? {
+        Pending::Status(value)=>value,
+        _=>return Err(Error::UnexpectedReply),
+    };
+    if pending.body.as_slice()!=EXPECTED_BODY || pending.floor<=0 ||
+        seconds()?>=expires {return Err(Error::UnexpectedReply);}
+    let pid=decode::pid(&run.query(catalog::PID,&[],TransactionStatus::InTransaction)?)?;
+    let xid=decode::transaction(&run.query(catalog::TX,&[],TransactionStatus::InTransaction)?,pid)?;
+    if mode=="commit-uncertain" {
+        // Test-only CI cluster setting: controller has verified no actual
+        // standby, default commit=local. Only this real transaction waits
+        // for its impossible synchronous ack after local WAL commit.
+        run.command("SET LOCAL synchronous_commit TO on",&[],b"SET",TransactionStatus::InTransaction,false)?;
+    }
+    let final_floor=pending.floor;
+    phase(path,"locked",format!("{} {} {} {}\n",pid,xid,final_floor,expires).as_bytes())?;
+    wait_phase(path,"locked-observer",&budget)?;
+    // For the precommit transport-loss arm the independent observer
+    // must have already killed this exact captured still-active backend.
+    if mode!="precommit-loss" {run.verify_transaction(pid,xid)?;}
+    if mode=="precommit-cancel" {cancelled.store(true,Ordering::Release);}
+    let result=run.commit();
+    if mode=="precommit-cancel" {
+        if !matches!(result,Err(Error::Cancelled)) || run.lease.transaction_status()!=Some(TransactionStatus::Idle) {
+            return Err(Error::UnexpectedReply);
+        }
+        drop(run);
+        drop(pending);
+        phase(path,"cancelled-before-commit",b"ok\n")?;
+        wait_phase(path,"retired-observer",&budget)?;
+        if floor(pool)?!=0 {return Err(Error::UnexpectedReply);}
+        slot_reusable(reader,pid)?;
+        return Ok(());
+    }
+    if mode=="commit-uncertain" || mode=="precommit-loss" {
+        // Precommit-loss observer kills and waits exact PID before releasing
+        // phase; it is deliberately not COMMIT-success evidence. For the
+        // SyncRep case the observer kills only the actual committing PID
+        // after PG's local commit wait. Neither receives an actual ack.
+        if !matches!(result,Err(Error::Finish)) || run.lease.transaction_status().is_some() {
+            return Err(Error::UnexpectedReply);
+        }
+        drop(run);
+        drop(pending);
+        phase(path,"commit-no-ack",b"ok\n")?;
+        wait_phase(path,"retired-observer",&budget)?;
+        let required=if mode=="commit-uncertain" {final_floor} else {0};
+        if floor(pool)?!=required {return Err(Error::UnexpectedReply);}
+        slot_reusable(reader,pid)?;
+        return Ok(());
+    }
+    result?;
+    if run.lease.transaction_status()!=Some(TransactionStatus::Idle) || seconds()?>=expires {
+        return Err(Error::UnexpectedReply);
+    }
+    drop(run);
+    phase(path,"committed-retired",b"ok\n")?;
+    wait_phase(path,"retired-observer",&budget)?;
+    if floor(pool)?!=final_floor {return Err(Error::UnexpectedReply);}
+    match mode {
+        "late-expiry"=>{
+            // Real clock only. Final locked sample was eligible before
+            // this wait; no altered clock, observation or commit receipt.
+            while seconds()?<expires {
+                budget.remaining(false)?;
+                thread::sleep(Duration::from_millis(10));
+            }
+            if !matches!(pending.deliver(&budget)?,None) {return Err(Error::UnexpectedReply);}
+        },
+        "late-cancel"=>{
+            if seconds()?>=expires {return Err(Error::Clock);}
+            cancelled.store(true,Ordering::Release);
+            if !matches!(pending.deliver(&budget),Err(Error::Cancelled)) {return Err(Error::UnexpectedReply);}
+        },
+        _=>return Err(Error::Configuration),
+    }
+    if floor(pool)?!=final_floor {return Err(Error::UnexpectedReply);}
+    slot_reusable(reader,pid)?;
+    Ok(())
+}
+
+fn hosted()->Result<(),Error> {
+    let mode=env("FANG_A3_ADVANCED_CASE")?;
+    if !matches!(mode.as_str(),"late-expiry"|"late-cancel"|"commit-uncertain"|"precommit-loss"|"precommit-cancel"|"local-deadline") {return Err(Error::Configuration);}
+    let directory=env("FANG_A3_ADVANCED_PHASE_DIR")?;
+    let owner_path=env("FANG_A3_ADVANCED_OWNER_FILE")?;
+    let reader_path=env("FANG_A3_ADVANCED_READER_FILE")?;
+    let ca=env("FANG_A3_ADVANCED_CA")?;
+    let address="127.0.0.1:15445".parse().map_err(|_|Error::Configuration)?;
+    let owner_secret=password(owner_path.as_str())?;
+    let config=Config::new(address,"localhost",ca.as_str(),OWNER,DB,&owner_secret.bytes[..owner_secret.used]).map_err(|_|Error::Configuration)?;
+    let owner=pool(config,1,Duration::from_secs(30)).map_err(|_|Error::Configuration)?;
+    drop(owner_secret);
+    let reader_secret=password(reader_path.as_str())?;
+    let reader=StatusOwner::new(address,"localhost",ca.as_str(),&reader_secret.bytes[..reader_secret.used],key()?,1,1048576)?;
+    drop(reader_secret);
+    let token=LegacyCliToken::generate().map_err(|_|Error::Backend)?;
+    let expires=seconds()?+if mode.as_str()=="late-expiry" {25} else {300};
+    seed(&owner,&token,expires)?;
+    let result=if mode.as_str()=="local-deadline" {deadline_case(directory.as_str(),&owner,&reader,&token)}
+        else {locked_case(directory.as_str(),mode.as_str(),&owner,&reader,&token,expires)};
+    drop(reader);
+    // A final independent observer sees the actual post-veto/retirement
+    // floor and retained-charge state before any fixture cleanup. Never
+    // hide a prior case by cleanup of the next one.
+    let observed=match result {
+        Ok(())=>{
+            let flag=AtomicBool::new(false);
+            match Budget::new(Duration::from_secs(15),&flag) {
+                Ok(budget)=>phase(directory.as_str(),"action-finished",b"ok\n").and_then(|_|wait_phase(directory.as_str(),"cleanup-observer",&budget)),
+                Err(error)=>Err(error),
+            }
+        },
+        Err(error)=>Err(error),
+    };
+    let restored=cleanup(&owner);
+    observed?;
+    restored?;
+    phase(directory.as_str(),"restored",b"ok\n")
+}
+
+// The pinned normal test runner explicitly reports this row as ignored.
+// Only the exact graph-bound direct test ID under the disposable controller
+// can pass this actual PG witness. No ordinary target reports it as passed.
+#[test]
+#[ignore]
+fn actual_advanced_private_status_owner() {
+    assert!(matches!(hosted(),Ok(())));
+}

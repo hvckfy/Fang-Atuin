@@ -1,0 +1,169 @@
+name: Disposable native protected A3 status owner
+
+on:
+  pull_request:
+    paths:
+      - 'packages/atuin-protected-record-owner/**'
+      - 'packages/atuin-record-codec/**'
+      - 'packages/atuin-protected-auth-v2-schema/**'
+      - 'packages/atuin-protected-auth-flow/ci/check_logs.py'
+      - 'packages/atuin-postgres-schema/fixtures/upstream-ledger.json'
+      - 'fixtures/sqlx-oracle/**'
+      - '.github/workflows/protected-record-owner.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/atuin-protected-record-owner/**'
+      - 'packages/atuin-record-codec/**'
+      - 'packages/atuin-protected-auth-v2-schema/**'
+      - 'packages/atuin-protected-auth-flow/ci/check_logs.py'
+      - 'packages/atuin-postgres-schema/fixtures/upstream-ledger.json'
+      - 'fixtures/sqlx-oracle/**'
+      - '.github/workflows/protected-record-owner.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: protected-record-owner-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  status-owner:
+    # Hosted and same repository owner-controlled source only. No
+    # pull_request_target, user-managed machine, production or secrets.
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+       github.ref == 'refs/heads/main')
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [isolated, system]
+        part: [positive, mutations]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      ATUIN_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      ATUIN_BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+      MODE: ${{ matrix.provider }}
+      PART: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: hvckfy/Rattle-Fang
+          ref: 1d9f740dca1430ea5ce5086a0c7fe2598274ce6e
+          path: fang-reference
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        if: matrix.part == 'positive'
+        with:
+          repository: atuinsh/atuin
+          ref: d57805f70157da858c3d7fb6644315cc7720f1dc
+          path: atuin-reference
+          persist-credentials: false
+      - name: Check exact immutable source roots
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$ATUIN_HEAD"
+          test "$(git -C fang-reference rev-parse HEAD)" = 1d9f740dca1430ea5ce5086a0c7fe2598274ce6e
+          test "$(git -C fang-reference rev-parse HEAD^{tree})" = a5d1b89ca3440a4740a3581afc2e43d5f0dfd74d
+          test -z "$(git -C fang-reference diff --name-only HEAD --)"
+          python3 -I -B packages/atuin-protected-record-owner/ci/source_identity.py \
+            --workspace "$GITHUB_WORKSPACE" --verified-fang-source "$GITHUB_WORKSPACE/fang-reference"
+          if [[ "$PART" == positive ]]; then
+            test "$(git -C atuin-reference rev-parse HEAD)" = d57805f70157da858c3d7fb6644315cc7720f1dc
+            test "$(git -C atuin-reference hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
+          fi
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - name: Restore standard library proofs from the existing trusted cache
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('packages/atuin-protected-record-owner/.bazelversion') }}
+      - name: Reuse checked standard library proof cache without candidate publication
+        if: github.event_name == 'pull_request'
+        run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
+      - name: Existing pinned conditional/system OpenSSL setup (CI only)
+        run: bash fang-reference/packages/fang-tls-openssl/ci/install-openssl.sh
+      - name: Actual exact native, source, conditional proof and selected disposable evidence
+        id: scope
+        run: |
+          set -euo pipefail
+          export FANG_SOURCE_ROOT="$GITHUB_WORKSPACE/fang-reference"
+          python3 -I -B packages/atuin-protected-record-owner/ci/check_hosted.py "$PART" "$MODE"
+      - name: Remove only this run's exact disposable database and private state
+        id: cleanup
+        if: ${{ always() && matrix.part == 'positive' }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/fang-a3-empty-catalogue"
+          cleanup_ok=true
+          local_docker() {
+            if test -L "$dir" || test -L "$dir/tool-home" || test -L "$dir/docker-config"; then return 1; fi
+            env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$dir/tool-home" \
+              DOCKER_CONFIG="$dir/docker-config" DOCKER_HOST=unix:///var/run/docker.sock \
+              LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC docker "$@"
+          }
+          if test -f "$dir/pg.cid" && test ! -L "$dir/pg.cid"; then
+            if cid="$(cat "$dir/pg.cid")" && [[ "$cid" =~ ^[0-9a-f]{64}$ ]] &&
+               test "$(local_docker inspect --format '{{.Id}} {{.Name}} {{.Config.Image}} {{index .Config.Labels "io.fang.atuin.a3"}}' "$cid" 2>/dev/null)" = "$cid /fang-atuin-a3-catalogue-pg postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3 $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"; then
+              local_docker rm -f "$cid" >/dev/null 2>&1 || cleanup_ok=false
+            else
+              cleanup_ok=false
+            fi
+          fi
+          # Missing CID does not authorize removal of an unknown container.
+          # The exact reserved name must nevertheless be absent.
+          if names="$(local_docker container ls -a --format '{{.Names}}' 2>/dev/null)"; then
+            if printf '%s\n' "$names" | grep -Fx 'fang-atuin-a3-catalogue-pg' >/dev/null; then cleanup_ok=false; fi
+          else
+            cleanup_ok=false
+          fi
+          if test -d "$dir" && test ! -L "$dir"; then env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin sudo rm -rf -- "$dir" || cleanup_ok=false; fi
+          test ! -e "$dir" && test ! -L "$dir" || cleanup_ok=false
+          verified="$RUNNER_TEMP/fang-a3-native-verified"
+          if test -L "$verified"; then
+            cleanup_ok=false
+          elif test -d "$verified"; then
+            for name in status_owner_fixture protected_record_owner_test_harness; do
+              if test -L "$verified/$name"; then cleanup_ok=false; fi
+              if test -f "$verified/$name" && test ! -L "$verified/$name"; then rm -- "$verified/$name" || cleanup_ok=false; fi
+            done
+            rmdir -- "$verified" || cleanup_ok=false
+          fi
+          test ! -e "$verified" && test ! -L "$verified" || cleanup_ok=false
+          test "$cleanup_ok" = true
+      - name: Retain sanitized source, native and proof evidence
+        if: ${{ !cancelled() && steps.scope.outcome != 'skipped' && steps.scope.outcome != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: atuin-a3-status-owner-${{ matrix.provider }}-${{ matrix.part }}-${{ github.run_attempt }}-evidence
+          path: ${{ runner.temp }}/atuin-protected-record-owner-${{ matrix.provider }}-${{ matrix.part }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Retain exact sanitized PG and native receipts only after cleanup
+        if: ${{ !cancelled() && matrix.part == 'positive' && steps.scope.outcome == 'success' && steps.cleanup.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: atuin-a3-status-owner-${{ matrix.provider }}-${{ github.run_attempt }}-postgres
+          path: |
+            ${{ runner.temp }}/fang-a3-empty-catalogue-evidence/report.json
+            ${{ runner.temp }}/fang-a3-empty-catalogue-evidence/native-report.json
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-positive_bigint-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-same_scope-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-same_number-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-issuance_limit-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-ordered_floor-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-status_count-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-body_limit-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-pool_capacity-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as policy-byte_before-default_tactic

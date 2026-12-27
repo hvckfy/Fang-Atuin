@@ -1,0 +1,73 @@
+#![dialect(Rust)]
+
+//! Optional standalone, exact disposable A3 protected record status owner.
+//! Not production startup, an HTTP route, generalized installer, auth
+//! principal or a proof of PG/TLS authenticity. The operator owns the
+//! dedicated role credentials and cooperating maintenance/account protocol.
+mod catalog;
+mod policy;
+mod decode;
+mod run;
+#[cfg(test)]
+mod tests;
+
+use atuin_record_codec::RecordDocumentLimit;
+use fang_api_auth::{LegacyCliToken, LegacyCliTokenKey};
+use fang_postgres_secure::{Config,Pool,pool,pool_extended};
+use fang_session_store::{DigestSelector,KeyId};
+use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+use run::{Budget,Run};
+
+/// Static categories only; no role/SQL/credentials/digest/row/driver text.
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+pub enum Error { Configuration, Deadline, Cancelled, Clock, Backend, Identity, LockBusy, UnexpectedReply,
+    Catalogue, Marker, Refused, Output, Finish }
+
+/// One immutable exact fixture profile. The actual operation always owns
+/// its secure lease; neither construction nor a historical observation
+/// grants permission. Only an owned status document can leave on success.
+pub struct StatusOwner {
+    pool:Pool,
+    key:LegacyCliTokenKey,
+    key_id:KeyId,
+    operator_limit:usize,
+}
+
+impl StatusOwner {
+    pub fn new(address:SocketAddr,identity:&str,ca_file:&str,role_password:&[u8],
+        key:LegacyCliTokenKey,capacity:usize,operator_limit:usize)->Result<Self,Error> {
+        let expected:SocketAddr="127.0.0.1:15445".parse().map_err(|_|Error::Configuration)?;
+        if address!=expected || identity!="localhost" || !policy::pool_capacity(capacity)
+            || !policy::body_limit(operator_limit,operator_limit) {
+            return Err(Error::Configuration);
+        }
+        let key_id=KeyId::new(catalog::KEY_ID).ok_or(Error::Configuration)?;
+        let config=Config::new(address,identity,ca_file,catalog::ROLE,catalog::DATABASE,role_password)
+            .map_err(|_|Error::Configuration)?;
+        let pool=if capacity<=fang_postgres::MAX_CONNECTIONS {
+            pool(config,capacity,Duration::from_secs(60))
+        } else {
+            pool_extended(config,capacity,Duration::from_secs(60))
+        }.map_err(|_|Error::Configuration)?;
+        Ok(Self{pool,key,key_id,operator_limit})
+    }
+
+    /// The fixed status operation accepts no user ID, SQL, fabricated
+    /// observations or reusable authorization. The caller must keep a sampled
+    /// cancellation flag sticky once set for this request. A bounded local
+    /// deadline/retired transport does not promise immediate backend cancellation.
+    /// Missing/ineligible returns
+    /// None; abnormal refusal is redacted. Never replay a failed request.
+    pub fn status(&self,bearer:&LegacyCliToken,requested_limit:usize,timeout:Duration,
+        cancelled:&AtomicBool)->Result<Option<Vec<u8>>,Error> {
+        if !policy::body_limit(requested_limit,self.operator_limit) {return Err(Error::Configuration);}
+        let limit=RecordDocumentLimit::new(requested_limit).map_err(|_|Error::Configuration)?;
+        let budget=Budget::new(timeout,cancelled)?;
+        let digest=self.key.digest(bearer).map_err(|_|Error::Backend)?;
+        let selector=DigestSelector::legacy_cli(&digest,self.key_id);
+        let lease=self.pool.checkout(budget.remaining(false)?).map_err(run::pg_error)?;
+        Run::new(lease,&budget).operate(&selector,limit)
+    }
+}

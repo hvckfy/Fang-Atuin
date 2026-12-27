@@ -1,0 +1,263 @@
+#![dialect(Rust)]
+
+// Private concrete transaction owner. The public action accepts no lease,
+// query, scope, driver reply, clock value or historical observation.
+use atuin_record_codec::RecordDocumentLimit;
+use fang_postgres::{Parameter, QueryResult, SessionLease, TransactionStatus};
+use fang_postgres_secure::SecureTransport;
+use fang_session_store::{AccountScope,ClockObservation,CredentialStamp,DigestSelector,KeyId,Profile,
+    StoredSessionObservation};
+use std::sync::atomic::{AtomicBool,Ordering};
+use std::time::{Duration,Instant,UNIX_EPOCH};
+use super::{catalog,decode,policy,Error};
+
+pub(super) struct Budget<'a> {
+    start:Instant,
+    limit:Duration,
+    cancelled:&'a AtomicBool,
+}
+impl<'a> Budget<'a> {
+    pub(super) fn new(limit:Duration,cancelled:&'a AtomicBool)->Result<Self,Error> {
+        if limit==Duration::ZERO || limit>Duration::from_secs(60) {return Err(Error::Deadline);}
+        if cancelled.load(Ordering::Acquire) {return Err(Error::Cancelled);}
+        let start=Instant::try_now().map_err(|_|Error::Clock)?;
+        Ok(Self{start,limit,cancelled})
+    }
+    pub(super) fn remaining(&self,cleanup:bool)->Result<Duration,Error> {
+        if !cleanup && self.cancelled.load(Ordering::Acquire) {return Err(Error::Cancelled);}
+        let now=Instant::try_now().map_err(|_|Error::Clock)?;
+        let elapsed=now.checked_duration_since(self.start).ok_or(Error::Clock)?;
+        if elapsed>=self.limit {return Err(Error::Deadline);}
+        Ok(self.limit-elapsed)
+    }
+}
+
+pub(super) fn pg_error(error:fang_postgres::Error)->Error {
+    match error {
+        fang_postgres::Error::Timeout=>Error::Deadline,
+        fang_postgres::Error::Database(code) if code==*b"55P03"=>Error::LockBusy,
+        _=>Error::Backend,
+    }
+}
+
+fn actual_clock(scope:AccountScope,floor:i64)->Result<ClockObservation,Error> {
+    let now=UNIX_EPOCH.try_elapsed().map_err(|_|Error::Clock)?.as_secs();
+    if floor<0 || !policy::ordered_floor(now,floor as u64) {return Err(Error::Clock);}
+    ClockObservation::from_sample(scope,now,floor).ok_or(Error::Clock)
+}
+
+pub(super) struct Run<'p,'b,'c> {
+    lease:SessionLease<'p,SecureTransport>,
+    budget:&'b Budget<'c>,
+}
+
+enum Pending { Missing, Denied, Status(PendingStatus) }
+
+/// Not a grant. Only the private successful action can form this candidate;
+/// the caller of Run must have actual COMMIT/Idle and retire its held lease
+/// before running the final read-only delivery veto.
+struct PendingStatus {
+    body:Vec<u8>,
+    observation:StoredSessionObservation,
+    scope:AccountScope,
+    stamp:CredentialStamp,
+    key_id:KeyId,
+    floor:i64,
+}
+
+impl PendingStatus {
+    fn deliver(self,budget:&Budget<'_>)->Result<Option<Vec<u8>>,Error> {
+        budget.remaining(false)?;
+        // Last floor was acknowledged by the actual committed transaction.
+        // This is a delivery veto, not reauthorization after unlock. No CAS,
+        // new database statement, retry, refund or network-delivery promise.
+        let clock=actual_clock(self.scope,self.floor)?;
+        let eligible=self.observation.eligible_at(&self.stamp,&clock,Profile::LegacyCliV1,self.key_id);
+        budget.remaining(false)?;
+        if !eligible {return Ok(None);}
+        Ok(Some(self.body))
+    }
+}
+
+impl<'p,'b,'c> Run<'p,'b,'c> {
+    pub(super) fn new(lease:SessionLease<'p,SecureTransport>,budget:&'b Budget<'c>)->Self {
+        Self{lease,budget}
+    }
+
+    // Consumes the single actual Run. No private Pending value or commit
+    // helper is exposed even to the public owner module; only an owned
+    // document after exact terminal/retirement can leave this operation.
+    pub(super) fn operate(mut self,selector:&DigestSelector<'_>,limit:RecordDocumentLimit)->Result<Option<Vec<u8>>,Error> {
+        let pending=match self.execute(selector,limit) {
+            Ok(pending)=>pending,
+            Err(error)=>{
+                self.rollback_known()?;
+                return Err(error);
+            },
+        };
+        let budget=self.budget;
+        match pending {
+            Pending::Missing=>{
+                self.rollback_known()?;
+                drop(self);
+                budget.remaining(false)?;
+                Ok(None)
+            },
+            Pending::Denied=>{
+                self.commit()?;
+                drop(self);
+                budget.remaining(false)?;
+                Ok(None)
+            },
+            Pending::Status(pending)=>{
+                self.commit()?;
+                drop(self);
+                pending.deliver(budget)
+            },
+        }
+    }
+
+    fn query(&mut self,sql:&str,params:&[Parameter<'_>],state:TransactionStatus)->Result<QueryResult,Error> {
+        let timeout=self.budget.remaining(false)?;
+        let reply=self.lease.query_with_timeout(sql,params,timeout).map_err(pg_error)?;
+        if self.lease.transaction_status()!=Some(state) {return Err(Error::UnexpectedReply);}
+        self.budget.remaining(false)?;
+        Ok(reply)
+    }
+
+    fn command(&mut self,sql:&str,params:&[Parameter<'_>],tag:&[u8],state:TransactionStatus,
+        cleanup:bool)->Result<(),Error> {
+        let timeout=self.budget.remaining(cleanup)?;
+        let reply=self.lease.query_command_with_timeout(sql,params,tag,state,timeout).map_err(pg_error)?;
+        if self.lease.transaction_status()!=Some(state) || reply.status!=state || reply.command.as_slice()!=tag {
+            return Err(Error::UnexpectedReply);
+        }
+        self.budget.remaining(cleanup)?;
+        Ok(())
+    }
+
+    fn admit(&mut self)->Result<(i32,u64),Error> {
+        if self.lease.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::Identity);}
+        decode::identity(&self.query(catalog::IDENTITY,&[],TransactionStatus::Idle)?)?;
+        let pid=decode::pid(&self.query(catalog::PID,&[],TransactionStatus::Idle)?)?;
+        self.command("BEGIN",&[],b"BEGIN",TransactionStatus::InTransaction,false)?;
+        self.command("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE",&[],b"SET",TransactionStatus::InTransaction,false)?;
+        self.command("SET LOCAL search_path TO pg_catalog",&[],b"SET",TransactionStatus::InTransaction,false)?;
+        self.command("SET LOCAL row_security TO off",&[],b"SET",TransactionStatus::InTransaction,false)?;
+        decode::settings(&self.query(catalog::SETTINGS,&[],TransactionStatus::InTransaction)?)?;
+        let xid=decode::transaction(&self.query(catalog::TX,&[],TransactionStatus::InTransaction)?,pid)?;
+        decode::lock(&self.query(catalog::LOCK,&[Parameter::I64(catalog::LOCK_KEY)],TransactionStatus::InTransaction)?)?;
+        decode::catalogue(&self.query(catalog::CATALOG,&[],TransactionStatus::InTransaction)?)?;
+        decode::marker(&self.query(catalog::MARKER,&[],TransactionStatus::InTransaction)?)?;
+        self.verify_transaction(pid,xid)?;
+        Ok((pid,xid))
+    }
+
+    fn verify_transaction(&mut self,pid:i32,xid:u64)->Result<(),Error> {
+        let current=decode::transaction(&self.query(catalog::TX,&[],TransactionStatus::InTransaction)?,pid)?;
+        if !policy::same_number(current,xid) {return Err(Error::Identity);}
+        Ok(())
+    }
+
+    fn account(&mut self,scope:AccountScope)->Result<decode::LockedAccount,Error> {
+        let row=self.query(catalog::ACCOUNT,&[Parameter::I64(scope.tenant()),Parameter::I64(scope.account())],
+            TransactionStatus::InTransaction)?;
+        decode::account(&row,scope)
+    }
+
+    fn binding(&mut self,scope:AccountScope)->Result<i64,Error> {
+        decode::binding(&self.query(catalog::BINDING,&[Parameter::I64(scope.tenant()),
+            Parameter::I64(scope.account())],TransactionStatus::InTransaction)?,scope)
+    }
+
+    fn projected(&mut self,selector:&DigestSelector<'_>,scope:&AccountScope)->Result<Option<decode::FinalSession>,Error> {
+        let [profile,key,digest]=selector.postgres_parameters();
+        let reply=self.query(catalog::FINAL,&[profile,key,digest,Parameter::I64(scope.tenant()),
+            Parameter::I64(scope.account())],TransactionStatus::InTransaction)?;
+        decode::projected(&reply,selector,scope)
+    }
+
+    fn advance_floor(&mut self,locked:&mut decode::LockedAccount)->Result<ClockObservation,Error> {
+        self.budget.remaining(false)?;
+        let clock=actual_clock(locked.scope,locked.floor)?;
+        let next=clock.prospective_floor();
+        self.command(catalog::FLOOR,&[Parameter::I64(next),Parameter::I64(locked.scope.tenant()),
+            Parameter::I64(locked.scope.account()),Parameter::I64(locked.floor),Parameter::I64(locked.epoch),
+            Parameter::I64(locked.revision)],b"UPDATE 1",TransactionStatus::InTransaction,false)?;
+        locked.floor=next;
+        Ok(clock)
+    }
+
+    fn execute(&mut self,selector:&DigestSelector<'_>,limit:RecordDocumentLimit)->Result<Pending,Error> {
+        if selector.profile()!=Profile::LegacyCliV1 || selector.key_id().as_bigint()!=catalog::KEY_ID {
+            return Err(Error::Refused);
+        }
+        let (pid,xid)=self.admit()?;
+        let [profile,key,digest]=selector.postgres_parameters();
+        let hint=self.query(catalog::HINT,&[profile,key,digest,Parameter::I64(catalog::TENANT)],
+            TransactionStatus::InTransaction)?;
+        let Some(scope)=decode::hint(&hint,catalog::TENANT)? else {return Ok(Pending::Missing);};
+        // Actual account FOR UPDATE; only this row is locked, not users
+        // or binding. All cooperating A3 writers must take this lock.
+        let mut locked=self.account(scope)?;
+        let Some(initial)=self.projected(selector,&scope)? else {return Ok(Pending::Missing);};
+        let user=self.binding(scope)?;
+        let clock=self.advance_floor(&mut locked)?;
+        if !initial.observation.eligible_at(&locked.stamp,&clock,Profile::LegacyCliV1,selector.key_id()) {
+            self.verify_transaction(pid,xid)?;
+            return Ok(Pending::Denied);
+        }
+        let reply=self.query(catalog::STATUS,&[Parameter::I64(user),Parameter::I64(129)],TransactionStatus::InTransaction)?;
+        let body=decode::status_body(&reply,user,limit)?;
+        // No body can leave this private owner until the final locked
+        // validation, actual commit, retirement and postcommit clock veto.
+        self.verify_transaction(pid,xid)?;
+        let observed=self.account(scope)?;
+        if !decode::same_account(&locked,&observed) || !policy::same_number(user as u64,self.binding(scope)? as u64) {
+            return Err(Error::Refused);
+        }
+        decode::marker(&self.query(catalog::MARKER,&[],TransactionStatus::InTransaction)?)?;
+        let Some(final_session)=self.projected(selector,&scope)? else {return Err(Error::Refused);};
+        if !initial.same_lifecycle(&final_session) {return Err(Error::Refused);}
+        let clock=self.advance_floor(&mut locked)?;
+        self.verify_transaction(pid,xid)?;
+        if !final_session.observation.eligible_at(&locked.stamp,&clock,Profile::LegacyCliV1,selector.key_id()) {
+            return Ok(Pending::Denied);
+        }
+        Ok(Pending::Status(PendingStatus{body,observation:final_session.observation,
+            scope,stamp:locked.stamp,key_id:selector.key_id(),floor:locked.floor}))
+    }
+
+    fn rollback_known(&mut self)->Result<(),Error> {
+        match self.lease.transaction_status() {
+            Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>
+                self.command("ROLLBACK",&[],b"ROLLBACK",TransactionStatus::Idle,true).map_err(|_|Error::Finish),
+            Some(TransactionStatus::Idle)=>Ok(()),
+            None=>Err(Error::Finish),
+        }
+    }
+
+    fn commit(&mut self)->Result<(),Error> {
+        let timeout=match self.budget.remaining(false) {
+            Ok(value)=>value,
+            Err(error)=>{
+                // COMMIT not attempted: synchronized rollback is allowed
+                // only within the original remaining cleanup budget.
+                self.rollback_known()?;
+                return Err(error);
+            },
+        };
+        // Any actual failed declared COMMIT closes the transport. Do not
+        // retry/compensate or allocate a second cleanup command budget.
+        let reply=self.lease.query_command_with_timeout("COMMIT",&[],b"COMMIT",TransactionStatus::Idle,timeout)
+            .map_err(|_|Error::Finish)?;
+        if self.lease.transaction_status()!=Some(TransactionStatus::Idle) || reply.status!=TransactionStatus::Idle
+            || reply.command.as_slice()!=b"COMMIT" {return Err(Error::Finish);}
+        // After acknowledgement, cancellation/expiry is a delivery veto,
+        // not an indication that the transaction did not commit.
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod hosted;
