@@ -106,15 +106,30 @@ has a fixed timeout and checks the captured output size after capture;
 it does not enforce the streaming ceiling. These checks do not claim a
 universal census or retirement of every possible descendant process.
 Once created, the gate's private scratch root is checked for its exact
-owned directory identity, removed and verified absent on its cleanup
-path, and the checked-out tracked source is revalidated. Cleanup failure
-refuses acceptance; the success receipt is written only after cleanup.
-Raw graph/command output remains in memory, is never retained in an
-artifact, and is never echoed. The artifact has only hashed bounded
-output receipts, scoped relative graph roles/IDs, source/product
-identities, fixed named case outcomes and cleanup status. A refusal
-reports only a fixed stage and typed fixed scope; unrelated compiler or
-test errors cannot satisfy the scoped proof rejection.
+owned directory identity. Bazel 9.3.1 normally writes read-only action
+outputs, including selected proof tree directories. Only on the cleanup
+path, a bounded descriptor-relative walk checks the current owner,
+exact directory identity, device, and Linux mount identity, without
+following symlinks. It adds only the missing owner write bit on checked
+owned directories, preserving every other permission and never changing
+file permissions. A harmless sibling control verifies that
+an alias is not followed; the wrong root identity and read-only owned
+directory controls also run in the same disposable scratch. Removal
+uses the existing descriptor-safe rmtree facility, then verifies exact
+absence and revalidates the checked-out tracked source. This is scoped
+to the isolated trusted runner, not adversarial concurrent filesystem
+writers. No mode or output change is made during evidence admission.
+Cleanup failure refuses acceptance; the success receipt is written only
+after cleanup. An ordinary primary refusal is recorded before cleanup; cleanup has its
+own refusal record, so its final stage cannot replace the primary record. The physical source and physical product substages retain
+only a fixed coarse predicate/category, source or product role, bounded
+position and finite file kind/read-cap relation where observed, never
+path names, raw size or unknown exception text. Raw graph/command output
+remains in memory, is never retained in an artifact, and is never echoed.
+The artifact has only hashed bounded output receipts, scoped relative
+graph roles/IDs, source/product identities, fixed named case outcomes
+and cleanup status. The refusal diagnostics do not admit unrelated
+compiler or test errors as scoped proof rejection.
 
 Independent source review and actual hosted original artifact/job
 verification at the exact proposed head are both mandatory. This is a
