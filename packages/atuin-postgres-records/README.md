@@ -217,3 +217,31 @@ unchanged. These conditions are absent from the actual pinned dependency
 BUILDs. The diagnostic controls preserve the exact declared contract
 producer and checked-logic association; they do not constitute a
 recursive contract-source or compiler-bootstrap audit.
+
+### Ordinary Stage 3 record-page composition candidate
+
+A separate fixture-only phase after the original PostgreSQL fixtures proposes
+201 small synthetic records on the existing disposable loopback PG17.6
+backend. It composes the already merged decoded next-query profile with the
+existing direct and scoped encoded page calls and the actual record codec:
+100/100/1 records for explicit starts 0, 100 and 200, then an independent
+empty-tail read at 201. This checks exact order and every typed field, exact
+direct/scoped byte equality and exact equality to the record codec's canonical
+re-encoding of each decoded page. Each
+single-record canonical encoding must fit the documented 10,484-byte object
+ceiling (100 objects plus brackets/commas fit within 1 MiB); the actual page
+length must equal the sum of those object lengths and delimiters. All
+original fixture commands remain; the existing independent snapshot of
+selected expanded-page store rows for the two fixed fixture users must remain
+unchanged across the separate read-only phase. It does not cover all store
+or fixture rows.
+
+The existing 100-count and explicit 1 MiB profile and original 64-row/64 KiB
+defaults are unchanged. No new production runtime path, application write operation,
+authentication, user authority, capability, HTTP route, client protocol or
+dependency is added. Only the disposable fixture seeds synthetic rows.
+This is package composition, not the unchanged stock client's actual 201
+encrypted-record workload, comparison or Stage 3 benchmark. Stock-to-Fang
+integration and issues #2, #3 and #7 remain open. Fresh independent source
+review and exact hosted package verification are required; no new result is
+claimed.

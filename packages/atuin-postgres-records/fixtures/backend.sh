@@ -117,3 +117,20 @@ latin1_before="$(latin1_sql -Atc "$snapshot")"
 test "$(latin1_sql -Atc "$snapshot")" = "$latin1_before"
 sql -c "DROP DATABASE fang_records_latin1"
 echo "Independent LATIN1 server fixture and non-UTF8 client retirement passed with unchanged synthetic rows"
+
+# Separate ordinary read-composition phase, after all original fixtures.
+# Fixed synthetic rows only; no application write or stock upload claim.
+sql <<'SQL'
+INSERT INTO public.store(id,client_id,host,idx,timestamp,version,tag,data,cek,user_id)
+SELECT ('33000000-0000-0000-0000-'||lpad(pg_catalog.to_hex(i+1),12,'0'))::uuid,
+       ('43000000-0000-0000-0000-'||lpad(pg_catalog.to_hex(i+1),12,'0'))::uuid,
+       '00000000-0000-0000-0000-000000000009'::uuid, i, 9007199254740993,
+       'Legacy','common-page',repeat('x',1024)||chr(10)||chr(34)||chr(1)||'é','{"opaque":"x"}',110
+FROM generate_series(0,200) AS i;
+SQL
+test "$(sql -Atc "SELECT count(*) FROM public.store WHERE user_id=110 AND tag='common-page'")" = 201
+common_before="$(sql -Atc "$snapshot")"
+[[ "$common_before" =~ ^[0-9a-f]{64}$ ]]
+"$fixture" common-pages
+test "$(sql -Atc "$snapshot")" = "$common_before"
+echo "Ordinary read-composition fixture preserved selected expanded-page rows"
