@@ -151,5 +151,6 @@ Protected stock-client correctness must verify intentional fresh-token,
 expiry/revocation and password-change re-login differences. Never reproduce
 recoverable production token storage to obtain benchmark parity.
 
-Source-only proposal awaiting independent review and actual hosted CI;
-there is no claim of executed stock-client compatibility yet.
+Merged [#48](https://github.com/hvckfy/Fang-Atuin/pull/48), exact head `a80c693518af9678c781be0bfc5cb54713c539c6`, completed [original Atuin stock-client reference](https://github.com/hvckfy/Fang-Atuin/actions/runs/51965173398) and [ordinary CI](https://github.com/hvckfy/Fang-Atuin/actions/runs/51965173329) successfully. This is historical **stock-only** reference workflow evidence: no Fang-Atuin client sync, integrated route, or comparative performance result.
+
+The fixture's outputs remain synthetic and its scope is stock reference only. The actual two-client Fang-Atuin integration and Stage 3 benchmark remain separate acceptance gates in [#7](https://github.com/hvckfy/Fang-Atuin/issues/7).

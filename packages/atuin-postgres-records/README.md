@@ -32,7 +32,7 @@ The initial explicit-profile head `b2f11c499a16404c563217342e3d4863ece404ec` pas
 
 ## Scoped read-only repository candidate (stage-3 prerequisite)
 
-The independently pinned record reader now selects the existing merged Fang [#512](https://github.com/hvckfy/Rattle-Fang/pull/512), exact `193127579895f396ef7e106dc21645934f370add`, replacing only its previous `0fbff190e7d5467b26b9a2769f5cf5106a9a9961` PostgreSQL override. The record-codec and JSON/UUID pins, standalone/root HTTP, PostgreSQL schema/native-migrations and optional secure-startup six-module/provider pins remain byte-identical. No new dependency family, FFI, provider, schema or SQL statement is introduced. This is a separate read-only composition slice, not an actual secure listener change.
+At the historical #38 read-only slice, the independently pinned record reader selected the existing merged Fang [#512](https://github.com/hvckfy/Rattle-Fang/pull/512), exact `193127579895f396ef7e106dc21645934f370add`, replacing only its previous `0fbff190e7d5467b26b9a2769f5cf5106a9a9961` PostgreSQL override. The record-codec and JSON/UUID pins, standalone/root HTTP, PostgreSQL schema/native-migrations and optional secure-startup six-module/provider pins remain byte-identical. No new dependency family, FFI, provider, schema or SQL statement is introduced. This is a separate read-only composition slice, not an actual secure listener change.
 
 The original public `next_records`, `series_tails`, `next_records_json`, `add_records` and `reset_store` signatures and owner/session behavior remain unchanged. The new `next_records_scoped`, `series_tails_scoped` and `next_records_json_scoped` accept a borrowed `&mut S: fang_postgres::SessionOperations`: the actual caller-owned Session or its exclusive SessionLease, not the underlying socket or pool owner. They use the existing fixed SQL, typed bind, trusted-read scope, row/metadata/encoding checks, and 64/128/explicit 100 and 1 MiB bounds. `ScopedReadTimeout::from_millis` requires 1–60,000 whole milliseconds, proven by the new production-linked scalar comparison; it sets every individual database operation deadline, not a whole-page/total transaction limit or lease checkout deadline.
 
@@ -40,9 +40,9 @@ Strict exact command calls require terminal NoData, exact BEGIN and SET tags wit
 
 Hosted verification adds four actual native scripted-peer groups: timeout boundaries and fail-before-SQL, strict wrong-tag/zero-column RowDescription versus NoData, metadata refusal without payload and ordinary SQL error cleanup, output only after exact rollback, and a one-slot real SessionPool with actual failed repository rollback/closed lease remaining charged until disposal and replacement succeeds. The existing disposable PG17.6 fixture additionally instantiates the same generic function for a real direct Session and exclusive loopback test lease, checks exact old/direct/lease owned result equality, real 100-row JSON, tenant and field/byte refusals, RLS error rollback, session settings, saturation, release/reset and same PID reuse. An actual invalid-client-encoding query retires a separate leased transport; the repository rejects reuse, charge remains until drop, and a fresh backend PID returns correct data. These are isolated synthetic loopback tests, not actual TLS/SCRAM service composition or a production database. The independent database row digest remains unchanged.
 
-All original 22 reader/write/reset/page bound mutations are retained; add four named timeout-bound dual-owner defects, one equivalent timeout comparison, exact separately counted `found 1 error` per actual production/test owner with a single terminal Exit 1 build-failure summary, and finite malformed log controls. Both equivalent comparisons and byte-restored original now require the successful theorem build and an uncached actual native reader test; mutation and positive source bytes are read back before and after the relevant action. The dedicated workflow retains existing verdict checks and additionally binds ten selected local source/proof/typing/contract/test/fixture verdict actions, actual unique compiler Genrule/source and core/Linux checked-logic/hash maker/input IDs from the pinned rules, all exact named/direct standard and package contract/interface inputs and same-producer side outputs, exact local AnTT selector-to-declared-source bijection (the library and real read-fixture theorem inherit the sole proof file; the plain harness and nonconsuming roles do not), restricted own-output selectors, no added axioms/no fallback, explicit absence of a declared native ledger and refusal of any unexpected ledger or symlink. Retain only sanitized checked relative IDs/paths and argument/source/graph hashes, never raw arguments/environment. No claim of whole repository, pool, PostgreSQL or cryptographic correctness. Fresh hosted results required.
+All original 22 reader/write/reset/page bound mutations are retained; add four named timeout-bound dual-owner defects, one equivalent timeout comparison, exact separately counted `found 1 error` per actual production/test owner with a single terminal Exit 1 build-failure summary, and finite malformed log controls. Both equivalent comparisons and byte-restored original now require the successful theorem build and an uncached actual native reader test; mutation and positive source bytes are read back before and after the relevant action. The dedicated workflow retains existing verdict checks and additionally binds ten selected local source/proof/typing/contract/test/fixture verdict actions, actual unique compiler Genrule/source and core/Linux checked-logic/hash maker/input IDs from the pinned rules, all exact named/direct standard and package contract/interface inputs and same-producer side outputs, exact local AnTT selector-to-declared-source bijection (the library and real read-fixture theorem inherit the sole proof file; the plain harness and nonconsuming roles do not), restricted own-output selectors, no added axioms/no fallback, explicit absence of a declared native ledger and refusal of any unexpected ledger or symlink. Retain only sanitized checked relative IDs/paths and argument/source/graph hashes, never raw arguments/environment. No claim of whole repository, pool, PostgreSQL or cryptographic correctness. Merged [#38](https://github.com/hvckfy/Fang-Atuin/pull/38), exact head `36ee8e30d8ca53c8ad8405777537eb4415084ce7`, completed [PostgreSQL typed record reads](https://github.com/hvckfy/Fang-Atuin/actions/runs/51727822576) and [ordinary CI](https://github.com/hvckfy/Fang-Atuin/actions/runs/51727822645) successfully. These are historical package-level workflow results; later revisions require their own checks.
 
-Write/reset still use their original standalone Session<T> paths. They cannot be generalized simply by changing the trait parameter: ordinary `query(\"COMMIT\", ...)` would bypass the merged lease's strict failed-COMMIT retirement, and an owned source must supply/validate UUIDs before checkout. A separate slice must use strict declared COMMIT/rollback, exact command/no-data states and no automatic replay, keeping failed charge until disposal. Secure-startup's retained service role and six existing provider pins must be aligned separately with actual typed operations and both provider-mode acceptance, without exposing raw `SessionLease`, adding new FFI or holding a lease during credential work. No account/session implementation, authentication route or capability/benchmark claim is established here; #3/#4/#7 remain open.
+At the historical #38 cut, write/reset still used their original standalone Session<T> paths. The subsequent #39 added the scoped methods described below. They cannot be generalized simply by changing the trait parameter: ordinary `query(\"COMMIT\", ...)` would bypass the merged lease's strict failed-COMMIT retirement, and an owned source must supply/validate UUIDs before checkout. A separate slice must use strict declared COMMIT/rollback, exact command/no-data states and no automatic replay, keeping failed charge until disposal. Secure-startup's retained service role and six existing provider pins must be aligned separately with actual typed operations and both provider-mode acceptance, without exposing raw `SessionLease`, adding new FFI or holding a lease during credential work. No account/session implementation, authentication route or capability/benchmark claim is established here; #3/#4/#7 remain open.
 
 ## Proposed verification
 
@@ -119,18 +119,17 @@ or force an already-started COMMIT to roll back. Never automatically replay.
 Discard the owner on Finish or CommitUnknown even if a direct session
 reports Idle; a concrete pooled owner remains charged until disposed.
 
-Legacy direct write/reset and scoped read remain unchanged. The new
-candidate pins the merged Fang #522 commit
+Legacy direct write/reset and scoped read remain unchanged. The historical
+merged #39 slice pins the merged Fang #522 commit
 `ba9374a4cc07d65de61f8b5d3fa1ba6a73e1d8b8` (tree `474640d90b3fd87a8463c6fb48fe722f437591c9`).
 The core Fang and UUID pins remain unchanged, as do the other optional
 consumer roots. The original source candidate and the final merged driver
-have byte-identical contents for all 32 tracked package files. Fresh hosted
-native, proof/mutation, exact graph, independent fixture and disposable
-PostgreSQL gates are still required; no result for this consumer is asserted. No new route, authentication,
+have byte-identical contents for all 32 tracked package files. The native, proof/mutation, exact graph, independent fixture and disposable
+PostgreSQL gates were requirements for that slice. Merged [#39](https://github.com/hvckfy/Fang-Atuin/pull/39), exact head `5693c3c553f42dd4c33d3cc9ef65b1241a85466c`, completed [PostgreSQL typed record reads](https://github.com/hvckfy/Fang-Atuin/actions/runs/51790929410), [typed record codec](https://github.com/hvckfy/Fang-Atuin/actions/runs/51790929411) and [ordinary CI](https://github.com/hvckfy/Fang-Atuin/actions/runs/51790929401) successfully. These are historical package-level workflow results; later revisions require their own checks. No new route, authentication,
 credential storage, UUID generator, database provider or performance claim.
 
 
-### Pending expanded evidence
+### Expanded evidence requirements for #39
 
 The private hosted-only fixture changes add a transparent test observer
 that forwards the concrete Session/SessionLease methods unchanged,
@@ -163,11 +162,10 @@ move-as-copy, private records/scope/IDs and the Clone bound with exact
 compiler diagnostics, source span, owned action, counted footer and
 terminal build failure. Positive, equivalent and pristine restored builds
 are required; no mutated executable is run. Existing read, legacy
-fixtures and scalar proof gates remain. These changes are pinned to merged Fang #522 and remain pending fresh hosted
-evidence.
+fixtures and scalar proof gates remain. These changes were pinned to merged Fang #522; the historical #39 workflow conclusions are linked above. They do not establish any live route or service.
 
 
-### Exact proof-graph closure and diagnostic envelopes (pending)
+### Exact proof-graph closure and diagnostic envelopes
 
 The reviewed candidate additionally binds all 41/42 named pinned logic
 roots to all 1749/1759 source artifact IDs, the four exact ordered hash
@@ -187,7 +185,7 @@ The ownership and scalar mutation diagnostic parsers additionally reject
 unattributed fatal/error/count diagnostics with Bazel-style progress
 prefixes while permitting marked source excerpts. All new corruption
 cases require the actual hosted finite gate and fresh exact proof/native
-run; no execution or result is asserted here. CI independently checks the exact Fang commit and tree, then verifies each
+run for changed revisions. The historical #39 workflow conclusions are linked above. CI independently checks the exact Fang commit and tree, then verifies each
 of the 32 tracked PostgreSQL package blobs in the actual configured Bazel
 external source directory against that Git tree. The retained source
 inventory contains only relative paths, modes and Git object IDs. This is
@@ -206,7 +204,7 @@ these bindings, and extra unproved/sliced flags, have targeted hosted
 negative controls. The compiler producer remains explicitly a checked
 identity and declared pinned source association, not a reconstruction or
 proof of its bootstrap or recursive dependency correctness. Fresh hosted
-execution is still required.
+execution is still required for later changed revisions.
 
 
 The selected external production contract and theorem makers also refuse
