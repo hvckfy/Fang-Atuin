@@ -35,7 +35,7 @@ RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 RATTLE_TREE = "9493ee9075eac51400db09d3dbdb5c37357a0a0f"
 COMPILER = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 TEST_SETUP = "49ba08927c3c556c52c6f771eaca362a0dbd1b6e19fd2667c61d92c33a32278a"
-MANIFEST = "174eaf1a77121659db68896d7006197c09cefbe3f459fa08b25b21c8d55bea50"
+MANIFEST = "d1c1f4daa68fd067dcd51d8058ae417792ee351ca2ea2d0a4ebe2f66a44744af"
 HELPERS = {
     "check_graph.py": "7f352886fdf6acabfb0eb6202ced3ed6afb08b0980794e5f14f3f7a89298421e",
     "pins.py": "73b5398c1f02210f40fa5de3ccad723378ca87e7617c9d2a7d4199737b060c36",
@@ -57,6 +57,44 @@ PROGRAM_ROOT_ROW = {
     "bytes":12663,
     "sha256":"8e606876cec9dd87a1c4e10accf41c023296ba981a87d9479bb5dbc3efa8cb64",
     "mode":"100644",
+}
+# The distinct private policy library also has no test-only code. Its
+# ordinary scalar proofs remain mandatory via its typing and both verdicts.
+POLICY_LIBRARY = "owned_input_policy"
+POLICY_SOURCE_ROWS = {
+    "BUILD.bazel": {
+        "git_blob":"1f5c14cb2ec2d15135bb7a29221f4aa9eef65da6",
+        "bytes":750,
+        "sha256":"26f33f9facd53eb8fc2df92a5157ab28502ebe6454a857931ef1db2472b68da6",
+        "mode":"100644",
+    },
+    "src/lib.rt": {
+        "git_blob":"85e102263a66b9a2edb0a2a50c71896ef0abf9a8",
+        "bytes":170,
+        "sha256":"df859dcbc75017af8af6f64fc679d7a5da53f20a5d5a696b2e12f8e0f144b534",
+        "mode":"100644",
+    },
+    "src/policy.rt": {
+        "git_blob":"3cc09c9f0c9efb3261f2ecb9c19a3c2191ffefb0",
+        "bytes":489,
+        "sha256":"d7eea6ef9eca5aca664624f1fa342137bcd33b49dc8624e00fd4389f5affabad",
+        "mode":"100644",
+    },
+    "proofs/Lib.antt": {
+        "git_blob":"9318c9d14567aff073ef9b65248c731772982f79",
+        "bytes":264,
+        "sha256":"1ad38710caed7867e984726acef5d8455819f24497bc934a44067f05e3e5c82e",
+        "mode":"100644",
+    },
+}
+POLICY_THEOREM_SOURCES = frozenset(("src/lib.rt", "src/policy.rt", "proofs/Lib.antt"))
+# Only the pre-existing two finite equivalent scalar reorders (not the
+# negative controls) can use the same empty-auxiliary classification.
+POLICY_POSITIVE_SHA = {
+    "original":POLICY_SOURCE_ROWS["src/policy.rt"]["sha256"],
+    "restored":POLICY_SOURCE_ROWS["src/policy.rt"]["sha256"],
+    "reservation-equivalent":"b7cba41e41189e7d376e37a483b1ccf9cc0a12f3a5e3994ce66a8272d8d8d09e",
+    "copy-width-equivalent":"81f570ac868af17abbfa893635fe2d13151b8263651f3c5c3913b45bdeb9f5ad",
 }
 EMPTY_AUXILIARY_SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 POLICY = "src/policy.rt"
@@ -386,6 +424,8 @@ def pinned_manifest(info):
     rows = identity.tree(REPO, info["head"], PREFIX.rstrip("/"), WORKFLOW)
     fixed = verify_rows(REPO, rows, files)
     require(fixed[PREFIX + "tests/owned_completion.rt"] == PROGRAM_ROOT_ROW,
+            "wrong exact auxiliary theorem source")
+    require(all(fixed[PREFIX + path] == row for path,row in POLICY_SOURCE_ROWS.items()),
             "wrong exact auxiliary theorem source")
     data = identity.regular(REPO / PREFIX / "source-pins.json")[0]
     require(sha(data) == MANIFEST, "wrong sealed source manifest")
@@ -785,6 +825,34 @@ def expected_empty_auxiliary_theorems(report):
                 main in final["inputs"] and auxiliary not in final["inputs"],
                 "wrong exact auxiliary theorem role")
         expected[auxiliary]=program
+    # Unlike a program's auxiliary theorem, the private library's ordinary
+    # theorem is bound to the named verdicts through its ordinary typing.
+    # Require the separate full source and output families and both edges.
+    main=directory+"/"+POLICY_LIBRARY+".theorem"
+    auxiliary=directory+"/"+POLICY_LIBRARY+".tests.theorem"
+    typing=directory+"/"+POLICY_LIBRARY+".typing"
+    row=records.get(auxiliary)
+    actual=records.get(main)
+    typed=records.get(typing)
+    require(row is not None and actual is not None and typed is not None and
+            row["owner"]=="//:"+POLICY_LIBRARY+".tests" and
+            actual["owner"]==typed["owner"]=="//:"+POLICY_LIBRARY and
+            {main,auxiliary,typing}<=selected and
+            {main,auxiliary,typing}<=set_material and {auxiliary,typing}<=roots and
+            graph_proof_stream_role(report,auxiliary) and
+            graph_proof_stream_role(report,main) and
+            graph_proof_stream_role(report,typing) and
+            all(set(record["outputs"])=={path,path+".cache"} and
+                set(record["tree_outputs"])=={path+".cache"}
+                for path,record in ((auxiliary,row),(main,actual),(typing,typed))) and
+            POLICY_THEOREM_SOURCES<=set(row["inputs"]) and
+            POLICY_THEOREM_SOURCES<=set(actual["inputs"]) and
+            main in typed["inputs"] and auxiliary not in typed["inputs"] and
+            all(typing in records[directory+"/"+p+".verdict"]["inputs"] and
+                auxiliary not in records[directory+"/"+p+".verdict"]["inputs"]
+                for p in PROGRAMS),
+            "wrong exact auxiliary theorem role")
+    expected[auxiliary]=POLICY_LIBRARY
     return expected
 
 
@@ -999,9 +1067,11 @@ def materialize(bazel, report, paths):
         if path in expected_auxiliary:
             observe_leaf(actual)
             info[path]=empty_auxiliary_digest(actual)
+            subject=expected_auxiliary[path]
+            subject_key="library" if subject==POLICY_LIBRARY else "program"
             auxiliary_receipts[path]={**info[path],
                                       "kind":"compiler-expected-empty-auxiliary-test-theorem",
-                                      "program":expected_auxiliary[path]}
+                                      subject_key:subject}
             continue
         if graph_proof_stream_role(report,path):
             detail("material-proof-stream",product_role(path,report),index)
@@ -1135,6 +1205,8 @@ def test_receipt(bazel, name, report, paths, material, download, selected):
 
 def positive(bazel,variant,info,root,rows,expected,controls=False):
     stage(variant+"-graph")
+    require(variant in POLICY_POSITIVE_SHA and expected==POLICY_POSITIVE_SHA[variant],
+            "wrong exact auxiliary theorem source")
     snap=snapshot(root,rows,expected)
     raw,report=query(bazel,variant,snap)
     if controls:
@@ -1588,6 +1660,25 @@ def proof_stream_controls(private):
         auxiliary_graph["records"][verdict]["inputs"]={main:1}
         auxiliary_graph["roots"].extend((auxiliary,verdict))
         auxiliary_expected[auxiliary]=program
+    policy_main="fixture/"+POLICY_LIBRARY+".theorem"
+    policy_aux="fixture/"+POLICY_LIBRARY+".tests.theorem"
+    policy_typing="fixture/"+POLICY_LIBRARY+".typing"
+    for path,owner,mnemonic in ((policy_main,"//:"+POLICY_LIBRARY,"RattleTheorem"),
+                                (policy_aux,"//:"+POLICY_LIBRARY+".tests","RattleTheorem"),
+                                (policy_typing,"//:"+POLICY_LIBRARY,"RattleTyping")):
+        aux_row=record(path,mnemonic)
+        aux_row["owner"]=owner
+        aux_row["outputs"][path+".cache"]=2
+        aux_row["tree_outputs"]=[path+".cache"]
+        aux_row["inputs"]={name:i for i,name in enumerate(sorted(POLICY_THEOREM_SOURCES),1)}
+        auxiliary_graph["records"][path]=aux_row
+        auxiliary_graph["selected"].append(path)
+        auxiliary_graph["material"].append(path)
+    auxiliary_graph["records"][policy_typing]["inputs"]={policy_main:1}
+    auxiliary_graph["roots"].extend((policy_aux,policy_typing))
+    for program in PROGRAMS:
+        auxiliary_graph["records"]["fixture/"+program+".verdict"]["inputs"][policy_typing]=2
+    auxiliary_expected[policy_aux]=POLICY_LIBRARY
     require(expected_empty_auxiliary_theorems(auxiliary_graph)==auxiliary_expected and
             empty_auxiliary_digest(empty)=={"bytes":0,"sha256":EMPTY_AUXILIARY_SHA},
             "wrong exact auxiliary theorem control")
@@ -1612,6 +1703,33 @@ def proof_stream_controls(private):
                     "wrong exact auxiliary theorem control")
         else:
             raise AssertionError("wrong exact auxiliary theorem control")
+    for alteration in ("wrong-policy-owner","wrong-policy-family","missing-policy-source",
+                       "missing-policy-main","missing-policy-typing-root","missing-policy-typing-edge",
+                       "missing-policy-default-verdict-edge","missing-policy-baseline-verdict-edge"):
+        trial_graph=json.loads(json.dumps(auxiliary_graph))
+        if alteration=="wrong-policy-owner":
+            trial_graph["records"][policy_aux]["owner"]="//:"+POLICY_LIBRARY
+        elif alteration=="wrong-policy-family":
+            trial_graph["records"][policy_aux]["tree_outputs"]=[]
+        elif alteration=="missing-policy-source":
+            del trial_graph["records"][policy_aux]["inputs"]["src/policy.rt"]
+        elif alteration=="missing-policy-main":
+            trial_graph["material"].remove(policy_main)
+        elif alteration=="missing-policy-typing-root":
+            trial_graph["roots"].remove(policy_typing)
+        elif alteration=="missing-policy-typing-edge":
+            trial_graph["records"][policy_typing]["inputs"]={}
+        elif alteration=="missing-policy-default-verdict-edge":
+            del trial_graph["records"]["fixture/"+PROGRAMS[0]+".verdict"]["inputs"][policy_typing]
+        else:
+            del trial_graph["records"]["fixture/"+PROGRAMS[1]+".verdict"]["inputs"][policy_typing]
+        try:
+            expected_empty_auxiliary_theorems(trial_graph)
+        except AssertionError as error:
+            require(error.args==("wrong exact auxiliary theorem role",),
+                    "wrong exact auxiliary theorem control")
+        else:
+            raise AssertionError("wrong exact auxiliary theorem control")
     try:
         empty_auxiliary_digest(good)
     except AssertionError as error:
@@ -1623,8 +1741,8 @@ def proof_stream_controls(private):
             "wrong exact auxiliary theorem control")
     remove_normalized_root(root,initial)
     return {"exact_boundary_and_chunked_digest":True,"stream_refusals":11,
-            "auxiliary_theorem_controls":{"exact_roles":2,"empty_receipt":True,
-                                          "wrong_metadata_refusals":4,"nonempty_refusal":True},
+            "auxiliary_theorem_controls":{"exact_roles":3,"empty_receipt":True,
+                                          "wrong_metadata_refusals":12,"nonempty_refusal":True},
             "eligible_proof_roles":4,"unchanged_ordinary_roles":2,
             "unchanged_contract_sides":4,"wrong_role_refusals":11,
             "contract_primary_with_declared_sides":True,"control_root_absent":True}

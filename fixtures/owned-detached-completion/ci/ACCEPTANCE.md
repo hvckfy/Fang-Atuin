@@ -1,6 +1,6 @@
 # Hosted acceptance for the isolated ordinary owned-completion fixture
 
-Historical [V4 run 52085277425](https://github.com/hvckfy/Fang-Atuin/actions/runs/52085277425), exact head `fde8e9c2125448ac5a9b742f8f36ae8694298d9f`, passed source, graph, build and physical-source admission. Its ordinary evidence reader refused a regular theorem above the existing 128 MiB read cap; cleanup succeeded, and neither named native test ran. The subsequent [V5 run 52088678369](https://github.com/hvckfy/Fang-Atuin/actions/runs/52088678369), exact head `e84293a759b99e7324c05800155e22e27e2f67fb`, passed finite bounded-reader controls, graph, build and physical-source admission, then refused a missing ordinary logic-hash evidence product before completing physical-product verification. No named native test ran, and cleanup succeeded. The missing-product cause is not proven. The subsequent [V6 run 52091642482](https://github.com/hvckfy/Fang-Atuin/actions/runs/52091642482), exact head `1e921df4b5804b8fcb493f2526ac1efeeea2c35e`, passed the exact selected-output request controls (113 regular products, two selected tree roots), graph, build and physical-source admission. Its complete physical-product check refused a different regular contract product above the existing 128 MiB ordinary read cap. Cleanup succeeded; neither named native test ran. The subsequent [V7 run 52094000698](https://github.com/hvckfy/Fang-Atuin/actions/runs/52094000698) passed the scoped proof-stream and exact selected-output controls, graph, build and physical-source admission, then refused a regular empty auxiliary test theorem before either named native case; cleanup succeeded. The proposed next correction distinguishes only the two exact pinned program-generated auxiliary test theorem paths from real nonempty program proofs; the compiler's internal branch was not individually observed. Both actual program proofs and named native tests remain required. The fixture still has no successful named native result.
+Historical [V4 run 52085277425](https://github.com/hvckfy/Fang-Atuin/actions/runs/52085277425), exact head `fde8e9c2125448ac5a9b742f8f36ae8694298d9f`, passed source, graph, build and physical-source admission. Its ordinary evidence reader refused a regular theorem above the existing 128 MiB read cap; cleanup succeeded, and neither named native test ran. The subsequent [V5 run 52088678369](https://github.com/hvckfy/Fang-Atuin/actions/runs/52088678369), exact head `e84293a759b99e7324c05800155e22e27e2f67fb`, passed finite bounded-reader controls, graph, build and physical-source admission, then refused a missing ordinary logic-hash evidence product before completing physical-product verification. No named native test ran, and cleanup succeeded. The missing-product cause is not proven. The subsequent [V6 run 52091642482](https://github.com/hvckfy/Fang-Atuin/actions/runs/52091642482), exact head `1e921df4b5804b8fcb493f2526ac1efeeea2c35e`, passed the exact selected-output request controls (113 regular products, two selected tree roots), graph, build and physical-source admission. Its complete physical-product check refused a different regular contract product above the existing 128 MiB ordinary read cap. Cleanup succeeded; neither named native test ran. The subsequent [V7 run 52094000698](https://github.com/hvckfy/Fang-Atuin/actions/runs/52094000698) passed the scoped proof-stream and exact selected-output controls, graph, build and physical-source admission, then refused a regular empty auxiliary test theorem before either named native case; cleanup succeeded. The subsequent [V8 run 52117295371](https://github.com/hvckfy/Fang-Atuin/actions/runs/52117295371) passed the scoped controls, graph, build and physical-source admission. Its ordered material scan traversed both exact completion auxiliary placeholders and both ordinary program theorem, verdict and image products, then refused a separate regular empty policy-library auxiliary before completing physical admission; no named native result exists and cleanup succeeded. The next correction distinguishes only the three exact source- and graph-bound auxiliary paths from real nonempty proofs. The private policy's ordinary theorem and typing, both actual program proofs and named native tests remain mandatory. The compiler's individual branch was not traced. The fixture still has no successful named native result.
 
 This separate GitHub-hosted Ubuntu 24.04 workflow is scoped to the fixture,
 its exact local codec source and the pinned existing evidence helper files.
@@ -155,21 +155,34 @@ writes an empty regular output when Tests::Kept adds no test code. Its
 is not simply a test-attribute count. The V7 refusal is consistent with
 that auxiliary behavior, but the per-action branch was not separately
 observed. The exact fixture program source remains fixed and has no test
-code. Only the two graph-bound program-generated auxiliary
+code. The two graph-bound program-generated auxiliary
 `owned_completion.tests.theorem` and
-`owned_completion.baseline.tests.theorem` regular primary files, with
-exact owner, material/root identity and distinct ordinary theorem used by
-each actual verdict, receive the separate expected-empty receipt. Its
-stable zero-byte size and empty SHA-256 are verified with the pinned
-regular reader. They are labeled auxiliary compiler placeholders and
-excluded from the nonempty proof stream count and byte budget. Other
-theorems, including the actual ordinary program theorem and genuine test
-obligations, still require nonempty regular evidence. No contract, typing,
-linked theorem, verdict, image, scalar proof refusal or named native test
-requirement is weakened. The exact two placeholder receipts are retained
-and rechecked with the full physical material before and after each
-named native case and compared again on restoration; the new ordinary
-metadata controls retain the generic empty streamed proof refusal.
+`owned_completion.baseline.tests.theorem` regular primary files retain
+their exact owner, material/root identity and distinct ordinary theorem
+used by each actual verdict. V8 progressed through both of these points.
+The distinct private `owned_input_policy.tests.theorem` regular primary
+file was the next refusal. Its immutable library BUILD, module root,
+policy source and AntT proof source are independently pinned; neither
+contains test-only code. Only the original/restored policy and the two
+existing exact equivalent scalar reorders qualify at positive admission.
+The distinct policy ordinary theorem must still be a required input of
+the ordinary policy typing, itself required by both named verdicts. The
+auxiliary is not a substitute for either. All three exact graph-bound
+auxiliaries have separately verified stable zero-byte size and empty
+SHA-256 using the pinned regular reader. The library receipt is
+distinguished from the program receipts. These are compiler placeholders,
+excluded from the nonempty proof stream count and byte budget. Every
+other theorem, including ordinary policy and program theorems and
+genuine test obligations, still requires nonempty regular evidence. No
+contract, typing, linked theorem, verdict, image, scalar proof refusal or
+named native test requirement is weakened. The exact three placeholder
+receipts are retained and rechecked with full physical material before
+and after each named native case and compared again on restoration. The
+ordinary metadata controls retain the generic empty streamed proof
+refusal and separately check policy source, family, role, typing and
+both verdict edges. The policy ordinary theorem and typing were not
+reached in V8; the preserved dual-owner refusal and equivalent/restore
+checks have yet to run, and may expose another independent gate issue.
 
 Harmless tiny ordinary text controls in the owned scratch check the
 exact byte ceiling/chunked digest and eleven fixed refusals: per-file
