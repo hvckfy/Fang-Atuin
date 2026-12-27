@@ -1294,8 +1294,8 @@
   {
    "path": "packages/atuin-auth-codec/fixtures/proof-mutations.py",
    "mode": "100644",
-   "git_blob": "c95161c2d2aaf19fe66ab5db28d833db14ebacff",
-   "bytes": 29985
+   "git_blob": "f1f8a6e710ca7de212ac0c5bbcb6139fbe52de1e",
+   "bytes": 30243
   },
   {
    "path": "packages/atuin-auth-codec/MODULE.bazel",
@@ -1312,8 +1312,8 @@
   {
    "path": "packages/atuin-auth-codec/README.md",
    "mode": "100644",
-   "git_blob": "1f1d6b55872170ad4f206507e6f34256abdaf2c3",
-   "bytes": 21012
+   "git_blob": "bc21e414d63be0f843131ed2583b3ba1eff2b4b1",
+   "bytes": 24766
   },
   {
    "path": "packages/atuin-auth-codec/src/flow.rt",
@@ -1324,14 +1324,14 @@
   {
    "path": "packages/atuin-auth-codec/src/http_tests.rt",
    "mode": "100644",
-   "git_blob": "804209aa18c453fe458500a12d77f2a73928ef61",
-   "bytes": 18446
+   "git_blob": "ff8fb4d748c898906ee84ac5cba3e9e321d8916d",
+   "bytes": 33309
   },
   {
    "path": "packages/atuin-auth-codec/src/http.rt",
    "mode": "100644",
-   "git_blob": "8c5c1604c2dec05e8559e02e7a951b90ad32e6a5",
-   "bytes": 4764
+   "git_blob": "14ac5b51ecd9d670a0be6e14e44a4b4f6b3914c5",
+   "bytes": 8977
   },
   {
    "path": "packages/atuin-auth-codec/src/lib.rt",

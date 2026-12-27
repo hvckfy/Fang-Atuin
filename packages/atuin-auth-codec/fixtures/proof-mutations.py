@@ -260,9 +260,9 @@ def flow_log_controls(source):
     print("Flow parser rejected 12 corrupt output/exit controls", flush=True)
 
 
-# Independently pinned inventory: all 20 previously checked tests plus
-# exactly the two account body-extraction HTTP witness groups. Do not
-# infer the acceptance list/count from the actual source or log alone.
+# Independently pinned inventory: all 22 previously checked tests plus
+# exactly the three detached-body HTTP witness groups. Do not infer the
+# acceptance list/count from the actual source or log alone.
 FLOW_NATIVE_TESTS = (
     "atuin_auth_codec::tests::new_registration_ascii_rule_and_legacy_lookup_are_separate",
     "atuin_auth_codec::tests::exact_decoded_secret_width_including_utf8_and_escapes",
@@ -281,6 +281,9 @@ FLOW_NATIVE_TESTS = (
     "atuin_auth_codec::http_tests::actual_authorization_fields_and_transport_boundary",
     "atuin_auth_codec::http_tests::actual_change_password_shape_without_authority",
     "atuin_auth_codec::http_tests::actual_delete_account_shape_without_authority",
+    "atuin_auth_codec::http_tests::detached_shapes_match_actual_buffered_and_chunked_requests",
+    "atuin_auth_codec::http_tests::detached_rejection_classes_match_actual_requests",
+    "atuin_auth_codec::http_tests::detached_bounds_and_explicit_over_limit_marker",
     "atuin_auth_codec::tests::pure_flow_register_shape_closed_precedence_and_exact_commit",
     "atuin_auth_codec::tests::pure_flow_register_counts_metadata_and_commit_uncertainty",
     "atuin_auth_codec::tests::pure_flow_login_order_and_no_stale_verification_publication",
@@ -335,7 +338,7 @@ def check_flow_native_output(run):
 def flow_native_log_controls():
     rows = ["ok      " + name for name in FLOW_NATIVE_TESTS]
     marker = "==================== Test output for //:auth_test:\n"
-    report = marker + "\n".join(rows) + "\n22 passed, 0 failed\n====================\n"
+    report = marker + "\n".join(rows) + "\n25 passed, 0 failed\n====================\n"
     lead = ("INFO: Found 1 test target...\nTarget //:auth_test up-to-date:\n"
             "  bazel-bin/auth_test.sh\nINFO: Elapsed time: 1.0s, Critical Path: 0.1s\n")
     counts = "INFO: 1 process: 1 internal.\nINFO: Build completed successfully, 1 total actions\n"
@@ -365,11 +368,11 @@ def flow_native_log_controls():
     extra = "ok      atuin_auth_codec::tests::undeclared_fixture\n"
     bad = [
         good.replace(rows[0] + "\n", "", 1),
-        good.replace("22 passed", extra + "22 passed", 1),
-        good.replace("22 passed", extra + "23 passed", 1),
+        good.replace("25 passed", extra + "25 passed", 1),
+        good.replace("25 passed", extra + "26 passed", 1),
         good.replace(rows[0], rows[1], 1),
         good.replace(rows[0] + "\n", extra, 1),
-        good.replace("22 passed, 0 failed", "21 passed, 1 failed", 1),
+        good.replace("25 passed, 0 failed", "24 passed, 1 failed", 1),
         good.replace(rows[0], rows[0].replace("ok      ", "FAILED  "), 1),
         "[8 / 9] fatal: unexpected failure\n" + good,
         good + "fatal: unexpected failure\n",
@@ -425,7 +428,7 @@ def require_flow_native(work):
         source = (work / "src" / (module + ".rt")).read_text(encoding="utf-8")
         declared.extend(LIBRARY + "::" + module + "::" + name
                         for name in re.findall(r"(?m)^#\[test\]\s+fn (\w+)\(", source))
-    if (len(FLOW_NATIVE_TESTS) != 22 or len(set(FLOW_NATIVE_TESTS)) != 22
+    if (len(FLOW_NATIVE_TESTS) != 25 or len(set(FLOW_NATIVE_TESTS)) != 25
             or sorted(declared) != sorted(FLOW_NATIVE_TESTS)):
         raise AssertionError("wrong pinned native source test inventory")
     run = subprocess.run(

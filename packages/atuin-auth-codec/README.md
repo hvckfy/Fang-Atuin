@@ -33,6 +33,8 @@ The actual native Fang test-only router drives four new finite groups through bu
 
 ## Borrowed account-change and account-delete extraction (source candidate)
 
+Merged [#52](https://github.com/hvckfy/Fang-Atuin/pull/52), exact head `cfb4be3f0802db0e7786c8b8acc33f79352bc774`, passed the [codec/native/proof](https://github.com/hvckfy/Fang-Atuin/actions/runs/52057613725), [both disposable legacy provider faces](https://github.com/hvckfy/Fang-Atuin/actions/runs/52057613677), [protected flow policy](https://github.com/hvckfy/Fang-Atuin/actions/runs/52057613676) and [ordinary CI](https://github.com/hvckfy/Fang-Atuin/actions/runs/52057613670) gates. This is finite borrowed shape evidence only, not account authority or stock-client compatibility.
+
 The same optional `http` module now exposes two additional **shape-only**
 entry points, `extract_change_password` and `extract_delete_account`.
 They accept an existing Fang Request and use the exact same complete
@@ -65,20 +67,70 @@ empty/Unicode/escaped NUL fields, optional TOTP and unknown-field shape,
 escaped duplicate names, missing and wrong field types, media-before-shape
 and syntax, local 16 KiB/body and 1,024-byte field boundaries, and actual
 chunked decoding. Existing MIME and header differences and unassigned
-local-limit status are unchanged. The two test names expand the existing
-exact native roster from 20 to 22; all original named scalar proof
+local-limit status are unchanged. The two test names expanded the existing
+exact native roster from 20 to 22 on #52; all original named scalar proof
 mutations, graph control scope and independent fixture gates remain
-mandatory. The existing separately isolated synthetic raw-session CI
-consumer must also reverify its exact updated source manifest on both
-approved provider profiles.
+mandatory. The separately isolated synthetic raw-session CI consumer
+reverified its exact updated source manifest on both approved provider
+profiles at that head.
 
 The original protected-service owner policy is unchanged. For future
 stock wire issuance, the pinned [RegisterResponse/LoginResponse types](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-domain/src/api.rs#L30-L101)
 omit `user_id` when its value is absent; the stock handlers select
 `auth: Some("cli")` and `user_id: None`. Do not invent a null field or
 expose a session encoder without the actual one-shot owned issuance
-boundary. This source candidate makes no compatibility or benchmark claim
-until fresh hosted checks pass.
+boundary. The verified borrowed shape remains neither authenticated
+stock compatibility nor benchmark evidence.
+
+## Detached bounded body shape input (source candidate)
+
+The optional `http::DetachedInput` borrows caller-observed decoded body
+parts without retaining or constructing a Fang Request. Its
+`DetachedContentType` is exactly Missing, Multiple or Single borrowed
+value; `DetachedBody` is either Bytes or an explicit OverLimit marker
+with no body. Construction does not inspect bytes or allocate. The view
+has no Token, user authority, transport handle, ownership grant or
+credential verifier. It has no Debug, Clone or Copy implementation; a
+caller may still supply a new view of its own bytes. It neither owns nor
+clears them, and establishes no bound on caller storage or whole-process
+memory. A future owned queue must reserve and account for its own data
+before copying or constructing such an input.
+
+Its consuming methods `extract_register_shape`, `extract_login`,
+`extract_change_password` and `extract_delete_account` reuse the same
+pinned Fang `JsonText::parse_with_limits`, the existing 16,384-byte
+document and field policy, and the same borrowed document helpers and
+redacted rejection classes as the Request extraction. The local
+comparison mirrors only the actual pinned Request predicate: one
+Content-Type value with case-insensitive application/json base and the
+exact optional `; charset=utf-8` suffix. It does not parse, trim or split
+raw wire fields. Media refusal still precedes syntax or local limit;
+OverLimit cannot yield a shape and still has no assigned HTTP status.
+The original Request and raw APIs are unchanged. Registration still
+returns the shape before semantic admission, and login allocates only
+its existing bounded lookup name; no new owned password, provider,
+dependency, source proof assumption or password decoding is added.
+
+Three proposed native groups compare all four methods with the actual
+ordinary test-only Fang Request for buffered and split chunked bytes,
+accepted/rejected media and document/field shapes, original byte
+boundaries and explicit marker refusal. Their static 204 is an assertion
+witness only. The test-only Request observation uses the existing
+header collection; there is no real application handoff, auth result
+or route here. The exact proposed aggregate roster is 25 with the
+original 36 report-corruption controls and all prior theorem/oracle
+gates. Both legacy provider faces must independently reverify the
+changed local manifest in existing CI. Fresh exact-head hosted evidence
+is required before claiming this finite detached shape coverage.
+
+A protected caller must establish actual authenticated authority before
+choosing account-change/delete extraction and revalidate the account
+under its actual same-owned lease and lock before mutation. The
+provider-free view is not evidence that these future prerequisites are
+satisfied. Real bounded owned completion, credential/account authority,
+stock wire/metadata compatibility, record operations and unchanged
+stock-client sync remain separate. Protected startup stays unavailable;
+no deployed route, new dependency or benchmark is introduced.
 
 ## Hosted verification
 
@@ -132,9 +184,10 @@ Seven scalar `#[total]` predicates are called by the reducer and have
 corresponding proof tactics. Hosted checks target the production and test
 theorem owners for 24 mutations, two equivalent guards and clean/restored
 native positives. The dedicated native self-check independently pins
-all 22 names (15 pre-flow tests, five decision tests and two account-shape
-tests), cross-checks the declared source inventory, and rejects 36 corrupt
-report/name/count/exit controls.
+all 25 proposed names (the previously verified 22 and three detached-body
+test groups), cross-checks the declared source inventory, and rejects
+36 corrupt report/name/count/exit controls. The 25-name roster awaits
+fresh exact-head hosted results; historical #52 verified 22.
 It permits only the literal empty INFO separators at the two observed
 pinned Bazel terminal boundaries (not unrelated text or repeated
 separators). The diagnostic checker retains its 12 corrupt output/exit
