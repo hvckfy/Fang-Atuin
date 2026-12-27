@@ -35,7 +35,7 @@ RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 RATTLE_TREE = "9493ee9075eac51400db09d3dbdb5c37357a0a0f"
 COMPILER = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 TEST_SETUP = "49ba08927c3c556c52c6f771eaca362a0dbd1b6e19fd2667c61d92c33a32278a"
-MANIFEST = "33f8feacb4522fe604ca2e4862287ebfc4895730fbcbe2836704de13afc5f4ff"
+MANIFEST = "144fe334eebb7dbd3e3b578674b48e7f5204592932ae3d3c6e9f285ea2095e62"
 HELPERS = {
     "check_graph.py": "7f352886fdf6acabfb0eb6202ced3ed6afb08b0980794e5f14f3f7a89298421e",
     "pins.py": "73b5398c1f02210f40fa5de3ccad723378ca87e7617c9d2a7d4199737b060c36",
@@ -1168,7 +1168,77 @@ def verified_runfiles(report, paths, material, target, program):
              "wrapper_runfile_same_inode":True},
             (st.st_dev,st.st_ino,mode.st_dev,mode.st_ino))
 
-def test_receipt(bazel, name, report, paths, material, download, selected):
+# Optional ordinary configuration diagnostic over the already bounded merged
+# command capture. This does not establish a native result or tool attribution.
+NATIVE_CONFIG_DIAGNOSTIC_CAP = 64 * 1024
+NATIVE_CONFIG_DIAGNOSTIC_LINE_CAP = 2048
+NATIVE_CONFIG_ANCHOR = "'linux-sandbox' was requested for mnemonic TestRunner"
+NATIVE_CONFIG_ID = r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}"
+NATIVE_CONFIG_LINE = re.compile(
+    r"ERROR: 'linux-sandbox' was requested for mnemonic TestRunner but no strategy "
+    r"with that identifier was registered\. Valid values are: \[" +
+    NATIVE_CONFIG_ID + r"(?:, " + NATIVE_CONFIG_ID + r"){0,31}\]")
+NATIVE_CONFIG_UNAVAILABLE = "required-test-spawn-strategy-unavailable"
+
+
+def native_config_category(merged):
+    if not isinstance(merged,bytes) or not 0<len(merged)<=NATIVE_CONFIG_DIAGNOSTIC_CAP:
+        return "unknown"
+    try:
+        text=merged.decode("utf-8",errors="strict")
+    except UnicodeError:
+        return "unknown"
+    if not text.endswith("\n") or logs.NATIVE_NON_LF_CONTROL.search(text):
+        return "unknown"
+    candidates=[line for line in text[:-1].split("\n") if NATIVE_CONFIG_ANCHOR in line]
+    if (len(candidates)==1 and len(candidates[0])<=NATIVE_CONFIG_DIAGNOSTIC_LINE_CAP and
+            NATIVE_CONFIG_LINE.fullmatch(candidates[0])):
+        return NATIVE_CONFIG_UNAVAILABLE
+    return "unknown"
+
+
+def native_config_controls():
+    # Fabricated ordinary metadata only, never actual command or test output.
+    ordinary=(b"ERROR: 'linux-sandbox' was requested for mnemonic TestRunner but no strategy "
+              b"with that identifier was registered. Valid values are: [alpha, beta-2]\n")
+    classified=((ordinary,NATIVE_CONFIG_UNAVAILABLE),
+                (b"INFO: harmless ordinary control\n"+ordinary,NATIVE_CONFIG_UNAVAILABLE),
+                (b"", "unknown"),
+                (b"prefix "+ordinary,"unknown"),
+                (ordinary[:-1]+b" suffix\n","unknown"),
+                (ordinary+ordinary,"unknown"),
+                (ordinary+ordinary.replace(b"alpha",b"bad/value"),"unknown"),
+                (ordinary.replace(b"TestRunner",b"OtherRunner"),"unknown"),
+                (ordinary.replace(b"alpha",b"/path"),"unknown"),
+                (ordinary.replace(b"alpha, beta-2",b""),"unknown"),
+                (ordinary.replace(b"alpha",b"x"*49),"unknown"),
+                (ordinary.replace(b"alpha, beta-2",b", ".join([b"x"]*33)),"unknown"),
+                (ordinary+b"\xff","unknown"),
+                (ordinary[:-1],"unknown"),
+                (ordinary.replace(b"\n",b"\r\n"),"unknown"),
+                (ordinary+b"x"*NATIVE_CONFIG_DIAGNOSTIC_CAP,"unknown"))
+    return all(native_config_category(data)==want for data,want in classified)
+
+
+def original_default_config_diagnostic(run,info,report):
+    # This optional projection must not replace the independently observed
+    # failure, including when either classification or receipt writing fails.
+    category="unknown"
+    try:
+        if native_config_controls():
+            category=native_config_category(run.stdout)
+    except Exception:
+        pass
+    try:
+        receipt("original-default-native-config-diagnostic.json",dict(
+            info,stage="original-named-native",role="original-default-native",
+            schema=1,source_sha256=report["source_sha256"],exit=2,
+            category=category,match_status="unique" if category==NATIVE_CONFIG_UNAVAILABLE else "unknown"))
+    except Exception:
+        pass
+
+
+def test_receipt(bazel, name, report, paths, material, download, selected, info):
     witnesses={}
     for target,program in zip(TESTS,PROGRAMS):
         require(download_plan(report)==(download,selected),"wrong exact selected output materialization roster")
@@ -1177,6 +1247,8 @@ def test_receipt(bazel, name, report, paths, material, download, selected):
                           "--nocache_test_results","--test_output=all","--test_timeout=180",
                           seconds=900)
         receipt(name+"-"+target.replace(".","-").replace("_","-")+"-stdio.json",stdio(run))
+        if name=="original" and target==TESTS[0] and program==PROGRAMS[0] and run.returncode==2:
+            original_default_config_diagnostic(run,info,report)
         lines=clean_lines(run)
         passed=[x for x in lines if re.fullmatch(r"//:"+re.escape(target)+r" +PASSED in [0-9]+(?:\.[0-9]+)?s",x)]
         require(len(passed)==1 and lines.count("Executed 1 out of 1 test: 1 test passes.")==1,
@@ -1231,7 +1303,7 @@ def positive(bazel,variant,info,root,rows,expected,controls=False):
     proof=materialize(bazel,report,paths)
     receipt(variant+"-physical.json",dict(info,source_sha256=snap,sources=physical,**proof))
     stage(variant+"-named-native")
-    tests=test_receipt(bazel,variant,report,paths,proof,download,selected)
+    tests=test_receipt(bazel,variant,report,paths,proof,download,selected,info)
     stage(variant+"-post-native-physical")
     after=physical_sources(bazel,report,paths,rows,expected)
     fields={"rows","linked_rattle_sources","link_metadata_controls"}
