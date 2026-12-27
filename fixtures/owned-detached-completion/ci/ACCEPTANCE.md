@@ -1,6 +1,6 @@
 # Hosted acceptance for the isolated ordinary owned-completion fixture
 
-Historical [V4 run 52085277425](https://github.com/hvckfy/Fang-Atuin/actions/runs/52085277425), exact head `fde8e9c2125448ac5a9b742f8f36ae8694298d9f`, passed source, graph, build and physical-source admission. Its ordinary evidence reader refused a regular theorem above the existing 128 MiB read cap; cleanup succeeded, and neither named native test ran. The subsequent [V5 run 52088678369](https://github.com/hvckfy/Fang-Atuin/actions/runs/52088678369), exact head `e84293a759b99e7324c05800155e22e27e2f67fb`, passed finite bounded-reader controls, graph, build and physical-source admission, then refused a missing ordinary logic-hash evidence product before completing physical-product verification. No named native test ran, and cleanup succeeded. The missing-product cause is not proven. The subsequent [V6 run 52091642482](https://github.com/hvckfy/Fang-Atuin/actions/runs/52091642482), exact head `1e921df4b5804b8fcb493f2526ac1efeeea2c35e`, passed the exact selected-output request controls (113 regular products, two selected tree roots), graph, build and physical-source admission. Its complete physical-product check refused a different regular contract product above the existing 128 MiB ordinary read cap. Cleanup succeeded; neither named native test ran. The proposed primary-contract proof-reader eligibility below has not been executed. The fixture still has no successful named native result.
+Historical [V4 run 52085277425](https://github.com/hvckfy/Fang-Atuin/actions/runs/52085277425), exact head `fde8e9c2125448ac5a9b742f8f36ae8694298d9f`, passed source, graph, build and physical-source admission. Its ordinary evidence reader refused a regular theorem above the existing 128 MiB read cap; cleanup succeeded, and neither named native test ran. The subsequent [V5 run 52088678369](https://github.com/hvckfy/Fang-Atuin/actions/runs/52088678369), exact head `e84293a759b99e7324c05800155e22e27e2f67fb`, passed finite bounded-reader controls, graph, build and physical-source admission, then refused a missing ordinary logic-hash evidence product before completing physical-product verification. No named native test ran, and cleanup succeeded. The missing-product cause is not proven. The subsequent [V6 run 52091642482](https://github.com/hvckfy/Fang-Atuin/actions/runs/52091642482), exact head `1e921df4b5804b8fcb493f2526ac1efeeea2c35e`, passed the exact selected-output request controls (113 regular products, two selected tree roots), graph, build and physical-source admission. Its complete physical-product check refused a different regular contract product above the existing 128 MiB ordinary read cap. Cleanup succeeded; neither named native test ran. The subsequent [V7 run 52094000698](https://github.com/hvckfy/Fang-Atuin/actions/runs/52094000698) passed the scoped proof-stream and exact selected-output controls, graph, build and physical-source admission, then refused a regular empty auxiliary test theorem before either named native case; cleanup succeeded. The proposed next correction distinguishes only the two exact pinned program-generated auxiliary test theorem paths from real nonempty program proofs; the compiler's internal branch was not individually observed. Both actual program proofs and named native tests remain required. The fixture still has no successful named native result.
 
 This separate GitHub-hosted Ubuntu 24.04 workflow is scoped to the fixture,
 its exact local codec source and the pinned existing evidence helper files.
@@ -51,9 +51,11 @@ The actual test action must not declare local/no-sandbox/network escape requirem
 - Materialized regular proof products and the configured compiler are
   separately hashed. Only the exact already admitted graph-bound
   RattleContracts, RattleTheorem or RattleTyping primary regular product may
-  use the separately bounded proof digest reader. The proposed extension is
-  only the exact RattleContracts primary; its side files and cache tree
-  remain in their existing roles. It checks the complete byte
+  use the separately bounded proof digest reader. The V7 scoped controls
+  admitted only the exact RattleContracts primary; side files and its
+  cache tree retain their existing roles. The general reader requires nonempty
+  proof products. The separate exact auxiliary test-only placeholder
+  classification below is not counted as proof. The nonempty reader checks the complete byte
   count and exact EOF, SHA-256, unchanged regular descriptor and named
   file identity/mode/size/stamps; it does not accumulate a full large
   product in memory. All source, graph, compiler, verdict, executable,
@@ -123,8 +125,8 @@ declares the regular primary output separately from its cache tree. The
 writes distinct side products, then the primary serialized artifact. The
 primary is already graph-bound and its material receipt requires nonempty
 regular bytes and a digest, not a decoded contract or side-file inspection.
-Only this primary is proposed for inclusion alongside the already eligible
-theorem and typing files, with the same existing explicit separate ceiling of 1 GiB per eligible proof primary product
+Only this primary joins the already eligible ordinary theorem and typing
+files, with the same existing explicit separate ceiling of 1 GiB per eligible proof primary product
 and 8 GiB in aggregate per materialization pass, with 1 MiB maximum read
 chunks and one 180-second absolute monotonic budget for streamed proof
 reads within each materialization pass. It allows
@@ -144,6 +146,30 @@ required. No theorem, proof tactic, contracts, codegen or native
 execution requirement is changed. The material receipt records the
 bounded streamed-product count and bytes, and exact before/after native
 materialization equality remains required.
+
+### Exact auxiliary test-only placeholder classification
+
+Pinned Rattle [theorem](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/cli/rattle/src/proofs.rt#L315-L321)
+writes an empty regular output when Tests::Kept adds no test code. Its
+[comparison](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/cli/rattle/src/testing.rt#L35-L44)
+is not simply a test-attribute count. The V7 refusal is consistent with
+that auxiliary behavior, but the per-action branch was not separately
+observed. The exact fixture program source remains fixed and has no test
+code. Only the two graph-bound program-generated auxiliary
+`owned_completion.tests.theorem` and
+`owned_completion.baseline.tests.theorem` regular primary files, with
+exact owner, material/root identity and distinct ordinary theorem used by
+each actual verdict, receive the separate expected-empty receipt. Its
+stable zero-byte size and empty SHA-256 are verified with the pinned
+regular reader. They are labeled auxiliary compiler placeholders and
+excluded from the nonempty proof stream count and byte budget. Other
+theorems, including the actual ordinary program theorem and genuine test
+obligations, still require nonempty regular evidence. No contract, typing,
+linked theorem, verdict, image, scalar proof refusal or named native test
+requirement is weakened. The exact two placeholder receipts are retained
+and rechecked with the full physical material before and after each
+named native case and compared again on restoration; the new ordinary
+metadata controls retain the generic empty streamed proof refusal.
 
 Harmless tiny ordinary text controls in the owned scratch check the
 exact byte ceiling/chunked digest and eleven fixed refusals: per-file

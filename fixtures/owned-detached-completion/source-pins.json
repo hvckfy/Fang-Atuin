@@ -164,9 +164,9 @@
     {
       "path": "fixtures/owned-detached-completion/README.md",
       "mode": "100644",
-      "git_blob": "a9569244c7ed737760b29fab21e59a654f6d1a02",
-      "bytes": 7875,
-      "sha256": "3f64085b164562dc6ab17a01926310b3f6dc57b4206dbb279742c0f76dccafb4"
+      "git_blob": "fc68465c9790e39c99a9412716fa7c99a6e37b3e",
+      "bytes": 8370,
+      "sha256": "bad05712e513758c3ff39c46ba63bb94a38a58d7642bda94b11d661521045eb1"
     },
     {
       "path": "fixtures/owned-detached-completion/src/lib.rt",

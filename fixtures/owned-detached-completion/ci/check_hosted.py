@@ -35,7 +35,7 @@ RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 RATTLE_TREE = "9493ee9075eac51400db09d3dbdb5c37357a0a0f"
 COMPILER = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 TEST_SETUP = "49ba08927c3c556c52c6f771eaca362a0dbd1b6e19fd2667c61d92c33a32278a"
-MANIFEST = "27aa35e3735059e3d8aa1ef621d2462ad738887cf4ea4b4075ca3e3e61334b62"
+MANIFEST = "174eaf1a77121659db68896d7006197c09cefbe3f459fa08b25b21c8d55bea50"
 HELPERS = {
     "check_graph.py": "7f352886fdf6acabfb0eb6202ced3ed6afb08b0980794e5f14f3f7a89298421e",
     "pins.py": "73b5398c1f02210f40fa5de3ccad723378ca87e7617c9d2a7d4199737b060c36",
@@ -49,6 +49,16 @@ BASE_FILES = (".bazelversion", ".gitignore", "BUILD.bazel", "MODULE.bazel",
 GATE_FILES = ("ci/check_graph.py", "ci/check_hosted.py", "ci/ACCEPTANCE.md")
 PROGRAMS = ("owned_completion", "owned_completion.baseline")
 TESTS = tuple(x + "_test" for x in PROGRAMS)
+# The pinned program fixture has no additional test code. This exact root
+# identity must be re-reviewed if it changes; the compiler's ordinary
+# Tests::Kept comparison may then require a real auxiliary theorem.
+PROGRAM_ROOT_ROW = {
+    "git_blob":"919502f53d33f59a0c22543f3ff574f1e847654c",
+    "bytes":12663,
+    "sha256":"8e606876cec9dd87a1c4e10accf41c023296ba981a87d9479bb5dbc3efa8cb64",
+    "mode":"100644",
+}
+EMPTY_AUXILIARY_SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 POLICY = "src/policy.rt"
 HEX = re.compile(r"[0-9a-f]{40}")
 SAFE = re.compile(r"[A-Za-z0-9_.+/-]+")
@@ -154,6 +164,10 @@ PREDICATES = {
     "unexpected streamed proof trailing bytes":"proof-stream-eof",
     "streamed proof product changed":"proof-stream-identity",
     "wrong exact proof stream control":"proof-stream-control",
+    "wrong exact auxiliary theorem source":"auxiliary-theorem-source",
+    "wrong exact auxiliary theorem role":"auxiliary-theorem-role",
+    "wrong expected empty auxiliary theorem":"auxiliary-theorem-bytes",
+    "wrong exact auxiliary theorem control":"auxiliary-theorem-control",
     "wrong exact selected output materialization roster":"selected-download-roster",
     "wrong exact selected output materialization control":"selected-download-control",
     "wrong actual selected proof tree":"proof-tree",
@@ -371,6 +385,8 @@ def pinned_manifest(info):
     files = [PREFIX + x for x in (*BASE_FILES, *GATE_FILES)] + [WORKFLOW]
     rows = identity.tree(REPO, info["head"], PREFIX.rstrip("/"), WORKFLOW)
     fixed = verify_rows(REPO, rows, files)
+    require(fixed[PREFIX + "tests/owned_completion.rt"] == PROGRAM_ROOT_ROW,
+            "wrong exact auxiliary theorem source")
     data = identity.regular(REPO / PREFIX / "source-pins.json")[0]
     require(sha(data) == MANIFEST, "wrong sealed source manifest")
     manifest = parse_json(data)
@@ -738,6 +754,49 @@ def graph_proof_stream_role(report,path):
             "wrong graph-bound proof stream role")
     return True
 
+def expected_empty_auxiliary_theorems(report):
+    # The exact pinned graph verifies these generated test-only owners,
+    # their --tests argv and sole root. The pinned compiler writes an empty
+    # regular product when Tests::Kept adds no test code. That is not a
+    # theorem proving the program; the distinct ordinary program theorem
+    # must still feed its actual verdict and be physically nonempty.
+    selected,set_material,roots = (set(report[k]) for k in ("selected","material","roots"))
+    records=report["records"]
+    directory=report["directory"]
+    expected={}
+    for program in PROGRAMS:
+        main=directory+"/"+program+".theorem"
+        auxiliary=directory+"/"+program+".tests.theorem"
+        verdict=directory+"/"+program+".verdict"
+        row=records.get(auxiliary)
+        actual=records.get(main)
+        final=records.get(verdict)
+        require(row is not None and actual is not None and final is not None and
+                row["owner"]=="//:"+program+".tests" and
+                actual["owner"]==final["owner"]=="//:"+program and
+                {main,auxiliary,verdict}<=selected and
+                {main,auxiliary,verdict}<=set_material and {auxiliary,verdict}<=roots and
+                graph_proof_stream_role(report,auxiliary) and
+                graph_proof_stream_role(report,main) and
+                set(row["outputs"])=={auxiliary,auxiliary+".cache"} and
+                set(row["tree_outputs"])=={auxiliary+".cache"} and
+                final["mnemonic"]=="RattleVerdict" and final["output"]==verdict and
+                verdict in final["outputs"] and verdict not in final["tree_outputs"] and
+                main in final["inputs"] and auxiliary not in final["inputs"],
+                "wrong exact auxiliary theorem role")
+        expected[auxiliary]=program
+    return expected
+
+
+def empty_auxiliary_digest(path):
+    # The pinned regular reader with cap zero admits only stable empty
+    # regular bytes (one-byte EOF probe), never missing or linked leaves.
+    data,_=identity.regular(path,0)
+    require(data==b"" and sha(data)==EMPTY_AUXILIARY_SHA,
+            "wrong expected empty auxiliary theorem")
+    return {"bytes":0,"sha256":EMPTY_AUXILIARY_SHA}
+
+
 def proof_stream_timeout(_signum,_frame):
     # A one-shot timer belongs only to this private checker process.
     raise AssertionError("selected proof streaming deadline")
@@ -932,9 +991,18 @@ def materialize(bazel, report, paths):
     budget=ProofStreamBudget(PROOF_STREAM_TOTAL_CAP,PROOF_STREAM_SECONDS)
     streamed=0
     streamed_bytes=0
+    expected_auxiliary=expected_empty_auxiliary_theorems(report)
+    auxiliary_receipts={}
     for index,path in enumerate(report["material"],1):
         detail("material-product-read",product_role(path,report),index)
         actual=exe/path
+        if path in expected_auxiliary:
+            observe_leaf(actual)
+            info[path]=empty_auxiliary_digest(actual)
+            auxiliary_receipts[path]={**info[path],
+                                      "kind":"compiler-expected-empty-auxiliary-test-theorem",
+                                      "program":expected_auxiliary[path]}
+            continue
         if graph_proof_stream_role(report,path):
             detail("material-proof-stream",product_role(path,report),index)
             observe_leaf(actual)
@@ -950,6 +1018,8 @@ def materialize(bazel, report, paths):
         if path==report["compiler"]:
             require(sha(data)==COMPILER and st.st_mode&stat.S_IXUSR,"wrong selected configured compiler")
         info[path]={"bytes":len(data),"sha256":sha(data)}
+    require(set(auxiliary_receipts)==set(expected_auxiliary),
+            "wrong exact auxiliary theorem role")
     require(streamed>0 and 0<streamed_bytes==budget.total-budget.remaining<=PROOF_STREAM_TOTAL_CAP,
             "wrong exact streamed proof byte count")
     for index,row in enumerate(report["records"].values(),1):
@@ -989,6 +1059,7 @@ def materialize(bazel, report, paths):
         actual=(exe/row["test_setup"]).resolve(strict=True)
         require(identity.regular(actual)[0]==setup_data,"wrong actual graph test setup bytes")
     return {"products":info,"images":images,"test_setup_sha256":TEST_SETUP,
+            "expected_empty_auxiliary_theorems":auxiliary_receipts,
             "proof_stream":{"products":streamed,"bytes":streamed_bytes,
                             "file_cap":PROOF_STREAM_FILE_CAP,"total_cap":PROOF_STREAM_TOTAL_CAP,
                             "chunk_cap":PROOF_STREAM_CHUNK,"deadline_seconds":PROOF_STREAM_SECONDS}}
@@ -1103,7 +1174,8 @@ def positive(bazel,variant,info,root,rows,expected,controls=False):
             physical_source_projection_sha256=sha(canonical(projected_after)),
             selected_download_rechecked=True,selected_download=selected,
             physical_sources_rechecked=True))
-    return {"source_sha256":snap,"graph_sha256":report["raw_graph_sha256"],"images":proof["images"],"tests":tests}
+    return {"source_sha256":snap,"graph_sha256":report["raw_graph_sha256"],"images":proof["images"],
+            "expected_empty_auxiliary_theorems":proof["expected_empty_auxiliary_theorems"],"tests":tests}
 
 # Scalar-only fixture predicate controls, never a transport/authentication
 # bypass or unproved executable. Each original contract stays byte-exact.
@@ -1206,7 +1278,8 @@ def execute(info,private,upstream,fixed,codec):
         source_path.write_text(original,encoding="utf-8")
         require(identity.regular(source_path)[0]==original.encode(),"failed exact source restore")
     restored=positive(bazel,"restored",info,snapshot_root,rows,original_sha)
-    require(restored["source_sha256"]==baseline["source_sha256"] and restored["images"]==baseline["images"],
+    require(restored["source_sha256"]==baseline["source_sha256"] and restored["images"]==baseline["images"] and
+            restored["expected_empty_auxiliary_theorems"]==baseline["expected_empty_auxiliary_theorems"],
             "wrong restored original native/proof bytes")
     require(set(cases)=={x[0] for x in VARIANTS},"incomplete scoped scalar controls")
     return {"original":baseline,"scalar_cases":cases,"restored":restored}
@@ -1492,8 +1565,66 @@ def proof_stream_controls(private):
             require(error.args==("wrong graph-bound proof stream role",),"wrong exact proof stream control")
         else:
             raise AssertionError("wrong exact proof stream control")
+    # The independent exact test-only placeholder classification does not
+    # change the generic empty-stream refusal above. Exercise only fabricated
+    # ordinary graph metadata and the existing harmless empty text control.
+    auxiliary_graph={"directory":"fixture","records":{},"selected":[],"material":[],"roots":[]}
+    auxiliary_expected={}
+    for program in PROGRAMS:
+        main="fixture/"+program+".theorem"
+        auxiliary="fixture/"+program+".tests.theorem"
+        verdict="fixture/"+program+".verdict"
+        for path,owner,mnemonic in ((main,"//:"+program,"RattleTheorem"),
+                                    (auxiliary,"//:"+program+".tests","RattleTheorem"),
+                                    (verdict,"//:"+program,"RattleVerdict")):
+            aux_row=record(path,mnemonic)
+            aux_row["owner"]=owner
+            aux_row["outputs"][path+".cache"]=2
+            aux_row["tree_outputs"]=[path+".cache"]
+            aux_row["inputs"]={}
+            auxiliary_graph["records"][path]=aux_row
+            auxiliary_graph["selected"].append(path)
+            auxiliary_graph["material"].append(path)
+        auxiliary_graph["records"][verdict]["inputs"]={main:1}
+        auxiliary_graph["roots"].extend((auxiliary,verdict))
+        auxiliary_expected[auxiliary]=program
+    require(expected_empty_auxiliary_theorems(auxiliary_graph)==auxiliary_expected and
+            empty_auxiliary_digest(empty)=={"bytes":0,"sha256":EMPTY_AUXILIARY_SHA},
+            "wrong exact auxiliary theorem control")
+    first_program=PROGRAMS[0]
+    first_aux="fixture/"+first_program+".tests.theorem"
+    first_main="fixture/"+first_program+".theorem"
+    first_verdict="fixture/"+first_program+".verdict"
+    for alteration in ("wrong-owner","missing-root","missing-main","missing-verdict-edge"):
+        trial_graph=json.loads(json.dumps(auxiliary_graph))
+        if alteration=="wrong-owner":
+            trial_graph["records"][first_aux]["owner"]="//:"+first_program
+        elif alteration=="missing-root":
+            trial_graph["roots"].remove(first_aux)
+        elif alteration=="missing-main":
+            trial_graph["material"].remove(first_main)
+        else:
+            trial_graph["records"][first_verdict]["inputs"]={}
+        try:
+            expected_empty_auxiliary_theorems(trial_graph)
+        except AssertionError as error:
+            require(error.args==("wrong exact auxiliary theorem role",),
+                    "wrong exact auxiliary theorem control")
+        else:
+            raise AssertionError("wrong exact auxiliary theorem control")
+    try:
+        empty_auxiliary_digest(good)
+    except AssertionError as error:
+        require(error.args==("wrong regular source type or cap",),
+                "wrong exact auxiliary theorem control")
+    else:
+        raise AssertionError("wrong exact auxiliary theorem control")
+    require(expected_empty_auxiliary_theorems(auxiliary_graph)==auxiliary_expected,
+            "wrong exact auxiliary theorem control")
     remove_normalized_root(root,initial)
     return {"exact_boundary_and_chunked_digest":True,"stream_refusals":11,
+            "auxiliary_theorem_controls":{"exact_roles":2,"empty_receipt":True,
+                                          "wrong_metadata_refusals":4,"nonempty_refusal":True},
             "eligible_proof_roles":4,"unchanged_ordinary_roles":2,
             "unchanged_contract_sides":4,"wrong_role_refusals":11,
             "contract_primary_with_declared_sides":True,"control_root_absent":True}
