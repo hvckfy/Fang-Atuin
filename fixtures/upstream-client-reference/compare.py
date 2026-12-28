@@ -24,6 +24,7 @@ from oracle import need
 
 STREAMS = 4
 SAMPLES = 512
+CONNECTION_REQUESTS = 64
 PAIRS = 4
 TICKS = os.sysconf("SC_CLK_TCK")
 BASE = "/api/v0/record"
@@ -80,26 +81,47 @@ def trial(proc, port, target, pair, mode, source):
                    "Atuin-Version": ref.VERSION, "X-Atuin-Capabilities-Known": "3107083a4e7dff41"}
         samples = []
         errors = 0
+        # Compare every decoded field against the accepted encrypted page once.
+        # Subsequent pages must have identical bytes on this same target.
+        expected = [ref.wire_record(row) for row in source]
+        page = None
         with closing(HTTPConnection(ref.HOST, port, timeout=15)) as conn:
             def execute(method, path, body):
+                nonlocal page
                 conn.request(method, path, body=body, headers=headers)
                 response = conn.getresponse()
                 data = response.read(ref.LIMIT+1)
-                need(response.status == 200 and not response.will_close
-                     and response.getheader("Atuin-Version") == ref.VERSION, "unexpected response")
+                need(response.status == 200, f"HTTP status {response.status}")
+                need(not response.will_close, "unexpected connection close")
+                need(response.getheader("Atuin-Version") == ref.VERSION, "wrong protocol version")
                 if method == "GET":
-                    need(json.loads(data) == source, "page differs")
+                    if page is None:
+                        need([ref.wire_record(row) for row in ref.decode(data)] == expected,
+                             "encrypted page mismatch")
+                        page = data
+                    need(data == page, "page changed during workload")
                 else:
                     need(data == b"", "unexpected upload response")
-            for _ in range(8):
-                execute("POST", BASE, b"[]")
+            try:
+                for _ in range(8):
+                    execute("POST", BASE, b"[]")
+                if mode != "upload":
+                    execute(*plans[n][0][0])
+                conn.close()
+            except Exception:
+                ready.abort()
+                raise
             ready.wait()
             start.wait()
-            for request in plans[n][0]:
+            for index, request in enumerate(plans[n][0]):
                 begin = time.perf_counter_ns()
                 try:
                     execute(*request)
-                except Exception:
+                    if (index+1) % CONNECTION_REQUESTS == 0:
+                        conn.close()
+                except Exception as error:
+                    if not errors:
+                        print("failed operation", target, mode, n, index, type(error).__name__, flush=True)
                     errors += 1
                     conn.close()
                 samples.append(time.perf_counter_ns()-begin)
@@ -107,7 +129,14 @@ def trial(proc, port, target, pair, mode, source):
 
     with ThreadPoolExecutor(max_workers=STREAMS) as executor:
         futures = [executor.submit(stream, n) for n in range(STREAMS)]
-        ready.wait()
+        try:
+            ready.wait()
+        except threading.BrokenBarrierError:
+            for future in futures:
+                error = future.exception()
+                if error and not isinstance(error, threading.BrokenBarrierError):
+                    raise error
+            raise
         peak = rss(proc.pid)
         baseline = cpu(proc.pid)
         generator = time.process_time()
@@ -151,7 +180,7 @@ def compare(source):
     os.sched_setaffinity(0, generator)
     meta = dict(commit=os.environ["GITHUB_SHA"], kernel=platform.release(), server=server,
                 postgres=pg, generator=generator, client=ref.VERSION, pg_image=ref.PG_IMAGE,
-                pool_limit=100, sessions=STREAMS, pairs=PAIRS, tick_hz=TICKS,
+                pool_limit=100, requests_per_connection=CONNECTION_REQUESTS, sessions=STREAMS, pairs=PAIRS, tick_hz=TICKS,
                 fixture_sha256=hashlib.sha256(ref.canonical(source)).hexdigest(),
                 candidate_sha256=ref.sha(app.CANDIDATE.read_bytes()))
     (app.EVIDENCE/"environment.json").write_text(json.dumps(meta))

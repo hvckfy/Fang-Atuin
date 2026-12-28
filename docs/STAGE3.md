@@ -45,7 +45,7 @@ Manual CI input `compare_stage3` requests a comparison after all acceptance
 jobs pass. The benchmark runner checks the candidate checksum against the
 client receipt and repeats the client exercise on a fresh PostgreSQL
 fixture before any measurement. Four alternating pairs per scenario use
-four persistent HTTP connections on the same host. Each stream has its
+four HTTP streams on the same host, reconnecting every 64 requests. Each stream has its
 own synthetic account. Uploads insert one new record per request using
 synthetic metadata and opaque client-generated ciphertext. Downloads
 read an unchanged page of 100 real records. Mixed streams alternate.

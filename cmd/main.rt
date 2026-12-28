@@ -286,7 +286,7 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     cfg.request_body_limit=MAX;
     cfg.request_body_budget=Some(16*MAX);
     cfg.response_body_limit=MAX;
-    let server=Server::bind(address,cfg)?;
+    let server=Server::bind_with_keep_alive(address,cfg,100)?;
     for _ in 0..8{
         let state=service.clone();
         thread::Builder::new().spawn(move ||worker(state))?;
