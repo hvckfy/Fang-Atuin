@@ -6,7 +6,7 @@ Compatibility baseline: [Atuin v18.29.0](https://github.com/atuinsh/atuin/releas
 |---|---|---|---|
 | 1. Foundation and HTTP contract | Health-only executable, proof-enabled build, socket witness; inventory and reproduce stable methods/status/headers, capability negotiation and errors incrementally. | #1, #2, #9 | Matched upstream GET health calibration only. No database or sync performance claim. |
 | 2. PostgreSQL data layer | Preserve existing DB history, schema migrations, typed UUID/i64, encrypted record payloads, ordered queries and transaction semantics; authenticated transport and real disposable PostgreSQL backend. | #3 | Ordinary proof, integration and failure tests only. |
-| 3. Authentication and actual sync | Compatible PHC Argon2id, token/session and account lifecycle; complete record sync with the unchanged original client against PostgreSQL. Verify multi-device, duplicate, malformed and authorization cases. | #4, #7 | First complete PostgreSQL sync benchmark with original upstream server, matched schema/data/API and CPU/pool limits. |
+| 3. Authentication and actual sync ([passed](benchmarks/stage3-52232371509/README.md)) | Compatible PHC Argon2id, token/session and account lifecycle; complete record sync with the unchanged original client against PostgreSQL. Verify multi-device, duplicate, malformed and authorization cases. | #4, #7 | First complete PostgreSQL sync benchmark with original upstream server, matched schema/data/API and CPU/pool limits. |
 | 4. Backend and operational parity | SQLite/MySQL migrations, conflict and transaction semantics; TOML/environment/CLI, secrets, proxy policy, logging/metrics, graceful stop, optional real webhook. | #5, #6 | Ordinary proof, real-backend and compatibility tests; benchmark only if an explicit request or meaningful performance regression requires it. |
 | 5. Final verification and comparison | Full unchanged-client parity across supported backends and deployment options; security and release review, document unsupported behavior. Public showcase remains a post-Fang-1.0 goal. | #7 | Final matched real-service comparison, with independent workload reproduction and raw evidence. |
 
@@ -91,22 +91,22 @@ The merged [explicit retained PostgreSQL service-role pool](packages/atuin-secur
 
 Full server parity includes operational options, database upgrade compatibility and security behavior, not merely a route count. A PostgreSQL-only prototype can precede full three-dialect parity. The public complete showcase remains a post-Fang-1.0 goal.
 
-### Candidate client integration (#7, unverified)
+### Stage 3 client integration (#7, passed on 9710a5e)
 
 The candidate client fixture reuses the official v18.29.0 archive check,
 isolated profiles and page observer. The caller must own a fresh PostgreSQL
 fixture and the live candidate listener. The stock reference still checks
 token reuse. The candidate requires separate sessions, checks encrypted
 rows plus decrypted history, repeats uploads and reads across tenants.
-No hosted candidate result or benchmark is claimed.
+See [the exact hosted results and raw samples](benchmarks/stage3-52232371509/README.md).
 
 The integration branch now connects the original executable to the hosted
 client fixture via a bounded worker queue, secure pool and scoped operations.
-CI runs the stock schema migrator first, stops it, verifies the candidate PID
+CI runs the native migrations, checks stock startup, verifies the candidate PID
 and performs client sync followed by lifecycle checks. This single-instance
 candidate has a separate session table and is not an A3 migration.
 
 [Unified candidate and Stage 3 measurement](docs/STAGE3.md): explicit
 empty-database initialization now runs through the same executable.
 An optional manual comparison depends on hosted success, validates the
-receipt SHA-256, and performs alternating trials. Results remain pending.
+receipt SHA-256, and performs alternating trials. The first comparison completed with 24 valid trials and zero request errors.

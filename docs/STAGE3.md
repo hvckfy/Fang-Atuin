@@ -1,4 +1,6 @@
-# PostgreSQL sync candidate
+# PostgreSQL sync profile
+
+[Hosted client and benchmark results](../benchmarks/stage3-52232371509/README.md)
 
 Use a fresh isolated PostgreSQL 17.6 instance. Do not point this build at
 a live server or existing account database. Run one loopback instance only.

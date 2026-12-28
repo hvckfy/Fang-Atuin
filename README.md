@@ -4,7 +4,7 @@ An experimental, independent implementation of the Atuin sync server using the [
 
 The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0), exact [source commit d57805f](https://github.com/atuinsh/atuin/commit/d57805f70157da858c3d7fb6644315cc7720f1dc). The goal is to preserve the unchanged upstream client protocol and existing database semantics, then measure comparable server workloads. The project is not yet a replacement for Atuin and is not affiliated with upstream.
 
-## Stage 3 integration candidate
+## Stage 3 PostgreSQL sync
 
 One executable, `//:fang_atuin`, supports the original health entry point and
 a loopback sync profile selected by `FANG_ATUIN_SYNC_DIR`. See [the fresh PostgreSQL 17.6 setup](docs/STAGE3.md) and
@@ -13,7 +13,10 @@ It uses a private session digest table, 30-day expiry, a 64-session account
 limit, and single-instance serialization of credential changes and sync.
 It does not implement the complete A3 administrative schema or support
 production databases. See [protocol differences](docs/PROTOCOL.md).
-Hosted acceptance and performance results must be reported separately.
+[Hosted acceptance](https://github.com/hvckfy/Fang-Atuin/actions/runs/52232371509)
+passed with the official 18.29.0 client. The
+[first measured comparison](benchmarks/stage3-52232371509/README.md)
+showed lower throughput and higher server CPU and RSS than upstream.
 
 ## Historical initial candidate
 
@@ -109,5 +112,4 @@ The optional [native A3 record-status owner](packages/atuin-protected-record-own
 MIT. This independent project is informed by the protocol and source of upstream Atuin v18.29.0; upstream copyright and permission notice are retained in [LICENSE](LICENSE). Fang is an independently licensed Apache-2.0 dependency. No upstream Rust source is copied into this initial implementation.
 
 The [Stage 3 client assertions](fixtures/upstream-client-reference/candidate.py)
-are under development. They require a disposable candidate server and are
-not evidence of a passing end-to-end run. See [the plan](PLAN.md).
+require disposable accounts and PostgreSQL. See [the plan](PLAN.md).
