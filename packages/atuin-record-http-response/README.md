@@ -152,3 +152,68 @@ multi-device sync including a 100/100/1 eligible-small-record split, repeated
 sync and separate count/byte failure cases before any capability advertisement
 or Stage 3 benchmark. No live route, capability, full client parity or
 benchmark is implemented by this candidate.
+
+## Scoped upload preparation and existing write composition (source candidate)
+
+The pinned stock record POST handler checks the byte length of
+`EncryptedData::raw` before insertion. The [stock encrypted record type](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-common/src/encryption/paseto_v4.rs)
+defines that field as a decoded Rust String, serialized as `data` with
+the `raw` alias. The existing typed codec's `Record::ciphertext()` is
+that same raw string's UTF-8 bytes after JSON unescaping, separate from
+the key envelope and independently bounded complete HTTP document.
+`UploadWriteProfile` requires the caller to choose an explicit effective
+positive ciphertext ceiling no greater than the existing codec field cap
+(32 KiB). It does not interpret stock's configurable maximum or its zero
+(unlimited) semantics, read settings, enlarge the codec or claim parity
+with stock's much larger default.
+
+The two-stage interface keeps preparation outside the database owner:
+
+- `prepare_scoped_upload` takes the caller's already authorized
+  `WriteScope`, existing bounded request extractor, effective ciphertext
+  allowance, independently reviewed reusable UUIDv7 source and sticky
+  cancellation flag. It rejects the complete batch on cancellation,
+  extraction or raw-record admission refusal before invoking the existing
+  `prepare_record_write`; that producer checks internal IDs and owns the
+  admitted records. Its own source failure or cancellation may consume
+  source values, never returning a partial batch. No session or request borrow enters the returned
+  `PreparedRecordWrite`. No identity or scope is constructed from input.
+- After the caller obtains and exclusively controls the existing session
+  or lease, `scoped_upload_response` supplies the exact prepared batch and
+  caller's timeout/cancellation flag to the existing
+  `add_prepared_records_scoped` operation. The fixed empty HTTP 200 success
+  response is constructed before calling the transaction operation. Only
+  the actual successful WriteReport is returned with that response; there
+  is no fallible post-COMMIT construction or invented count. The stock
+  handler returns `Ok(())`, and its pinned [Axum core 0.5.6 unit response](https://github.com/tokio-rs/axum/blob/axum-core-v0.5.6/axum-core/src/response/into_response.rs)
+  is an empty default-success body. This is a source-level response shape,
+  not verified stock wire metadata or live HTTP route parity.
+
+The caller retains account/authorization and session ownership, including
+the existing mandatory discard on Write(Finish) or Write(CommitUnknown).
+There is no implicit release, reconnection, replay, new post-COMMIT
+cancellation decision, or HTTP error-status mapping. Loss of a success
+response does not establish a rolled-back transaction. A production
+UUIDv7 generator is not supplied: the pinned UUID parser library does not
+own time or entropy, and the existing write-source contract remains a
+separate reviewed prerequisite for actual runtime integration.
+
+Three additional native test witnesses use the same ordinary package
+target. They distinguish actual decoded ciphertext byte length from JSON
+escaping and the separate envelope, validate whole-batch refusal before
+internal IDs, and preserve extraction, cancellation and source-error
+categories. The actual existing prepared-write operation is also called
+through a startup-only synthetic pinned Session to witness the empty
+batch's report and empty HTTP 200 response; any SQL write fails that
+test, and a pre-cancelled batch retains the original error category.
+The fixture is not a production UUID source, authenticator, real backend
+or nonempty write/COMMIT witness. It neither replaces the existing real
+PostgreSQL write evidence nor establishes a live route. No additional
+dependency, workflow, provider or capability is introduced. Actual
+current-source hosted proof/native checks and independent review remain
+required.
+
+Real nonempty authorized upload, unchanged client multi-page sync,
+idempotent repeat behavior, service configuration and actual backend
+resource disposal still need their end-to-end gates before a capability
+is advertised or a Stage 3 benchmark is run.
