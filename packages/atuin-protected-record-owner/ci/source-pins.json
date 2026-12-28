@@ -1,5 +1,7 @@
 {
-  "base": "0737225e81cff18a02945ea58bfb3a4c2eaea497",
+  "scope": "stage3-sync-68-v1",
+  "base": "98907f614c67c7db50c19d461abf613fb7a22013",
+  "codec_tree": "f2812442cb2ce291c8aa19ce1589d325b22970a8",
   "fang": "1d9f740dca1430ea5ce5086a0c7fe2598274ce6e",
   "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
   "bazel": "9.3.1",
@@ -85,7 +87,7 @@
     },
     {
       "path": "A:packages/atuin-secure-startup/MODULE.bazel",
-      "blob": "bd85715df8ffd54aeaab487aac0a6f9f7c05f782"
+      "blob": "5e9c1fcc2c5875fa12af23d10813cd6ac6925970"
     },
     {
       "path": "A:packages/atuin-protected-auth-flow/MODULE.bazel",

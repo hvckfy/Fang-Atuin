@@ -12,7 +12,7 @@ pub use crate::status_query::{decode_next_query, encode_status, extract_next_que
     NextField, NextPageLimit, NextQuery, NextQueryError, OwnedNextQuery, StatusError, StatusTail,
     MAX_NEXT_PAGE_RECORDS, MAX_NEXT_QUERY_BYTES, MAX_NEXT_QUERY_PAIRS, MAX_STATUS_SERIES};
 
-use fang::{InputError, InputErrorKind, JsonArray, JsonLimits, JsonTree, JsonValue, JsonWriter};
+use fang::{InputError, InputErrorKind, JsonLimits, JsonTree, JsonValue};
 use fang_uuid::Uuid;
 
 pub const MAX_DOCUMENT_BYTES: usize = 65536;
@@ -212,22 +212,6 @@ fn decode_bounded<C: UuidCodec>(bytes: &[u8], codec: &C,limits: JsonLimits) -> R
     Ok(records)
 }
 
-fn json_record<C: UuidCodec>(record: &Record, codec: &C,limits: JsonLimits) -> Result<JsonWriter, Error> {
-    let id=codec.encode(record.id()).ok_or(Error::UuidAdapter)?;
-    let host_id=codec.encode(record.host()).ok_or(Error::UuidAdapter)?;
-    let host=JsonWriter::with_limits(limits).string("id",&host_id).map_err(|_| Error::OutputLimit)?;
-    let host=host.string("name",b"").map_err(|_| Error::OutputLimit)?;
-    let data=JsonWriter::with_limits(limits).string("data",record.ciphertext()).map_err(|_| Error::OutputLimit)?;
-    let data=data.string("content_encryption_key",record.content_key()).map_err(|_| Error::OutputLimit)?;
-    let writer=JsonWriter::with_limits(limits).string("id",&id).map_err(|_| Error::OutputLimit)?;
-    let writer=writer.integer("idx",record.idx()).map_err(|_| Error::OutputLimit)?;
-    let writer=writer.object("host",host).map_err(|_| Error::OutputLimit)?;
-    let writer=writer.integer("timestamp",record.timestamp()).map_err(|_| Error::OutputLimit)?;
-    let writer=writer.string("version",record.version()).map_err(|_| Error::OutputLimit)?;
-    let writer=writer.string("tag",record.tag()).map_err(|_| Error::OutputLimit)?;
-    writer.object("data",data).map_err(|_| Error::OutputLimit)
-}
-
 /// Emit canonical field names, exact integer values, and unchanged opaque
 /// strings. The caller must supply a conforming UUID codec. A batch that
 /// exceeds the bounded escaped output limit returns no partial document.
@@ -238,8 +222,7 @@ pub fn encode<C: UuidCodec>(records: &[Record], codec: &C) -> Result<Vec<u8>, Er
 }
 
 /// Opt in to an explicit complete encoded byte limit (2 bytes through 1 MiB).
-/// Nested writers share that limit and the enclosing array checks its actual
-/// escaped bytes, including every delimiter. The old encode API is unchanged.
+/// One bounded page includes all escaped bytes and every delimiter.
 pub fn encode_with_limit<C: UuidCodec>(records: &[Record], codec: &C,
     limit: RecordDocumentLimit) -> Result<Vec<u8>, Error> {
     let bytes=encode_bounded(records,codec,limit.fang_limits()?)?;
@@ -247,13 +230,72 @@ pub fn encode_with_limit<C: UuidCodec>(records: &[Record], codec: &C,
     Ok(bytes)
 }
 
+// Only fixed Atuin field names and delimiters are literal. Dynamic text
+// is either printable unescaped ASCII or quoted by the pinned Fang codec.
+struct PageWriter {
+    out: Vec<u8>,
+    limits: JsonLimits,
+}
+
+impl PageWriter {
+    fn append(&mut self, bytes: &[u8]) -> Result<(),Error> {
+        if bytes.len() > self.limits.max_bytes() - self.out.len() {
+            return Err(Error::OutputLimit);
+        }
+        self.out.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn string(&mut self, value: &[u8]) -> Result<(),Error> {
+        if value.iter().all(|b| *b >= 32 && *b < 127 && *b != b'"' && *b != b'\\') {
+            self.append(b"\"")?;
+            self.append(value)?;
+            return self.append(b"\"");
+        }
+        let quoted=fang::quote_json_string_with_limits(value,self.limits)
+            .map_err(|_|Error::OutputLimit)?;
+        self.append(&quoted)
+    }
+
+    fn record<C: UuidCodec>(&mut self, row:&Record, codec:&C) -> Result<(),Error> {
+        let id=codec.encode(row.id()).ok_or(Error::UuidAdapter)?;
+        let host=codec.encode(row.host()).ok_or(Error::UuidAdapter)?;
+        self.append(b"{\"id\":")?;
+        self.string(&id)?;
+        self.append(b",\"idx\":")?;
+        self.append(row.idx().to_string().as_bytes())?;
+        self.append(b",\"host\":{\"id\":")?;
+        self.string(&host)?;
+        self.append(b",\"name\":\"\"},\"timestamp\":")?;
+        self.append(row.timestamp().to_string().as_bytes())?;
+        self.append(b",\"version\":")?;
+        self.string(row.version())?;
+        self.append(b",\"tag\":")?;
+        self.string(row.tag())?;
+        self.append(b",\"data\":{\"data\":")?;
+        self.string(row.ciphertext())?;
+        self.append(b",\"content_encryption_key\":")?;
+        self.string(row.content_key())?;
+        self.append(b"}}")
+    }
+}
+
 fn encode_bounded<C: UuidCodec>(records: &[Record], codec: &C,limits: JsonLimits) -> Result<Vec<u8>, Error> {
     if !policy::record_count(records.len()) { return Err(Error::BatchLimit); }
-    let mut array=JsonArray::with_limits(limits);
-    for record in records {
-        array=array.object(json_record(record,codec,limits)?).map_err(|_| Error::OutputLimit)?;
+    // A hint only. Record construction bounds the four fields and there
+    // are at most 128 rows. Charge the actual escaped bytes on every append.
+    let mut estimate=2;
+    for row in records {
+        estimate+=256+row.version().len()+row.tag().len()+row.ciphertext().len()+row.content_key().len();
     }
-    Ok(array.finish())
+    let mut page=PageWriter{out:Vec::with_capacity(estimate.min(limits.max_bytes())),limits};
+    page.append(b"[")?;
+    for (i,row) in records.iter().enumerate() {
+        if i!=0 {page.append(b",")?;}
+        page.record(row,codec)?;
+    }
+    page.append(b"]")?;
+    Ok(page.out)
 }
 
 #[cfg(test)]

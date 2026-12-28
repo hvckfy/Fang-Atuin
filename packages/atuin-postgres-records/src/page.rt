@@ -71,7 +71,7 @@ pub(super) fn witness(result:QueryResult,requested:usize,limit:usize)->Result<Wi
 /// and payload SELECT execute in one repeatable-read read-only snapshot.
 /// Refusal never fetches a shorter replacement page, retries, or returns a
 /// partial JSON document. The actual escaped bytes are checked after rollback
-/// by the shared Fang JSON writer, not inferred from the raw-byte aggregate.
+/// by the bounded record encoder, not inferred from the raw-byte aggregate.
 pub fn next_records_json<T:Transport>(db:&mut Session<T>,scope:ReadScope,
     host:&[u8;16],tag:&[u8],start:Option<i64>,count:usize,profile:JsonPageProfile)
     -> Result<Vec<u8>,JsonPageError> {

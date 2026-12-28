@@ -6,6 +6,10 @@ The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh
 
 ## Stage 3 PostgreSQL sync
 
+The [mount-prefix checks](tests/path-prefix/README.md#unified-command) exercise the same binary in health mode. Only the server links the existing TLS and password imports.
+
+[Sync optimization and repeat methodology](docs/STAGE3.md#sync-optimization-repeat) tracks the follow-up to the original run.
+
 One executable, `//:fang_atuin`, supports the original health entry point and
 a loopback sync profile selected by `FANG_ATUIN_SYNC_DIR`. See [the fresh PostgreSQL 17.6 setup](docs/STAGE3.md) and
 [the integration launcher](fixtures/upstream-client-reference/integration.py).

@@ -30,7 +30,14 @@ FORGE="tests/negative_forge.rt"
 POLICY="src/policy.rt"
 PIN="3237c1496bb7566637d2bacf51c67d8c984d4e56"
 FANG_PIN="1d9f740dca1430ea5ce5086a0c7fe2598274ce6e"
-BASE="0737225e81cff18a02945ea58bfb3a4c2eaea497"
+BASE="98907f614c67c7db50c19d461abf613fb7a22013"
+# Only these three blob substitutions from BASE are part of this candidate.
+# The other 16 entries, including modes and all build files, must be identical.
+CODEC_DELTA={
+    "README.md":("ffa222e4e89bb5c8da32c84d9777c974dc8741e4","366619d139af18781795e919100579387e09fe7d"),
+    "src/lib.rt":("727b04f0078282a8c4a4e789319a860e8f0285b5","02998409fc01c2895b7cc2a67f67d56a9208d9e6"),
+    "src/tests.rt":("d89d0931b8c2394b4cb8f2b1c0560fe1f63ba171","534804cfdfb9b505cf7387312688d4dbe58beb76"),
+}
 COMPILER="f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 RUNNER_SHA="cc9234934ca299099b11badacbebc1a77a7721613fcb1aeb4ab3246d301c4ec2"
 PINS={"flow_logs":"61f99f6bf31e4f3f6443d7d2f5205a271b9257497bc3bcebf6020724915141d5","specialized_logs":"aa5f1f13e91ed7f8a7d2420801a14a4a59848bbb37a6e47704c202793eda717f",
@@ -212,7 +219,10 @@ def labels():
     base=os.environ.get("ATUIN_BASE","")
     run=os.environ.get("GITHUB_RUN_ID","")
     attempt=os.environ.get("GITHUB_RUN_ATTEMPT","")
-    require(re.fullmatch(r"[0-9a-f]{40}",head) and base in (BASE,head) and
+    event=os.environ.get("GITHUB_EVENT_NAME")
+    require(event in ("pull_request","push","workflow_dispatch") and
+            base==(head if event=="workflow_dispatch" else BASE) and
+            re.fullmatch(r"[0-9a-f]{40}",head) and
             re.fullmatch(r"[1-9][0-9]{0,19}",run) and re.fullmatch(r"[1-9][0-9]{0,7}",attempt),
             "wrong exact run source identifiers")
     require(git(REPO,"rev-parse","HEAD")==head.encode()+b"\n" and
@@ -224,7 +234,40 @@ def labels():
     return {"head":head,"base":base,"tree":tree,"run_id":run,"run_attempt":attempt,"provider":PROVIDER,"part":PART}
 
 
-def source_rows():
+def codec_roster(prior):
+    require(len(prior)==19,"wrong codec base roster")
+    expected=prior.copy()
+    for path,(before,after) in CODEC_DELTA.items():
+        require(prior.get(path)==("100644","blob",before),"wrong codec base leaf")
+        expected[path]=("100644","blob",after)
+    return expected
+
+
+def check_codec(prior,codec):
+    require(codec==codec_roster(prior),"wrong exact candidate codec scope")
+
+
+def codec_controls(prior,codec):
+    check_codec(prior,codec)
+    for path in codec:
+        bad=codec.copy()
+        mode,kind,digest=bad[path]
+        for change in (("100755" if mode=="100644" else "100644",kind,digest),
+                       (mode,kind,"0"*40),None):
+            if change is None:
+                del bad[path]
+            else:
+                bad[path]=change
+            try:
+                check_codec(prior,bad)
+            except AssertionError:
+                continue
+            raise AssertionError("altered candidate codec roster accepted")
+
+
+def source_rows(pins):
+    require(pins["base"]==BASE and git(REPO,"rev-parse","HEAD:packages/atuin-record-codec")==
+            pins["codec_tree"].encode()+b"\n","wrong exact candidate codec tree")
     raw=git(REPO,"ls-tree","-r","-z","--full-tree","HEAD","--","packages/"+NAME,
         "packages/atuin-record-codec")
     require(raw.endswith(b"\0"),"missing committed exact snapshot roster")
@@ -246,7 +289,8 @@ def source_rows():
     for line in prior[:-1].split(b"\0"):
         meta,path=line.decode("utf-8").split("\t",1)
         expected[path.removeprefix("packages/atuin-record-codec/")]=tuple(meta.split(" "))
-    require(prior.endswith(b"\0") and codec==expected and len(codec)==19,"wrong exact merged codec scope")
+    require(prior.endswith(b"\0"),"incomplete base codec roster")
+    codec_controls(expected,codec)
     return rows,codec
 
 
@@ -1768,8 +1812,9 @@ def main():
     stage("source-pins-shared-material")
     SHARED=exact_module("fixed_session_material",FANG[0]/"packages/fang-session/ci/materialize.py",PINS["shared_material"])
     stage("source-pins-committed-roster")
-    rows,CODEC_ROWS=source_rows()
-    receipt("source.json",dict(LABELS,rows=rows,fang=FANG_PIN,rattle=PIN,source_marker=pins["source_marker_sha256"]))
+    rows,CODEC_ROWS=source_rows(pins)
+    receipt("source.json",dict(LABELS,rows=rows,fang=FANG_PIN,rattle=PIN,
+        scope=pins["scope"],codec_tree=pins["codec_tree"],source_marker=pins["source_marker_sha256"]))
     stage("pinned-tools")
     UPSTREAM=PHYSICAL.root_from_setup()
     CALL_TABLE=PHYSICAL.generated_calls(UPSTREAM)
@@ -1830,7 +1875,7 @@ def main():
                     pg["ignored_direct_test_id"]==baseline[1]["native"]["ignored_id"],
                     "wrong exact graph/native/PG association")
                 receipt("postgres.json",dict(LABELS,native_report=pg,sql_report_sha256=sha(sql_raw)))
-            require(snapshot_sha(location,rows)==clean and source_rows()[0]==rows,"restored committed source mismatch")
+            require(snapshot_sha(location,rows)==clean and source_rows(pins)[0]==rows,"restored committed source mismatch")
         finally:
             shut=capture(["bazel","shutdown"],work,limit=16384,timeout=120,env=ENV,separate=True)
             require(shut.returncode==0,"exact isolated Bazel cleanup refused")

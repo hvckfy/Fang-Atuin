@@ -10,15 +10,12 @@ use std::time::{Duration,Instant};
 use std::sync::atomic::{AtomicUsize,Ordering};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Stage { Begin, Isolation, Path, Rls, Settings, Collision, Insert, Delete, Rollback, Commit, Other }
+pub enum Stage { Begin, Settings, Collision, Insert, Delete, Rollback, Commit, Other }
 
 pub fn stage(sql:&str)->Stage {
     match sql {
-        "BEGIN"=>Stage::Begin,
-        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE"=>Stage::Isolation,
-        "SET LOCAL search_path TO pg_catalog"=>Stage::Path,
-        "SET LOCAL row_security TO off"=>Stage::Rls,
-        "SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')"=>Stage::Settings,
+        "BEGIN ISOLATION LEVEL READ COMMITTED, READ WRITE"=>Stage::Begin,
+        "SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.set_config('search_path','pg_catalog',true) AS current_setting, pg_catalog.set_config('row_security','off',true) AS current_setting"=>Stage::Settings,
         "SELECT EXISTS (SELECT 1 FROM public.store WHERE id = pg_catalog.encode($1,'hex')::pg_catalog.uuid) AS present"=>Stage::Collision,
         "INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES (pg_catalog.encode($1,'hex')::pg_catalog.uuid,pg_catalog.encode($2,'hex')::pg_catalog.uuid,pg_catalog.encode($3,'hex')::pg_catalog.uuid,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING"=>Stage::Insert,
         "DELETE FROM public.store WHERE user_id = $1"=>Stage::Delete,
@@ -105,6 +102,5 @@ pub fn database_error(stage:Stage,code:[u8;5])->Event {
 }
 pub fn configured()->Vec<Event> {
     let t=TransactionStatus::InTransaction;
-    vec![expected(Stage::Begin,t,None),expected(Stage::Isolation,t,None),expected(Stage::Path,t,None),
-        expected(Stage::Rls,t,None),expected(Stage::Settings,t,None)]
+    vec![expected(Stage::Begin,t,None),expected(Stage::Settings,t,None)]
 }

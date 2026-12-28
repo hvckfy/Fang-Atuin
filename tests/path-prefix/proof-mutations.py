@@ -10,7 +10,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = "fang_atuin_core"
-INPUTS = (".bazelversion", "BUILD.bazel", "MODULE.bazel", "src", "cmd", "proofs")
+# Include all local_path_override roots, even when the mutated target
+# only uses the HTTP core. Bazel resolves the full module graph first.
+INPUTS = (".bazelversion", ".bazelrc", "BUILD.bazel", "MODULE.bazel", "src", "cmd", "proofs",
+          "packages/atuin-auth-codec", "packages/atuin-record-codec", "packages/atuin-postgres-records",
+          "packages/atuin-record-http-response", "packages/atuin-native-migrations")
 CASES = (
     ("prefix_size", "{ size == 0 || (2 <= size && size <= 128) }",
      "{ size == 0 || (2 <= size && size < 128) }"),

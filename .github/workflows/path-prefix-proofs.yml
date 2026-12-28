@@ -59,7 +59,7 @@ jobs:
           PREFIX_PROOF_BASE: ${{ github.event.pull_request.base.sha || '' }}
         run: |
           set -euo pipefail
-          flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
+          flags=(--@fang_openssl_backend//:mode=isolated --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
           bazel build "${flags[@]}" //:fang_atuin_core //:fang_atuin
           bazel test "${flags[@]}" --test_output=all //:health_test
           bazel aquery "${flags[@]}" --output=jsonproto --include_commandline=true \
@@ -69,12 +69,11 @@ jobs:
           python3 -I tests/path-prefix/check-verdict.py --proof-graph "$RUNNER_TEMP/prefix-proof-graph.json" \
             --proof-report "$RUNNER_TEMP/prefix-proof-evidence/graph.json"
           rm -f "$RUNNER_TEMP/prefix-proof-graph.json"
-          for target in health_test_harness fang_atuin; do
-            ledger="bazel-bin/$target.verdict.axioms"
-            if test -e "$ledger" || test -L "$ledger"; then
-              test -f "$ledger" && test ! -L "$ledger" && test ! -s "$ledger"
-            fi
-          done
+          # The command is conditional on the pinned TLS/password imports.
+          # The plain health harness must still have no foreign ledger.
+          ledger=bazel-bin/health_test_harness.verdict.axioms
+          test ! -e "$ledger" && test ! -L "$ledger"
+          cmp bazel-bin/fang_atuin.verdict bazel-bin/fang_atuin
       - name: Exercise actual mounted command and malformed raw configuration
         run: python3 -I tests/path-prefix/command.py
       - name: Reject each planted scalar defect and run both native positive controls

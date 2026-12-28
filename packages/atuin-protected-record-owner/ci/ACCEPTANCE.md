@@ -31,3 +31,17 @@ The independent bootstrap local-socket observer verifies actual exact PID/XID/ad
 On [#51](https://github.com/hvckfy/Fang-Atuin/pull/51) head `875b10314efe175286095f16589a4847d7f1223b` (tree `7ff6a0607860efc00f71bb7bfc3e6dd308705689`), [dedicated hosted run 52035899024](https://github.com/hvckfy/Fang-Atuin/actions/runs/52035899024) passed system and isolated positive jobs [160893132298](https://github.com/hvckfy/Fang-Atuin/actions/runs/52035899024/job/160893132298) and [160893132490](https://github.com/hvckfy/Fang-Atuin/actions/runs/52035899024/job/160893132490), and the corresponding mutation jobs [160893132594](https://github.com/hvckfy/Fang-Atuin/actions/runs/52035899024/job/160893132594) and [160893132567](https://github.com/hvckfy/Fang-Atuin/actions/runs/52035899024/job/160893132567). [ordinary CI 52035899005](https://github.com/hvckfy/Fang-Atuin/actions/runs/52035899005) also passed. Independent review verified the original SHA-256/CRC, exact 43-file source snapshot, 265/267 selected action records and 100 graph corruption controls in each baseline, 4,542 selected physical sources, 14 root proof identities and three materialized verdict/publication pairs, the ten exact approved conditional import names and no fallback. Each mutation job includes nine dual-owner refusals, their separate exact native assertion failures, two equivalent and pristine/restored positives. Both positive jobs include eleven ordinary native IDs, actual exact private-module refusal/repair/restoration, both proof-bound installed binaries, six real PostgreSQL private cases, actual native status fixture and cleanup. The disposable PostgreSQL steps intentionally do not run in mutation jobs. The retained evidence is sanitized hashes/typed witnesses, not raw credentials or universal proof of database, crypto or network behavior.
 
 These are historical outcomes of the exact listed head, not confirmation of a later checkout. All proof and graph checks, both provider modes, ordinary repository CI, actual native and advanced real PostgreSQL observations and independent final checks remain required for the exact published successor head before any merge. No protected startup, HTTP auth, benchmark or production profile is activated.
+
+## Stage 3 sync candidate scope
+
+The historical #51 results above apply only to that revision. For PR #68
+the scope is `stage3-sync-68-v1`. Its base is `98907f614c67c7db50c19d461abf613fb7a22013`.
+The secure-startup module pin tracks the unified service dependencies added
+by d2179fe. The optional A3 module continues to use its original Fang pin.
+The exact 19-entry codec tree from d249eb8 differs from the base only in
+the page encoder, its differential tests and README. The verifier checks
+the whole candidate tree and the exact before/after blob IDs, types and
+modes against the base. It still checks the current event head, the actual
+working files and their physical build inputs. Provider and mutation runs
+must produce fresh evidence. A subsequent codec change needs a separate
+scope review. This does not implement the approval service proposed in #56.

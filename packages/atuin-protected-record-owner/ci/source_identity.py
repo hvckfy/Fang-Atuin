@@ -76,7 +76,9 @@ def verify(work,fang):
     source=read(work/fixture["path"],131072)
     need(blob(source)==fixture["blob"] and len(source)==fixture["len"] and
          hashlib.sha256(source).hexdigest()==fixture["sha256"])
-    need(pins["base"]=="0737225e81cff18a02945ea58bfb3a4c2eaea497" and
+    need(pins["scope"]=="stage3-sync-68-v1" and
+         pins["base"]=="98907f614c67c7db50c19d461abf613fb7a22013" and
+         pins["codec_tree"]=="f2812442cb2ce291c8aa19ce1589d325b22970a8" and
          pins["fang"]=="1d9f740dca1430ea5ce5086a0c7fe2598274ce6e" and
          pins["rattle"]=="3237c1496bb7566637d2bacf51c67d8c984d4e56" and pins["bazel"]=="9.3.1")
     modules=pins["modules"]
