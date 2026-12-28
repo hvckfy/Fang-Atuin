@@ -1,7 +1,8 @@
 #![dialect(Rust)]
 
 // Test executable only. Existing approved disposable loopback PG fixture.
-use atuin_postgres_records::{next_records,next_records_json,series_tails,Error,ReadScope,JsonPageProfile,JsonPageError,MAX_PAGE_RECORDS,
+use atuin_postgres_records::{controlled_page,controlled_status,CONTROLLED_PAGE_SQL,CONTROLLED_STATUS_SQL,
+    next_records,next_records_json,series_tails,Error,ReadScope,JsonPageProfile,JsonPageError,MAX_PAGE_RECORDS,
     next_records_scoped,next_records_json_scoped,next_records_json_leased,series_tails_scoped,ScopedReadTimeout};
 use fang_postgres::{Connection,Error as PgError,Field,Pool,SessionOperations,TransactionStatus};
 use atuin_record_codec::{self as codec,decode,decode_with_limit,encode,FangUuidCodec,RecordDocumentLimit,MAX_PROFILE_DOCUMENT_BYTES};
@@ -157,6 +158,11 @@ fn main() {
             let pool=Pool::loopback_trust(15433,"fang","fang",1,timeout).unwrap();
             let mut lease=pool.checkout(timeout).unwrap();
             scoped_role_refusal(&mut lease);
+            lease.query("SET ROLE records_reader",&[]).unwrap();
+            assert!(controlled_status(&mut lease,user,scoped_timeout()).is_err());
+            assert!(controlled_page(&mut lease,user,&host,b"history",None,1,
+                JsonPageProfile::new(100,65536).unwrap(),scoped_timeout()).is_err());
+            lease.query("RESET ROLE",&[]).unwrap();
             lease.release().unwrap();
             let mut reused=pool.checkout(timeout).unwrap();
             assert_eq!(series_tails_scoped(&mut reused,user,scoped_timeout()).unwrap().len(),4);
@@ -181,6 +187,15 @@ fn main() {
             // Compare complete documents and rejection behavior using the
             // same backend, including the other tenant and escaped overflow.
             let profile=JsonPageProfile::new(100,MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+            // Reuse a single backend across tenants, empty results and errors.
+            let cached=Pool::loopback_trust(15433,"fang","fang",1,timeout).unwrap()
+                .with_controlled_reads(&[CONTROLLED_PAGE_SQL,CONTROLLED_STATUS_SQL],2).unwrap();
+            for reader in [user,other,user] {
+                let mut fast=cached.checkout(timeout).unwrap();
+                assert!(controlled_status(&mut fast,reader,scoped_timeout())==
+                    series_tails_scoped(&mut lease,reader,scoped_timeout()));
+                fast.release().unwrap();
+            }
             for (uid,tag,start,count) in [
                 (110,b"page".as_slice(),None,100),
                 (110,b"page".as_slice(),None,0),
@@ -193,6 +208,11 @@ fn main() {
                 let reference=next_records_json_scoped(&mut lease,reader,&host,tag,start,count,profile,scoped_timeout());
                 let streamed=next_records_json_leased(&mut lease,reader,&host,tag,start,count,profile,scoped_timeout());
                 assert_eq!(streamed,reference);
+                let mut fast=cached.checkout(timeout).unwrap();
+                let page=controlled_page(&mut fast,reader,&host,tag,start,count,profile,scoped_timeout());
+                assert_eq!(page,reference);
+                assert_eq!(fast.transaction_status(),Some(TransactionStatus::Idle));
+                fast.release().unwrap();
                 assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
             }
             assert_eq!(lease.query("SHOW search_path",&[]).unwrap(),inherited);

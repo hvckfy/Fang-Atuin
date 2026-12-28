@@ -62,7 +62,7 @@ The merged [explicit retained PostgreSQL service-role pool](../packages/atuin-se
 
 ## Stage 3 protected authentication boundary
 
-The service caches up to four prepared statements per physical connection for exact account lookups. Each authorization executes against PostgreSQL again after taking the account lock. Session validity and credential data are never cached. The [leased page reader](../packages/atuin-postgres-records/README.md#stage-3-leased-pages) keeps a single read-only snapshot.
+The service caches up to six prepared statements per physical connection for four exact account lookups and two bounded sync reads. Each authorization executes against PostgreSQL again after taking the account lock. Session validity and credential data are never cached. The [controlled page reader](STAGE3.md#single-statement-sync-reads) checks metadata and payload in one statement snapshot. The transaction-based reader remains a reference for equivalence.
 
 The [mounted health checks](../tests/path-prefix/README.md#unified-command) run without a sync directory. They cover health and fallback responses only. Client authentication and sync use the separate [PostgreSQL integration fixture](../fixtures/upstream-client-reference/integration.py).
 

@@ -67,7 +67,7 @@ pub(super) fn check_cancelled(cancelled:&AtomicBool)->Result<(),WriteError> {
 pub(super) fn prepared_ids<S:InternalUuidV7Source>(source:&mut S,count:usize,cancelled:&AtomicBool)->Result<Vec<[u8;16]>,WriteError> {
     if !policy::write_count(count) {return Err(WriteError::BatchLimit);}
     check_cancelled(cancelled)?;
-    let mut ids:Vec<[u8;16]>=Vec::new();
+    let mut ids:Vec<[u8;16]>=Vec::with_capacity(count);
     for _ in 0..count {
         check_cancelled(cancelled)?;
         let id=source.next_id().ok_or(WriteError::IdSource)?;

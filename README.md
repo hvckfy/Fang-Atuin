@@ -6,6 +6,8 @@ The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh
 
 ## Stage 3 PostgreSQL sync
 
+The [single-statement read candidate](docs/STAGE3.md#single-statement-sync-reads) targets page and index costs on the same Fang revision as the previous repeat.
+
 The [PostgreSQL optimization experiment](docs/STAGE3.md#postgresql-driver-comparison) keeps the client, database, transaction checks and workload fixed.
 
 The [mount-prefix checks](tests/path-prefix/README.md#unified-command) exercise the same binary in health mode. Only the server links the existing TLS and password imports.

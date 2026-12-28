@@ -89,3 +89,11 @@ UUIDs use the binary driver type. Downloaded pages consume borrowed rows and ret
 ### Repeat with Fang cc2e5c4f
 
 Use the [previous optimized run](https://github.com/hvckfy/Fang-Atuin/actions/runs/52264105742) on `31c729d` as the reference. The [Fang changes](https://github.com/hvckfy/Rattle-Fang/compare/a1ada7c2...cc2e5c4f) affect profiling tools, documentation and CI. The server sources, PostgreSQL options, client, fixtures and measurement code are unchanged. Compare executable hashes and within-run ratios before interpreting changes in absolute throughput.
+
+### Single-statement sync reads
+
+Repeat [the cc2e5c4f run](https://github.com/hvckfy/Fang-Atuin/actions/runs/52348003339) without changing Fang, the driver, fixture, runner configuration or upstream. The dedicated service pool adds two exact, schema-qualified SELECTs. Each runs in an idle lease after **both** session checks. The account lock still spans the second authorization and the store operation. No account data, authorization result or page is cached.
+
+One ordered materialized selection supplies both byte admission and payload. Invalid or empty selections transmit only metadata plus nulls. Active row security fails closed, including for empty results. Rows feed the bounded canonical encoder without retaining borrowed fields. No bytes are published before checking the entire result and idle state. Successful pages and indexes transfer their buffers to the completion when capacity allows. The old repeatable-read paths remain the PostgreSQL fixture oracle.
+
+Uploads draw independent UUID randomness together per bounded batch. Explicit transaction settings, collision checks, duplicate handling, cancellation and COMMIT are unchanged. No implicit batch commit. Compare paired runs and errors, not only raw RPS on different hosts. This experiment does not requalify the separately pinned optional A3 owner.

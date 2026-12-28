@@ -167,3 +167,158 @@ pub fn next_records_json_leased<T:Transport+Send+'static>(db:&mut SessionLease<'
     let records=rows::borrowed_page(metadata,records,count,observed,used).map_err(JsonPageError::Read)?;
     codec::encode_with_limit(&records,&FangUuidCodec,profile.document).map_err(JsonPageError::Encode)
 }
+
+// The NULL sentinel fails the existing non-null row decoder even if RLS
+// would otherwise turn the entire index into a plausible empty result.
+pub const CONTROLLED_STATUS_SQL:&str="SELECT user_id,host,tag,idx FROM (
+    SELECT user_id,host,tag,pg_catalog.max(idx) AS idx FROM public.store
+    WHERE user_id OPERATOR(pg_catalog.=) $1
+        AND NOT pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+    GROUP BY user_id,host,tag
+    UNION ALL SELECT NULL,NULL,NULL,NULL
+        WHERE pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+) AS tails ORDER BY pg_catalog.uuid_send(host),tag COLLATE pg_catalog.\"C\" LIMIT $2";
+
+pub fn controlled_status<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,scope:ReadScope,
+    timeout:ScopedReadTimeout)->Result<Vec<SeriesTail>,Error> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::SessionState);}
+    let result=db.query_with_timeout(CONTROLLED_STATUS_SQL,&[Parameter::I64(scope.user_id),
+        Parameter::I64((MAX_SERIES+1) as i64)],timeout.duration).map_err(|_|Error::Backend)?;
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::Finish);}
+    let mut tag=b"SELECT ".to_vec();
+    tag.extend_from_slice(result.rows.len().to_string().as_bytes());
+    if result.command!=tag {return Err(Error::RowShape);}
+    rows::tails(result,scope.user_id)
+}
+
+// One read-only statement has one PostgreSQL MVCC snapshot. Materialize
+// the ordered, limited selection once. An invalid or empty selection only
+// sends a metadata row with NULL payload. Never accept silently filtered
+// rows under RLS. Qualify relations, functions, types and operators so
+// the controlled lease does not need to mutate the session search path.
+pub const CONTROLLED_PAGE_SQL:&str="SELECT result.* FROM (
+    WITH selected AS MATERIALIZED (
+        SELECT user_id, client_id, host, idx, timestamp, version, tag, data, cek
+        FROM public.store
+        WHERE user_id OPERATOR(pg_catalog.=) $1 AND tag OPERATOR(pg_catalog.=) $2
+          AND host OPERATOR(pg_catalog.=) $3 AND idx OPERATOR(pg_catalog.>=) $4
+          AND NOT pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+        ORDER BY idx ASC LIMIT $5
+    ), summary AS (
+        SELECT pg_catalog.count(*) AS page_count,
+            COALESCE(pg_catalog.sum(
+                pg_catalog.octet_length(version)::pg_catalog.int8
+                OPERATOR(pg_catalog.+) pg_catalog.octet_length(tag)::pg_catalog.int8
+                OPERATOR(pg_catalog.+) pg_catalog.octet_length(data)::pg_catalog.int8
+                OPERATOR(pg_catalog.+) pg_catalog.octet_length(cek)::pg_catalog.int8
+            ),0)::pg_catalog.int8 AS raw_bytes,
+            COALESCE(pg_catalog.bool_and(
+                version IS NOT NULL AND tag IS NOT NULL AND data IS NOT NULL AND cek IS NOT NULL
+                AND pg_catalog.octet_length(version) OPERATOR(pg_catalog.<=) 1024
+                AND pg_catalog.octet_length(tag) OPERATOR(pg_catalog.<=) 1024
+                AND pg_catalog.octet_length(data) OPERATOR(pg_catalog.<=) 32768
+                AND pg_catalog.octet_length(cek) OPERATOR(pg_catalog.<=) 8192
+            ),true)
+            AND pg_catalog.current_setting('server_encoding') OPERATOR(pg_catalog.=) 'UTF8'
+            AND pg_catalog.current_setting('client_encoding') OPERATOR(pg_catalog.=) 'UTF8'
+            AND NOT pg_catalog.row_security_active('public.store'::pg_catalog.regclass) AS admitted
+        FROM selected
+    )
+    SELECT m.page_count,m.raw_bytes,m.admitted,p.*
+    FROM summary m LEFT JOIN selected p
+        ON m.admitted AND m.raw_bytes OPERATOR(pg_catalog.<=) $6
+) AS result ORDER BY result.idx ASC";
+
+struct PageOutput {
+    writer:Option<codec::BorrowedPage>,
+    observed:Option<page::Witness>,
+    used:usize,
+    previous:Option<i64>,
+    received:usize,
+}
+
+impl PageOutput {
+    fn accept(&mut self,fields:&[fang_postgres::FieldRef<'_>],user:i64,host:&[u8;16],tag:&[u8],
+        start:i64,count:usize,profile:JsonPageProfile)->Result<(),JsonPageError> {
+        use fang_postgres::FieldRef as F;
+        let shape=JsonPageError::Read(Error::RowShape);
+        let limit=JsonPageError::Read(Error::Limit);
+        if fields.len()!=12 {return Err(shape);}
+        let [F::I64(n),F::I64(bytes),F::Bool(true)]=&fields[..3] else {return Err(shape);};
+        if *n<0 || *bytes<0 {return Err(shape);}
+        let total=*n as usize;
+        let raw=*bytes as usize;
+        if !policy::profile_rows(total,count,total) || !policy::raw_fits(0,raw,profile.max_json_bytes()) {
+            return Err(limit);
+        }
+        match self.observed {
+            Some(w) if w.count!=total || w.raw!=raw || total==0=>return Err(shape),
+            None=>{
+                self.observed=Some(page::Witness{count:total,raw});
+                self.writer=Some(codec::BorrowedPage::new(profile.document,total,raw)
+                    .map_err(JsonPageError::Encode)?);
+            }
+            _=>()
+        }
+        if total==0 {
+            if raw!=0 || !fields[3..].iter().all(|f|matches!(f,F::Null)) {return Err(shape);}
+            return Ok(());
+        }
+        if self.received>=total {return Err(limit);}
+        let [F::I64(owner),F::Uuid(id),F::Uuid(source),F::I64(idx),F::I64(timestamp),
+            F::Text(version),F::Text(series),F::Text(data),F::Text(cek)]=&fields[3..]
+            else {return Err(shape);};
+        if *owner!=user || source!=host || *series!=tag || *idx<start
+            || self.previous.map_or(false,|last|last>=*idx) {
+            return Err(JsonPageError::Read(Error::RowScope));
+        }
+        for field in [*version,*series,*data,*cek] {
+            if !policy::raw_fits(self.used,field.len(),raw) {return Err(limit);}
+            self.used+=field.len();
+        }
+        self.writer=Some(self.writer.take().ok_or(shape)?
+            .push(id,*idx,source,*timestamp,version,series,data,cek)
+            .map_err(|e|match e {codec::Error::Field(_,_)=>shape,_=>JsonPageError::Encode(e)})?);
+        self.received+=1;
+        self.previous=Some(*idx);
+        Ok(())
+    }
+
+    fn finish(self,result:QueryResult,count:usize)->Result<Vec<u8>,JsonPageError> {
+        let shape=JsonPageError::Read(Error::RowShape);
+        let observed=self.observed.ok_or(shape)?;
+        if !policy::profile_rows(self.received,count,observed.count)
+            || self.used!=observed.raw || !result.rows.is_empty() {return Err(shape);}
+        rows::columns(&result.columns,&[(b"page_count",20),(b"raw_bytes",20),(b"admitted",16),
+            (b"user_id",20),(b"client_id",2950),(b"host",2950),(b"idx",20),(b"timestamp",20),
+            (b"version",25),(b"tag",25),(b"data",25),(b"cek",25)]).map_err(JsonPageError::Read)?;
+        let mut expected=b"SELECT ".to_vec();
+        expected.extend_from_slice(self.received.max(1).to_string().as_bytes());
+        if result.command!=expected {return Err(shape);}
+        self.writer.ok_or(shape)?.finish().map_err(JsonPageError::Encode)
+    }
+}
+
+/// Dedicated single-principal lease. No provisional bytes leave this
+/// function until the command count, fields and idle terminal state agree.
+pub fn controlled_page<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,scope:ReadScope,
+    host:&[u8;16],tag:&[u8],start:Option<i64>,count:usize,profile:JsonPageProfile,
+    timeout:ScopedReadTimeout)->Result<Vec<u8>,JsonPageError> {
+    let from=start.unwrap_or(0);
+    if from<0 || !policy::profile_records(profile.max_records(),count) {
+        return Err(JsonPageError::Read(Error::Page));
+    }
+    let params=[Parameter::I64(scope.user_id),Parameter::Text(checked_tag(tag).map_err(JsonPageError::Read)?),
+        Parameter::Uuid(*host),Parameter::I64(from),Parameter::I64(count as i64),
+        Parameter::I64(profile.max_json_bytes() as i64)];
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(JsonPageError::Read(Error::SessionState));}
+    let mut output=PageOutput{writer:None,observed:None,used:0,previous:None,received:0};
+    let mut status=Ok(());
+    let result=db.query_each(CONTROLLED_PAGE_SQL,&params,timeout.duration,|_,fields|{
+        if status.is_ok() {status=output.accept(fields,scope.user_id,host,tag,from,count,profile);}
+        Ok(())
+    }).map_err(|_|JsonPageError::Read(Error::Backend))?;
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(JsonPageError::Read(Error::Finish));}
+    status?;
+    output.finish(result,count)
+}

@@ -248,3 +248,7 @@ encrypted-record workload, comparison or Stage 3 benchmark. Stock-to-Fang
 integration and issues #2, #3 and #7 remain open. Fresh independent source
 review and exact hosted package verification are required; no new result is
 claimed.
+
+### Single-statement read candidate
+
+The unified server registers only the fixed page and status templates in addition to the account reads. Both require an idle single-principal lease and reject active RLS. A bounded CTE supplies page metadata and rows from the same statement snapshot. Compare with the [existing readers](#stage-3-leased-pages) on disposable PostgreSQL, including denial, overflow and lease reuse across tenants. See [Stage 3](../../docs/STAGE3.md#single-statement-sync-reads).

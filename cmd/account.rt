@@ -46,7 +46,8 @@ fn id(result:QueryResult,missing:Reason)->Result<i64,Reason>{
     }
 }
 
-// These are the only idle reads allowed to retain a prepared statement.
+// Audited idle reads on the sync principal. The page template is defined
+// with its bounded decoder in the PostgreSQL record package.
 // Qualified tables, built-in comparisons, no locks, writes or setting changes.
 // Only the single sync principal uses this pool. BEGIN and every unlisted
 // operation force strict reset. Cache statements only, never the result.
@@ -55,7 +56,8 @@ const AUTHORIZE:&str="SELECT user_id FROM sync_private.sessions WHERE digest=$1
         AND issued_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP";
 const VERIFIER:&str="SELECT password::text FROM public.users WHERE id=$1";
 const USERNAME:&str="SELECT username::text FROM public.users WHERE id=$1";
-pub(super) const READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME];
+pub(super) const READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
+    atuin_postgres_records::CONTROLLED_PAGE_SQL,atuin_postgres_records::CONTROLLED_STATUS_SQL];
 
 fn lookup(db:&mut Db<'_>,name:&str)->Result<i64,Reason>{
     id(query(db,LOOKUP,

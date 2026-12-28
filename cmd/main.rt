@@ -84,6 +84,7 @@ use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
 use std::sync::{Arc,Condvar,Mutex};
 use std::thread;
+use std::collections::VecDeque;
 
 const MAX:usize=1048576;
 const WAIT:Duration=Duration::from_secs(5);
@@ -119,7 +120,7 @@ struct Service{
     key:LegacyCliTokenKey,
     passwords:PasswordGate,
     locks:Vec<Mutex<()>>,
-    queue:Mutex<Vec<Job>>,
+    queue:Mutex<VecDeque<Job>>,
     ready:Condvar,
 }
 impl Service {
@@ -128,16 +129,30 @@ impl Service {
     }
 }
 
-fn send(mut sender:CompletionSender,status:Status,body:&[u8])->Result<(),ApplicationError>{
+fn headers(sender:&mut CompletionSender,status:Status,json:bool)->Result<(),ApplicationError>{
     if !sender.set_status(status){return Err(ApplicationError::Internal);}
     sender.add_header(b"Atuin-Version",fang_atuin_core::REFERENCE_VERSION).map_err(|_|ApplicationError::Internal)?;
     sender.add_header(b"X-Clacks-Overhead",b"GNU Terry Pratchett, Kris Nova").map_err(|_|ApplicationError::Internal)?;
-    if !body.is_empty(){
-        sender.content_type(b"application/json").map_err(|_|ApplicationError::Internal)?;
-        if !sender.append(body){return Err(ApplicationError::Internal);}
-    }
-    sender.publish().map_err(|_|ApplicationError::Internal)?;
+    if json {sender.content_type(b"application/json").map_err(|_|ApplicationError::Internal)?;}
     Ok(())
+}
+
+fn send(mut sender:CompletionSender,status:Status,body:&[u8])->Result<(),ApplicationError>{
+    headers(&mut sender,status,!body.is_empty())?;
+    if !body.is_empty() && !sender.append(body){return Err(ApplicationError::Internal);}
+    sender.publish().map(|_|()).map_err(|_|ApplicationError::Internal)
+}
+
+// Only encrypted pages and indexes use the 1 MiB route cap. The Vec may
+// have grown past the cap during escaping even if its length still fits.
+fn send_page(mut sender:CompletionSender,body:Vec<u8>)->Result<(),ApplicationError>{
+    if body.capacity()>MAX {
+        let data=Secret(body);
+        return send(sender,Status::Ok,&data.0);
+    }
+    headers(&mut sender,Status::Ok,true)?;
+    if !sender.set_body_owned(body){return Err(ApplicationError::Internal);}
+    sender.publish().map(|_|()).map_err(|_|ApplicationError::Internal)
 }
 fn refuse(sender:CompletionSender,reason:Reason)->Result<(),ApplicationError>{
     let status=match reason.status(){
@@ -152,10 +167,13 @@ fn worker(service:Arc<Service>){
         let mut job={
             let mut queue=service.queue.lock().unwrap();
             while queue.is_empty(){queue=service.ready.wait(queue).unwrap();}
-            queue.remove(0)
+            queue.pop_front().unwrap()
         };
         if job.sender.is_cancelled(){continue;}
         match account::handle(&service,&mut job){
+            Ok(data) if matches!(job.route,Route::Next|Route::Index)=>{
+                let _=send_page(job.sender,data);
+            }
             Ok(data)=>{
                 let data=Secret(data);
                 let _=send(job.sender,Status::Ok,&data.0);
@@ -220,7 +238,7 @@ fn dispatch(service:&Service,route:Route,req:&Request,sender:CompletionSender)->
         drop(queue);
         return send(job.sender,Status::ServiceUnavailable,b"{}");
     }
-    queue.push(job);
+    queue.push_back(job);
     service.ready.notify_one();
     Ok(())
 }
@@ -265,7 +283,7 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     for _ in 0..64{locks.push(Mutex::new(()));}
     let service=Arc::new(Service{pool,key,locks,
         passwords:PasswordGate::new(8,8*fang_password::MEMORY_KIB).map_err(|_|invalid())?,
-        queue:Mutex::new(Vec::new()),ready:Condvar::new()});
+        queue:Mutex::new(VecDeque::new()),ready:Condvar::new()});
     let mut routes=RouterBuilder::new(&[]);
     let patterns:[(&[u8],&[u8],Route);13]=[
         (b"GET",b"/healthz",Route::Health),(b"GET",b"/api/v0/capabilities",Route::Caps),

@@ -98,12 +98,7 @@ impl Record {
     /// integer values. Validate all UTF-8/no-NUL/byte-limit constraints.
     pub fn from_parts(id: [u8; 16], idx: i64, host: [u8; 16], timestamp: i64,
         version: Vec<u8>, tag: Vec<u8>, data: Vec<u8>, cek: Vec<u8>) -> Result<Self, Error> {
-        if idx < 0 { return Err(Error::Field(Field::Index, Kind::Range)); }
-        if timestamp < 0 { return Err(Error::Field(Field::Timestamp, Kind::Range)); }
-        check_text(&version, MAX_LABEL_BYTES, Field::Version)?;
-        check_text(&tag, MAX_LABEL_BYTES, Field::Tag)?;
-        check_text(&data, MAX_DATA_BYTES, Field::Ciphertext)?;
-        check_text(&cek, MAX_CEK_BYTES, Field::ContentKey)?;
+        validate_parts(idx,timestamp,&version,&tag,&data,&cek)?;
         Ok(Self { id, idx, host, timestamp, version, tag, data, cek })
     }
 
@@ -115,6 +110,16 @@ impl Record {
     pub fn tag(&self) -> &[u8] { &self.tag }
     pub fn ciphertext(&self) -> &[u8] { &self.data }
     pub fn content_key(&self) -> &[u8] { &self.cek }
+}
+
+fn validate_parts(idx:i64,timestamp:i64,version:&[u8],tag:&[u8],data:&[u8],cek:&[u8])->Result<(),Error> {
+    if idx < 0 { return Err(Error::Field(Field::Index, Kind::Range)); }
+    if timestamp < 0 { return Err(Error::Field(Field::Timestamp, Kind::Range)); }
+    check_text(version, MAX_LABEL_BYTES, Field::Version)?;
+    check_text(tag, MAX_LABEL_BYTES, Field::Tag)?;
+    check_text(data, MAX_DATA_BYTES, Field::Ciphertext)?;
+    check_text(cek, MAX_CEK_BYTES, Field::ContentKey)?;
+    Ok(())
 }
 
 fn check_text(value: &[u8], limit: usize, field: Field) -> Result<(), Error> {
@@ -257,26 +262,64 @@ impl PageWriter {
         self.append(&quoted)
     }
 
-    fn record<C: UuidCodec>(&mut self, row:&Record, codec:&C) -> Result<(),Error> {
-        let id=codec.encode(row.id()).ok_or(Error::UuidAdapter)?;
-        let host=codec.encode(row.host()).ok_or(Error::UuidAdapter)?;
+    fn record<C: UuidCodec>(&mut self, codec:&C, id:&[u8;16], idx:i64, host:&[u8;16],
+        timestamp:i64, version:&[u8], tag:&[u8], data:&[u8], cek:&[u8]) -> Result<(),Error> {
+        let id=codec.encode(id).ok_or(Error::UuidAdapter)?;
+        let host=codec.encode(host).ok_or(Error::UuidAdapter)?;
         self.append(b"{\"id\":")?;
         self.string(&id)?;
         self.append(b",\"idx\":")?;
-        self.append(row.idx().to_string().as_bytes())?;
+        self.append(idx.to_string().as_bytes())?;
         self.append(b",\"host\":{\"id\":")?;
         self.string(&host)?;
         self.append(b",\"name\":\"\"},\"timestamp\":")?;
-        self.append(row.timestamp().to_string().as_bytes())?;
+        self.append(timestamp.to_string().as_bytes())?;
         self.append(b",\"version\":")?;
-        self.string(row.version())?;
+        self.string(version)?;
         self.append(b",\"tag\":")?;
-        self.string(row.tag())?;
+        self.string(tag)?;
         self.append(b",\"data\":{\"data\":")?;
-        self.string(row.ciphertext())?;
+        self.string(data)?;
         self.append(b",\"content_encryption_key\":")?;
-        self.string(row.content_key())?;
+        self.string(cek)?;
         self.append(b"}}")
+    }
+}
+
+/// Incremental document for a bounded, preflighted page. Consume the writer
+/// on each append so no partially written record can be published on error.
+pub struct BorrowedPage {
+    page:PageWriter,
+    remaining:usize,
+}
+
+impl BorrowedPage {
+    pub fn new(limit:RecordDocumentLimit,count:usize,raw:usize)->Result<Self,Error> {
+        if !policy::record_count(count) {return Err(Error::BatchLimit);}
+        if raw>limit.max_bytes() {return Err(Error::OutputLimit);}
+        let hint=(2+raw+count*256).min(limit.max_bytes());
+        let mut page=PageWriter{out:Vec::with_capacity(hint),limits:limit.fang_limits()?};
+        page.append(b"[")?;
+        Ok(Self{page,remaining:count})
+    }
+
+    pub fn push(mut self,id:&[u8;16],idx:i64,host:&[u8;16],timestamp:i64,
+        version:&[u8],tag:&[u8],data:&[u8],cek:&[u8])->Result<Self,Error> {
+        if self.remaining==0 {return Err(Error::BatchLimit);}
+        validate_parts(idx,timestamp,version,tag,data,cek)?;
+        if self.page.out.len()>1 {self.page.append(b",")?;}
+        self.page.record(&FangUuidCodec,id,idx,host,timestamp,version,tag,data,cek)?;
+        self.remaining-=1;
+        Ok(self)
+    }
+
+    pub fn finish(mut self)->Result<Vec<u8>,Error> {
+        if self.remaining!=0 {return Err(Error::BatchLimit);}
+        self.page.append(b"]")?;
+        if !policy::profile_document_bytes(self.page.out.len(),self.page.limits.max_bytes()) {
+            return Err(Error::OutputLimit);
+        }
+        Ok(self.page.out)
     }
 }
 
@@ -292,7 +335,8 @@ fn encode_bounded<C: UuidCodec>(records: &[Record], codec: &C,limits: JsonLimits
     page.append(b"[")?;
     for (i,row) in records.iter().enumerate() {
         if i!=0 {page.append(b",")?;}
-        page.record(row,codec)?;
+        page.record(codec,row.id(),row.idx(),row.host(),row.timestamp(),
+            row.version(),row.tag(),row.ciphertext(),row.content_key())?;
     }
     page.append(b"]")?;
     Ok(page.out)

@@ -56,6 +56,8 @@ The [explicit store-reset interface](packages/atuin-postgres-records/README.md#e
 
 ## Stage 3 progress
 
+For the [controlled read repeat](docs/STAGE3.md#single-statement-sync-reads), compare pages and indexes against the transaction-based readers on PostgreSQL, then compare the unified executable against stock Atuin after client acceptance.
+
 For #7, compare the Fang #639 dependency update alone with [explicit use of its PostgreSQL APIs](docs/STAGE3.md#postgresql-driver-comparison). Report results only after the stock client passes.
 
 [Issue #69](https://github.com/hvckfy/Fang-Atuin/issues/69) tracks the [unified command proof graph](tests/path-prefix/README.md#unified-command). The historical standalone evidence above applies to its original revision. The [A3 source identity checks](packages/atuin-protected-record-owner/ci/ACCEPTANCE.md) separately pin the optimization candidate and its base.

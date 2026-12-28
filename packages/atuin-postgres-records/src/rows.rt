@@ -135,7 +135,7 @@ fn tail(row:Vec<Field>,user_id:i64)->Result<SeriesTail,Error> {
 pub(super) fn tails(result:QueryResult,user_id:i64)->Result<Vec<SeriesTail>,Error> {
     columns(&result.columns,&STATUS_COLUMNS)?;
     if !policy::series_count(result.rows.len()) {return Err(Error::Limit);}
-    let mut points:Vec<SeriesTail>=Vec::new();
+    let mut points:Vec<SeriesTail>=Vec::with_capacity(result.rows.len());
     for row in result.rows {
         let point=tail(row,user_id)?;
         if points.iter().any(|old| old.host==point.host && old.tag==point.tag) {return Err(Error::RowScope);}
