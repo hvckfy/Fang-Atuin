@@ -5,14 +5,48 @@ use std::io;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+fn positive_number(value: &[u8], maximum: u32, invalid: &'static str,
+    range: &'static str) -> io::Result<u32> {
+    if value.is_empty() || value.len() > 5 || (value.len() > 1 && value[0] == b'0') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, invalid));
+    }
+    let mut result = 0u32;
+    // At most five decimal digits, so each intermediate result is <= 99,999.
+    // Read the original bytes and report only fixed field error categories.
+    for &byte in value {
+        if !byte.is_ascii_digit() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, invalid));
+        }
+        result = result * 10 + (byte - b'0') as u32;
+    }
+    if result == 0 || result > maximum {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, range));
+    }
+    Ok(result)
+}
+
 fn main() -> io::Result<()> {
-    // Loopback only. No database or credential configuration is accepted.
+    // The standalone health profile remains loopback only. These are small
+    // non-secret environment subsets of the upstream host/port settings, not
+    // general server.toml, CLI, TLS, or database configuration.
+    let host = std::env::var_bytes(b"ATUIN_HOST").unwrap_or(b"");
+    if !host.is_empty() && host != b"127.0.0.1" {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsupported listen host"));
+    }
+    let port = std::env::var_bytes(b"ATUIN_PORT").unwrap_or(b"");
+    let port = if port.is_empty() { 8888 } else {
+        positive_number(port, 65535, "invalid listen port", "listen port out of range")?
+    };
+    let address = format!("127.0.0.1:{}", port);
+
     // Read the original bytes so invalid UTF-8 cannot fall back to root.
     let prefix = std::env::var_bytes(b"FANG_ATUIN_PATH_PREFIX").unwrap_or(b"");
     let mut app = fang_atuin_core::application_with_prefix(prefix)?;
-    // The optional setting is used to match the measured reference listener.
-    // It does not expose a non-loopback listener or change the default.
-    if let Ok(value) = std::env::var("FANG_ATUIN_LISTEN_BACKLOG") {
+    // This optional benchmark setting retains its usual 1–4096 range.
+    // A present non-UTF-8 or malformed value is an error, never a default.
+    if let Some(value) = std::env::var_bytes(b"FANG_ATUIN_LISTEN_BACKLOG") {
+        let value = std::str::from_utf8(value)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid listen backlog"))?;
         let backlog = value.parse::<u32>()
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid listen backlog"))?;
         if backlog == 0 || backlog > 4096 {
@@ -23,7 +57,7 @@ fn main() -> io::Result<()> {
         app.configure(config);
     }
     app.run_concurrent_on(
-        "127.0.0.1:8888", &AtomicBool::new(false),
+        address.as_str(), &AtomicBool::new(false),
         ConcurrentConfig { workers: 2, queue_capacity: 128, drain_timeout: Duration::ZERO },
     )
 }

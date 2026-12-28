@@ -34,6 +34,8 @@ The merged [outer HTTP response envelope](../src/http_response.rt) moves the exi
 
 Health is liveness after router startup, not a DB query: 200 JSON `{"status":"healthy"}`. Keep metrics on a separately configured private listener, not a sync API route. The upstream trusted proxy parsing defaults to no trusted peers; accept forwarding headers only from explicitly trusted peers and never derive auth from them.
 
+The proposed standalone listener environment subset follows the stock default `127.0.0.1:8888` and empty-environment behavior for `ATUIN_HOST` and `ATUIN_PORT`. It deliberately admits no non-loopback host and only a canonical positive decimal port (1–65535). Stock's broader host, port spellings, port zero, Kubernetes service-link fallback, file/CLI precedence and deployment settings are outside this subset. The existing benchmark backlog retains its 1–4096 range and now refuses present non-UTF-8 bytes. No request behavior or enabled route has changed. See the [ordinary command fixture](../tests/health.sh); fresh hosted proof-enabled build and actual loopback evidence remain pending.
+
 ### Capability details
 
 The public GET capability document has exactly these two advertised entries, not Hub/packfile capability:
