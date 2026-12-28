@@ -84,3 +84,12 @@ an explicit challenge. Do not convert a missing session into a 401 or
 change the inbound scheme. Check the additional field in a negative wire
 test before claiming parity. Version and Clacks fields must be attached
 explicitly when handing an owned result to Fang.
+
+### Stage 3 sync implementation repeat
+
+The service indexes valid uploads once and retains the same media,
+document, count and typed errors. Page integers use decimal digits in
+the bounded writer. Both session lookups bracket the same account lock.
+An acknowledged upload is still an empty 200. No partial success or
+automatic replay is permitted. Grouped statements keep the original
+tuple conflict target and recheck internal IDs on skipped rows.

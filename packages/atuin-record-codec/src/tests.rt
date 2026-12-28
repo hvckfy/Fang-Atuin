@@ -275,6 +275,8 @@ fn explicit_document_profile_preserves_standard_and_all_64_65_100_records() {
         assert_eq!(decode(&wire,&codec).err(),Some(Error::DocumentLimit));
         let exact=RecordDocumentLimit::new(wire.len()).unwrap();
         let short=RecordDocumentLimit::new(wire.len()-1).unwrap();
+        let indexed=JsonTree::parse_with_limits(&wire,exact.fang_limits().unwrap()).unwrap();
+        assert!(decode_tree(&indexed,&codec).unwrap()==records);
         assert!(decode_with_limit(&wire,&codec,exact).unwrap()==records);
         assert_eq!(encode_with_limit(&records,&codec,exact).unwrap(),wire);
         let mut borrowed=BorrowedPage::new(exact,count,wire.len()).unwrap();

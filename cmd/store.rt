@@ -56,7 +56,16 @@ pub(super) fn handle(db:&mut Db<'_>,user:i64,job:&mut Job)->Result<Vec<u8>,Reaso
             let bytes=random.get_mut(..records.len().checked_mul(10).ok_or(error)?).ok_or(error)?;
             if !bytes.is_empty(){fang_tls_openssl::random_fill(bytes).map_err(|_|error)?;}
             let batch=pg::prepare_record_write(scope,records,&mut Ids(bytes),&cancelled).map_err(|_|error)?;
-            atuin_record_http_response::scoped_upload_response(db,batch,wt,&cancelled).map_err(|_|error)?;
+            // As in scoped_upload_response, reserve the fixed success response
+            // before mutation. Nothing after an acknowledged commit can retry.
+            let _response=fang::Response::new(Status::Ok,Vec::new()).ok_or(error)?;
+            job.stages.mark("prepare");
+            pg::add_prepared_records_leased(db,batch,wt,&cancelled,|label|{
+                job.stages.mark(label);
+                if label!="commit" && job.sender.is_cancelled(){
+                    cancelled.store(true,std::sync::atomic::Ordering::Release);
+                }
+            }).map_err(|_|error)?;
             Ok(Vec::new())
         }
         _=>Err(error),

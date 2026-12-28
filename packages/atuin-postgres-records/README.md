@@ -252,3 +252,16 @@ claimed.
 ### Single-statement read candidate
 
 The unified server registers only the fixed page and status templates in addition to the account reads. Both require an idle single-principal lease and reject active RLS. A bounded CTE supplies page metadata and rows from the same statement snapshot. Compare with the [existing readers](#stage-3-leased-pages) on disposable PostgreSQL, including denial, overflow and lease reuse across tenants. See [Stage 3](../../docs/STAGE3.md#single-statement-sync-reads).
+
+### Strict sync lease upload
+
+Use add_prepared_records_leased only on the pinned store schema.
+The strict BEGIN is unchanged. The first statement combines the four
+verified settings with one qualified collision lookup, explicitly
+refusing active RLS. All other ID probes use bound parameters.
+The driver counts each INSERT inside the same explicit transaction,
+up to 100 sets and 1 MiB of text per group. Zero counts require a
+second collision check. Cancellation is cooperative between exchanges
+and before COMMIT. Use the existing scoped operation when per-row
+round trips are required. Discard on Finish or CommitUnknown, never
+retry automatically. Strict DISCARD ALL still applies after success.

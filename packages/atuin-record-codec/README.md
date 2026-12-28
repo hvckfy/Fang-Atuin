@@ -70,3 +70,10 @@ The production-linked scalar contracts prove the document, batch and per-field c
 ### Borrowed page encoding
 
 `BorrowedPage` accepts one temporary record at a time, using the same field validation, UUID spelling, quoting and output bounds as the owned path. The raw size is an allocation hint subject to the document cap. Each push consumes the prior state. Only a complete page can finish. Status encoding skips sorting already ordered keys while retaining duplicate rejection.
+
+### Indexed input
+
+decode_tree accepts a Fang tree whose admission limit was already
+selected by the caller. The byte-oriented APIs retain their existing
+document limits. The same record checks and complete batch ceiling
+apply. Decimal page fields are written directly into the bounded writer.

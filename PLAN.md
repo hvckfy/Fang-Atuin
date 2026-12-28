@@ -118,3 +118,10 @@ candidate has a separate session table and is not an A3 migration.
 empty-database initialization now runs through the same executable.
 An optional manual comparison depends on hosted success, validates the
 receipt SHA-256, and performs alternating trials. The first comparison completed with 24 valid trials and zero request errors.
+
+### Stage 3 application repeat (issue #7)
+
+Compare the application-only changes against 52381442475 and 52382969994.
+Require the real-client gate before timing. Retain the strict write reset
+and existing page query. Treat the combined worker, codec and transaction
+changes as one experiment. No new backend or Stage 4 compatibility claim.

@@ -3,7 +3,7 @@
 use fang::{ConcurrentConfig, ServerConfig};
 use std::io;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration,Instant};
 
 fn positive_number(value: &[u8], maximum: u32, invalid: &'static str,
     range: &'static str) -> io::Result<u32> {
@@ -107,7 +107,21 @@ fn secret(path:&str,size:usize)->io::Result<Secret>{
 
 #[derive(Clone,Copy)]
 enum Route { Health,Caps,User,Register,Login,Me,Logout,Change,Delete,Index,Next,Upload,Reset }
+// Timing is opt-in. Never include request data, account or session IDs.
+struct Stages(Option<Instant>);
+impl Stages {
+    fn mark(&mut self,label:&'static str) {
+        if let Some(previous)=self.0 {
+            self.0=Instant::try_now().ok();
+            if let Some(now)=self.0 {
+                println!("sync {} us={}",label,now.saturating_duration_since(previous).as_micros());
+            }
+        }
+    }
+}
+
 struct Job {
+    stages:Stages,
     route:Route,
     digest:Secret,
     body:Secret,
@@ -116,6 +130,7 @@ struct Job {
     sender:CompletionSender,
 }
 struct Service{
+    trace:bool,
     pool:Pool,
     key:LegacyCliTokenKey,
     passwords:PasswordGate,
@@ -170,6 +185,7 @@ fn worker(service:Arc<Service>){
             queue.pop_front().unwrap()
         };
         if job.sender.is_cancelled(){continue;}
+        job.stages.mark("queue");
         match account::handle(&service,&mut job){
             Ok(data) if matches!(job.route,Route::Next|Route::Index)=>{
                 let _=send_page(job.sender,data);
@@ -199,7 +215,7 @@ fn dispatch(service:&Service,route:Route,req:&Request,sender:CompletionSender)->
         Route::Register|Route::Login|Route::User=>Secret(Vec::new()),
         _=>match digest(service,req){Ok(value)=>value,Err(e)=>return refuse(sender,e)},
     };
-    let mut job=Job{route,digest,body:Secret(Vec::new()),page:None,records:None,sender};
+    let mut job=Job{route,digest,stages:Stages(None),body:Secret(Vec::new()),page:None,records:None,sender};
     match route{
         Route::User=>{
             let name=req.param(b"name").ok_or(ApplicationError::BadRequest)?;
@@ -233,12 +249,14 @@ fn dispatch(service:&Service,route:Route,req:&Request,sender:CompletionSender)->
         }
         _=>()
     }
+    if service.trace {job.stages=Stages(Instant::try_now().ok());}
     let mut queue=service.queue.lock().unwrap();
     if queue.len()>=32{
         drop(queue);
         return send(job.sender,Status::ServiceUnavailable,b"{}");
     }
     queue.push_back(job);
+    drop(queue);
     service.ready.notify_one();
     Ok(())
 }
@@ -247,6 +265,13 @@ fn required(name:&[u8],limit:usize)->io::Result<&'static str>{
     let value=std::env::var_bytes(name).ok_or_else(invalid)?;
     if value.is_empty() || value.len()>limit || value.contains(&0){return Err(invalid());}
     std::str::from_utf8(value).map_err(|_|invalid())
+}
+
+fn worker_count(name:&[u8],default:usize,maximum:u32)->io::Result<usize>{
+    match std::env::var_bytes(name){
+        None=>Ok(default),
+        Some(value)=>Ok(positive_number(value,maximum,"invalid worker count","worker count out of range")? as usize),
+    }
 }
 
 fn serve(address:&str,dir:&str)->io::Result<()>{
@@ -281,7 +306,12 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     db.release().map_err(|_|invalid())?;
     let mut locks=Vec::new();
     for _ in 0..64{locks.push(Mutex::new(()));}
-    let service=Arc::new(Service{pool,key,locks,
+    let cpus=thread::available_parallelism().map(|n|n.get()).unwrap_or(4);
+    let workers=worker_count(b"FANG_ATUIN_HTTP_WORKERS",cpus.min(4),4)?;
+    let handlers=worker_count(b"FANG_ATUIN_SYNC_WORKERS",8,8)?;
+    let trace=std::env::var_bytes(b"FANG_ATUIN_TRACE_STAGES")==Some(b"1".as_slice());
+    if trace {println!("sync cpus={} workers={} handlers={}",cpus,workers,handlers);}
+    let service=Arc::new(Service{pool,key,locks,trace,
         passwords:PasswordGate::new(8,8*fang_password::MEMORY_KIB).map_err(|_|invalid())?,
         queue:Mutex::new(VecDeque::new()),ready:Condvar::new()});
     let mut routes=RouterBuilder::new(&[]);
@@ -306,11 +336,11 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     cfg.request_body_budget=Some(16*MAX);
     cfg.response_body_limit=MAX;
     let server=Server::bind_with_keep_alive(address,cfg,100)?;
-    for _ in 0..8{
+    for _ in 0..handlers{
         let state=service.clone();
         thread::Builder::new().spawn(move ||worker(state))?;
     }
     server.run_concurrent_with_completion(&router,&AtomicBool::new(false),
-        ConcurrentConfig{workers:4,queue_capacity:128,drain_timeout:Duration::ZERO},
+        ConcurrentConfig{workers,queue_capacity:128,drain_timeout:Duration::ZERO},
         CompletionConfig{extra_count:48,initialized_bytes:112*MAX})
 }

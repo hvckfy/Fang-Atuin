@@ -34,11 +34,11 @@ BASE="7cff203ec98ef5c6627e60f16e53ca06e64a5491"
 # All other entries, paths and modes must match the reviewed base.
 CODEC_DELTA={
     "MODULE.bazel":("7b09c45a4d797e74fa321286641b4a83639ebf19","f49d859419f59303848cacd58f7418af697e5ae9"),
-    "README.md":("366619d139af18781795e919100579387e09fe7d","65de0ad488f6051fcbf5ac095b3bfd192088f2e1"),
+    "README.md":("366619d139af18781795e919100579387e09fe7d","5bb695a7b92952401591ea7b9b083db930ca7e70"),
     "fixtures/check-native-query-evidence.py":("b930b55d8deb19e0f05e8ac752641592665dc4a9","db319982f22757ba5c6ab45948c17c80a6f2eff2"),
-    "src/lib.rt":("02998409fc01c2895b7cc2a67f67d56a9208d9e6","b85278cd542e2eacea3ef5cbcb47e5da927ba1e3"),
+    "src/lib.rt":("02998409fc01c2895b7cc2a67f67d56a9208d9e6","ed18ba971ca6560ccf27ed7675133e4184bc4c41"),
     "src/status_query.rt":("0da473623f6a4e5008cee664f98451bb4d2aec8e","70f2c1d25852d16972cb68f31d16e512c60077df"),
-    "src/tests.rt":("534804cfdfb9b505cf7387312688d4dbe58beb76","83ef4dd6632a1ec0716b366f35f0d247dc19f1e8"),
+    "src/tests.rt":("534804cfdfb9b505cf7387312688d4dbe58beb76","93a7fec18826196530e9e36d96464f73eb068cd2"),
 }
 COMPILER="f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 RUNNER_SHA="cc9234934ca299099b11badacbebc1a77a7721613fcb1aeb4ab3246d301c4ec2"

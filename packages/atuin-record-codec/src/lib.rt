@@ -210,9 +210,15 @@ pub fn decode_with_limit<C: UuidCodec>(bytes: &[u8], codec: &C,
 
 fn decode_bounded<C: UuidCodec>(bytes: &[u8], codec: &C,limits: JsonLimits) -> Result<Vec<Record>, Error> {
     let tree=JsonTree::parse_with_limits(bytes,limits).map_err(|_| Error::Document)?;
+    decode_tree(&tree,codec)
+}
+
+/// Decode an already indexed Fang document. The caller selects the byte
+/// limit at tree construction. All typed and batch limits still apply.
+pub fn decode_tree<C: UuidCodec>(tree:&JsonTree<'_>,codec:&C)->Result<Vec<Record>,Error> {
     let values=tree.root().items().map_err(|_| Error::Document)?;
     if !policy::record_count(values.len()) { return Err(Error::BatchLimit); }
-    let mut records=Vec::new();
+    let mut records=Vec::with_capacity(values.len());
     for value in values { records.push(record(value,codec)?); }
     Ok(records)
 }
@@ -251,6 +257,20 @@ impl PageWriter {
         Ok(())
     }
 
+    // Both integer fields have already passed validate_parts.
+    fn decimal(&mut self,value:i64)->Result<(),Error> {
+        let mut digits=[0u8;20];
+        let mut pos=digits.len();
+        let mut rest=value as u64;
+        loop {
+            pos-=1;
+            digits[pos]=b'0'+(rest%10) as u8;
+            rest/=10;
+            if rest==0 {break;}
+        }
+        self.append(&digits[pos..])
+    }
+
     fn string(&mut self, value: &[u8]) -> Result<(),Error> {
         if value.iter().all(|b| *b >= 32 && *b < 127 && *b != b'"' && *b != b'\\') {
             self.append(b"\"")?;
@@ -269,11 +289,11 @@ impl PageWriter {
         self.append(b"{\"id\":")?;
         self.string(&id)?;
         self.append(b",\"idx\":")?;
-        self.append(idx.to_string().as_bytes())?;
+        self.decimal(idx)?;
         self.append(b",\"host\":{\"id\":")?;
         self.string(&host)?;
         self.append(b",\"name\":\"\"},\"timestamp\":")?;
-        self.append(timestamp.to_string().as_bytes())?;
+        self.decimal(timestamp)?;
         self.append(b",\"version\":")?;
         self.string(version)?;
         self.append(b",\"tag\":")?;

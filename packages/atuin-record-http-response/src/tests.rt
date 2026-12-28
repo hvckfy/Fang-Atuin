@@ -307,6 +307,15 @@ fn upload_uses_real_media_and_typed_decoder_refusals() {
             Ok(Response::no_content())
         });
     }
+    let mut many=b"[".to_vec();
+    for _ in 0..8192 {many.extend_from_slice(b"0,");}
+    many.extend_from_slice(b"0]");
+    upload_witness(UPLOAD_JSON, &many, |req, _| {
+        let limits = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, limits),
+            Err(UploadError::Codec(RecordError::Document))));
+        Ok(Response::no_content())
+    });
     upload_witness(UPLOAD_JSON, b"[", |req, _| {
         let limits = UploadLimits::new(100, full_limit()).unwrap();
         assert!(matches!(extract_upload(req, &FangUuidCodec, limits),

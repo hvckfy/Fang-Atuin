@@ -178,13 +178,18 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
         }
         _=>()
     }
-    // Each of the eight workers owns at most one lease from the 100-slot
+    // Each of at most eight workers owns at most one lease from the 100-slot
     // pool. Neither this guard nor the credential path needs a second slot.
     // Re-read in a new statement after waiting: logout or expiry may have won.
     let mut db=service.lease()?;
+    job.stages.mark("checkout");
+    let before=if service.trace {db.stats()} else {None};
     let user=authorize(&mut db,&job.digest.0)?;
+    job.stages.mark("authorize");
     let guard=service.locks[(user%64) as usize].lock().unwrap();
+    job.stages.mark("stripe");
     if authorize(&mut db,&job.digest.0)?!=user{return Err(Reason::SessionNotFound);}
+    job.stages.mark("reauthorize");
     if job.sender.is_cancelled(){return Err(Reason::DatabaseError);}
     let result=match job.route{
         Route::Me=>{
@@ -202,6 +207,14 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
         _=>store::handle(&mut db,user,job)?,
     };
     drop(guard);
+    job.stages.mark("operation");
+    if let Some(start)=before {
+        if let Some(end)=db.stats(){
+            println!("sync exchanges={} hits={} tls_reads={}",end.exchanges.saturating_sub(start.exchanges),
+                end.cache_hits.saturating_sub(start.cache_hits),end.tls_reads.saturating_sub(start.tls_reads));
+        }
+    }
     let _=db.release();
+    job.stages.mark("release");
     Ok(result)
 }

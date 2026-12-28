@@ -103,3 +103,24 @@ Uploads draw independent UUID randomness together per bounded batch. Explicit tr
 All Git overrides for Fang, including PostgreSQL, secure transport, SQLx, auth and UUID, use [e1edd7c4](https://github.com/hvckfy/Rattle-Fang/commit/e1edd7c45efb0979cbbcb20b659db88fbc29efbc). The unified service and standalone roots use Rattle 3237c149. CI checks the module, repository, revision and source prefix for each override. The pinned compiler toolchain and upstream reference are unchanged.
 
 Use [run 52362139554](https://github.com/hvckfy/Fang-Atuin/actions/runs/52362139554) and [repeat 52365167320](https://github.com/hvckfy/Fang-Atuin/actions/runs/52365167320) as controls. The new secure driver enables TLS read-ahead by default. The application still uses strict reset for writes, the existing explicit transaction checks and the same page query. This measures the dependency change without opting into controlled inserts. Keep PostgreSQL 17.6, Atuin 18.29.0, four pairs and the same CPU allocation. Compare within-pair throughput and retain latency tails, CPU and RSS alongside the raw samples.
+
+### Application-only sync experiment
+
+The repeat uses the same e1edd7c4 drivers, unmodified client, generator,
+pool limit and server CPU placement as run 52382969994. HTTP workers
+default to the available parallelism capped at four (fallback four).
+The optional decimal FANG_ATUIN_HTTP_WORKERS (1–4) and
+FANG_ATUIN_SYNC_WORKERS (1–8, default eight) allow separate comparisons.
+The queue still admits 32 jobs. The producer unlocks before waking a worker.
+
+FANG_ATUIN_TRACE_STAGES=1 enables opt-in microsecond intervals, including
+queue, checkout, both authorizations, stripe wait, upload phases and release.
+The last operation interval excludes any separately reported upload phases.
+Counters cover the lease up to release, so they exclude its strict reset.
+Tracing affects timings and must remain off for the paired comparison.
+
+A normal one-row insert folds the ID check into transaction setup.
+Larger uploads check remaining IDs in one bound query, batch the inserts
+and recheck skipped IDs. The 100-row fixture seed is outside the timer.
+The comparison times single-record uploads. Do not extrapolate one to the
+other or attribute a combined result to an individual change.

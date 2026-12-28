@@ -4,7 +4,7 @@
 mod scoped_observer;
 use scoped_observer::{Observed,Stage,configured,expected,database_error};
 use atuin_postgres_records::{add_records,next_records,series_tails,InternalUuidV7Source,ReadScope,WriteScope,WriteError,
-    prepare_record_write,add_prepared_records_scoped,ScopedWriteTimeout,next_records_scoped,ScopedReadTimeout};
+    prepare_record_write,add_prepared_records_leased,add_prepared_records_scoped,ScopedWriteTimeout,next_records_scoped,ScopedReadTimeout};
 use atuin_record_codec::Record;
 use fang_postgres::{Connection,Pool,TransactionStatus,SessionOperations,CountedSessionOperations};
 use std::time::Duration;
@@ -113,6 +113,49 @@ fn scoped_race(db:&mut Connection) {
     assert_eq!(rows.len(),1);assert_eq!(rows[0].idx(),8);
     let expected_payload=if a_report.inserted()==1 {b"race a".as_slice()} else {b"race b".as_slice()};
     assert_eq!(rows[0].ciphertext(),expected_payload);
+}
+
+fn leased_batch_fixture() {
+    let wait=Duration::from_secs(5);
+    let pool=Pool::loopback_trust(15433,"fang","fang",1,wait).unwrap();
+    let user=WriteScope::from_trusted_user_id(166).unwrap();
+    let timeout=ScopedWriteTimeout::from_millis(5000).unwrap();
+    let mut lease=pool.checkout(wait).unwrap();
+    let stop=AtomicBool::new(false);
+    for count in [0usize,1,2,100,101,128] {
+        let mut rows=Vec::new();
+        let mut ids=Vec::new();
+        for i in 0..count {
+            rows.push(record(99,2,b"duplicate"));
+            ids.push(v7(100+i as u8));
+        }
+        let batch=prepare_record_write(user,rows,&mut source(ids),&stop).unwrap();
+        let before=lease.stats().unwrap().exchanges;
+        let result=add_prepared_records_leased(&mut lease,batch,timeout,&stop,|_|{}).unwrap();
+        assert_eq!(result.inserted(),0);
+        assert_eq!(result.duplicates(),count);
+        let expected=if count==0 {0} else if count==1 {5} else if count<=100 {6} else {7};
+        assert_eq!(lease.stats().unwrap().exchanges-before,expected);
+    }
+    // A colliding internal id must win over the normal tuple conflict.
+    for ids in [vec![v7(20)],vec![v7(88),v7(89),v7(20)]] {
+        let mut rows=Vec::new();
+        for _ in &ids {rows.push(record(99,2,b"collision"));}
+        let batch=prepare_record_write(user,rows,&mut source(ids),&stop).unwrap();
+        assert_eq!(add_prepared_records_leased(&mut lease,batch,timeout,&stop,|_|{}),Err(WriteError::IdCollision));
+    }
+    let batch=prepare_record_write(user,vec![record(22,2,b"dup"),record(99,17,b"new")],
+        &mut source(vec![v7(88),v7(89)]),&stop).unwrap();
+    let result=add_prepared_records_leased(&mut lease,batch,timeout,&stop,|stage|{
+        if stage=="insert" {stop.store(true,Ordering::Release);}
+    });
+    assert_eq!(result,Err(WriteError::Cancelled));
+    assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+    let before=lease.stats().unwrap().resets;
+    lease.release().unwrap();
+    let next=pool.checkout(wait).unwrap();
+    assert_eq!(next.stats().unwrap().resets,before+1);
+    next.release().unwrap();
 }
 
 fn scoped_fixture(db:&mut Connection) {
@@ -268,10 +311,21 @@ fn main() {
             assert_eq!(observed.events,want);
             drop(observed);
             if args[1].as_str()=="scoped-rls" {db.query("RESET ROLE",&[]).unwrap();}
+            let wait=Duration::from_secs(5);
+            let pool=Pool::loopback_trust(15433,"fang","fang",1,wait).unwrap();
+            let mut lease=pool.checkout(wait).unwrap();
+            if args[1].as_str()=="scoped-rls" {lease.query("SET ROLE records_writer",&[]).unwrap();}
+            let batch=prepare_record_write(user,vec![record(30,76,b"rollback"),record(31,77,b"refused")],
+                &mut source(vec![v7(30),v7(31)]),&cancelled).unwrap();
+            let outcome=add_prepared_records_leased(&mut lease,batch,ScopedWriteTimeout::from_millis(5000).unwrap(),&cancelled,|_|{});
+            if args[1].as_str()=="scoped-rls" {assert_eq!(outcome,Err(WriteError::UnexpectedResult));}
+            else {assert_eq!(outcome,Err(WriteError::Backend));}
+            assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+            lease.release().unwrap();
             no_page(&mut db,read,76);
             first_payload(&mut db,read);
         }
-        "scoped"=>{scoped_fixture(&mut db);}
+        "scoped"=>{scoped_fixture(&mut db);leased_batch_fixture();}
         "scoped-race"=>{scoped_race(&mut db);}
         "after"=>{
             first_payload(&mut db,read);

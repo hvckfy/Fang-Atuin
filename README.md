@@ -123,3 +123,10 @@ MIT. This independent project is informed by the protocol and source of upstream
 
 The [Stage 3 client assertions](fixtures/upstream-client-reference/candidate.py)
 require disposable accounts and PostgreSQL. See [the plan](PLAN.md).
+
+### Stage 3 application performance repeat
+
+[Sync tuning and diagnostics](docs/STAGE3.md#application-only-sync-experiment)
+cover single-pass upload decoding, strict batched writes and page formatting
+on the existing Fang revision. The comparison remains manually gated on
+hosted stock-client acceptance.
