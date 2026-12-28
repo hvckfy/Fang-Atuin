@@ -188,8 +188,12 @@ fn main() {
             // same backend, including the other tenant and escaped overflow.
             let profile=JsonPageProfile::new(100,MAX_PROFILE_DOCUMENT_BYTES).unwrap();
             // Reuse a single backend across tenants, empty results and errors.
+            // The pool requires a static registry. Materialize these two
+            // references once for this short-lived fixture process, keeping
+            // its proof graph independent of cross-crate constant evaluation.
+            let reads:&'static [&'static str;2]=Box::leak(Box::new([CONTROLLED_PAGE_SQL,CONTROLLED_STATUS_SQL]));
             let cached=Pool::loopback_trust(15433,"fang","fang",1,timeout).unwrap()
-                .with_controlled_reads(&[CONTROLLED_PAGE_SQL,CONTROLLED_STATUS_SQL],2).unwrap();
+                .with_controlled_reads(reads,2).unwrap();
             for reader in [user,other,user] {
                 let mut fast=cached.checkout(timeout).unwrap();
                 assert!(controlled_status(&mut fast,reader,scoped_timeout())==
