@@ -26,7 +26,7 @@ fn positive_number(value: &[u8], maximum: u32, invalid: &'static str,
 }
 
 fn main() -> io::Result<()> {
-    // The standalone health profile remains loopback only. These are small
+    // The service remains loopback only. These are small
     // non-secret environment subsets of the upstream host/port settings, not
     // general server.toml, CLI, TLS, or database configuration.
     let host = std::env::var_bytes(b"ATUIN_HOST").unwrap_or(b"");
@@ -41,6 +41,10 @@ fn main() -> io::Result<()> {
 
     // Read the original bytes so invalid UTF-8 cannot fall back to root.
     let prefix = std::env::var_bytes(b"FANG_ATUIN_PATH_PREFIX").unwrap_or(b"");
+    if let Some(dir)=std::env::var_bytes(b"FANG_ATUIN_SYNC_DIR") {
+        if !prefix.is_empty() {return Err(invalid());}
+        return serve(&address,std::str::from_utf8(dir).map_err(|_|invalid())?);
+    }
     let mut app = fang_atuin_core::application_with_prefix(prefix)?;
     // This optional benchmark setting retains its usual 1–4096 range.
     // A present non-UTF-8 or malformed value is an error, never a default.
@@ -60,4 +64,206 @@ fn main() -> io::Result<()> {
         address.as_str(), &AtomicBool::new(false),
         ConcurrentConfig { workers: 2, queue_capacity: 128, drain_timeout: Duration::ZERO },
     )
+}
+
+mod account;
+mod store;
+
+use atuin_auth_codec::{HeaderError,Reason};
+use atuin_record_codec::{OwnedNextQuery,Record};
+use fang::{ApplicationError,CompletionConfig,CompletionSender,Request,RouterBuilder,Server,Status};
+use fang_api_auth::{LegacyCliTokenKey,LegacyCliToken};
+use fang_postgres::SessionLease;
+use fang_postgres_secure::{Config,Pool,SecureTransport};
+use fang_password::PasswordGate;
+use fang_tls_openssl::cleanse;
+use std::io::Read;
+use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
+use std::sync::{Arc,Condvar,Mutex};
+use std::thread;
+
+const MAX:usize=1048576;
+const WAIT:Duration=Duration::from_secs(5);
+const CAPS:&[u8]=br#"{"version":"3107083a4e7dff41","capabilities":{"sh.atuin.server/capabilities":{"version":1},"sh.atuin.server/records.page_size":{"version":1,"page_size":100}}}"#;
+type Db<'a>=SessionLease<'a,SecureTransport>;
+struct Secret(Vec<u8>);
+impl Drop for Secret {
+    fn drop(&mut self){cleanse(self.0.as_mut_slice());}
+}
+fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidInput,"sync profile refused")}
+
+fn secret(path:&str,size:usize)->io::Result<Secret>{
+    let mut file=std::fs::OpenOptions::new().read(true).custom_flags(0o400000|0o4000).open(path)?;
+    let meta=file.metadata()?;
+    if !meta.is_file() || meta.permissions().mode()&0o077!=0 || meta.len()!=size as u64{return Err(invalid());}
+    let mut out=Secret(vec![0u8;size]);
+    file.read_exact(&mut out.0)?;
+    Ok(out)
+}
+
+#[derive(Clone,Copy)]
+enum Route { Health,Caps,User,Register,Login,Me,Logout,Change,Delete,Index,Next,Upload,Reset }
+struct Job {
+    route:Route,
+    digest:Secret,
+    body:Secret,
+    page:Option<OwnedNextQuery>,
+    records:Option<Vec<Record>>,
+    sender:CompletionSender,
+}
+struct Service{
+    pool:Pool,
+    key:LegacyCliTokenKey,
+    passwords:PasswordGate,
+    locks:Vec<Mutex<()>>,
+    queue:Mutex<Vec<Job>>,
+    ready:Condvar,
+}
+impl Service {
+    fn lease(&self)->Result<Db<'_>,Reason>{
+        self.pool.checkout(WAIT).map_err(|_|Reason::DatabaseError)
+    }
+}
+
+fn send(mut sender:CompletionSender,status:Status,body:&[u8])->Result<(),ApplicationError>{
+    if !sender.set_status(status){return Err(ApplicationError::Internal);}
+    sender.add_header(b"Atuin-Version",fang_atuin_core::REFERENCE_VERSION).map_err(|_|ApplicationError::Internal)?;
+    sender.add_header(b"X-Clacks-Overhead",b"GNU Terry Pratchett, Kris Nova").map_err(|_|ApplicationError::Internal)?;
+    if !body.is_empty(){
+        sender.content_type(b"application/json").map_err(|_|ApplicationError::Internal)?;
+        if !sender.append(body){return Err(ApplicationError::Internal);}
+    }
+    sender.publish().map_err(|_|ApplicationError::Internal)?;
+    Ok(())
+}
+fn refuse(sender:CompletionSender,reason:Reason)->Result<(),ApplicationError>{
+    let status=match reason.status(){
+        400=>Status::BadRequest,401=>Status::Unauthorized,403=>Status::Forbidden,
+        404=>Status::NotFound,_=>Status::InternalServerError,
+    };
+    send(sender,status,&reason.body().map_err(|_|ApplicationError::Internal)?)
+}
+
+fn worker(service:Arc<Service>){
+    loop {
+        let mut job={
+            let mut queue=service.queue.lock().unwrap();
+            while queue.is_empty(){queue=service.ready.wait(queue).unwrap();}
+            queue.remove(0)
+        };
+        if job.sender.is_cancelled(){continue;}
+        match account::handle(&service,&mut job){
+            Ok(data)=>{
+                let data=Secret(data);
+                let _=send(job.sender,Status::Ok,&data.0);
+            }
+            Err(reason)=>{let _=refuse(job.sender,reason);}
+        }
+    }
+}
+
+fn digest(service:&Service,req:&Request)->Result<Secret,Reason>{
+    let value=atuin_auth_codec::http::extract_authorization(req).map_err(|e|match e{
+        HeaderError::Missing=>Reason::MissingAuthorization,_=>Reason::InvalidAuthorization,
+    })?;
+    let token=LegacyCliToken::parse_generated(value.as_bytes()).map_err(|_|Reason::SessionNotFound)?;
+    let digest=service.key.digest(&token).map_err(|_|Reason::DatabaseError)?;
+    Ok(Secret(digest.as_bytes().to_vec()))
+}
+
+fn dispatch(service:&Service,route:Route,req:&Request,sender:CompletionSender)->Result<(),ApplicationError>{
+    let digest=match route{
+        Route::Health=>return send(sender,Status::Ok,fang_atuin_core::HEALTH_BODY),
+        Route::Caps=>return send(sender,Status::Ok,CAPS),
+        Route::Register|Route::Login|Route::User=>Secret(Vec::new()),
+        _=>match digest(service,req){Ok(value)=>value,Err(e)=>return refuse(sender,e)},
+    };
+    let mut job=Job{route,digest,body:Secret(Vec::new()),page:None,records:None,sender};
+    match route{
+        Route::User=>{
+            let name=req.param(b"name").ok_or(ApplicationError::BadRequest)?;
+            if name.len()>128{return refuse(job.sender,Reason::UserNotFound);}
+            job.body=Secret(name.to_vec());
+        }
+        Route::Register|Route::Login|Route::Change|Route::Delete=>{
+            if req.body().len()>atuin_auth_codec::MAX_DOCUMENT_BYTES{
+                return send(job.sender,Status::BadRequest,b"{}");
+            }
+            let types=req.header_values(b"content-type");
+            if types.len()!=1 || !types[0].split(|b|*b==b';').next().unwrap_or(b"").eq_ignore_ascii_case(b"application/json"){
+                return send(job.sender,Status::UnsupportedMediaType,b"{}");
+            }
+            job.body=Secret(req.body().to_vec());
+        }
+        Route::Next=>{
+            let limit=atuin_record_codec::NextPageLimit::new(100).map_err(|_|ApplicationError::Internal)?;
+            match atuin_record_codec::extract_next_query(req,limit){
+                Ok(page)=>job.page=Some(page),
+                Err(_)=>return send(job.sender,Status::BadRequest,b"{}"),
+            }
+        }
+        Route::Upload=>{
+            let limit=atuin_record_codec::RecordDocumentLimit::new(MAX).map_err(|_|ApplicationError::Internal)?;
+            let limits=atuin_record_http_response::UploadLimits::new(100,limit).map_err(|_|ApplicationError::Internal)?;
+            match atuin_record_http_response::extract_upload(req,&atuin_record_codec::FangUuidCodec,limits){
+                Ok(rows)=>job.records=Some(rows),
+                Err(_)=>return send(job.sender,Status::BadRequest,b"{}"),
+            }
+        }
+        _=>()
+    }
+    let mut queue=service.queue.lock().unwrap();
+    if queue.len()>=32{
+        drop(queue);
+        return send(job.sender,Status::ServiceUnavailable,b"{}");
+    }
+    queue.push(job);
+    service.ready.notify_one();
+    Ok(())
+}
+
+fn serve(address:&str,dir:&str)->io::Result<()>{
+    if !dir.starts_with('/') || dir.len()>2048{return Err(invalid());}
+    let key=LegacyCliTokenKey::import(&secret(&format!("{}/session-key",dir),32)?.0).map_err(|_|invalid())?;
+    let config=Config::new("127.0.0.1:15439".parse().map_err(|_|invalid())?,"localhost",
+        &format!("{}/ca.pem",dir),"fang_sync","fang_atuin_stock_client_ci",
+        &secret(&format!("{}/sync-password",dir),64)?.0).map_err(|_|invalid())?;
+    let pool=fang_postgres_secure::pool_extended(config,100,WAIT).map_err(|_|invalid())?;
+    let mut db=pool.checkout(WAIT).map_err(|_|invalid())?;
+    db.query("SELECT user_id FROM sync_private.sessions LIMIT 0",&[]).map_err(|_|invalid())?;
+    db.release().map_err(|_|invalid())?;
+    let mut locks=Vec::new();
+    for _ in 0..64{locks.push(Mutex::new(()));}
+    let service=Arc::new(Service{pool,key,locks,
+        passwords:PasswordGate::new(8,8*fang_password::MEMORY_KIB).map_err(|_|invalid())?,
+        queue:Mutex::new(Vec::new()),ready:Condvar::new()});
+    let mut routes=RouterBuilder::new(&[]);
+    let patterns:[(&[u8],&[u8],Route);13]=[
+        (b"GET",b"/healthz",Route::Health),(b"GET",b"/api/v0/capabilities",Route::Caps),
+        (b"GET",b"/user/:name",Route::User),(b"POST",b"/register",Route::Register),
+        (b"POST",b"/login",Route::Login),(b"GET",b"/api/v0/me",Route::Me),
+        (b"POST",b"/logout",Route::Logout),(b"DELETE",b"/account",Route::Delete),
+        (b"PATCH",b"/account/password",Route::Change),(b"GET",b"/api/v0/record",Route::Index),
+        (b"GET",b"/api/v0/record/next",Route::Next),(b"POST",b"/api/v0/record",Route::Upload),
+        (b"DELETE",b"/api/v0/store",Route::Reset),
+    ];
+    for &(method,path,route) in &patterns{
+        let state=service.clone();
+        let limit=if matches!(route,Route::Index|Route::Next){MAX}else{4096};
+        routes.add_pattern_with_completion(method,path,limit,move |request,_,sender|
+            dispatch(&state,route,request,sender),&[]).map_err(|_|invalid())?;
+    }
+    let router=routes.build().map_err(|_|invalid())?;
+    let mut cfg=ServerConfig::default();
+    cfg.request_body_limit=MAX;
+    cfg.request_body_budget=Some(16*MAX);
+    cfg.response_body_limit=MAX;
+    let server=Server::bind(address,cfg)?;
+    for _ in 0..8{
+        let state=service.clone();
+        thread::Builder::new().spawn(move ||worker(state))?;
+    }
+    server.run_concurrent_with_completion(&router,&AtomicBool::new(false),
+        ConcurrentConfig{workers:4,queue_capacity:128,drain_timeout:Duration::ZERO},
+        CompletionConfig{extra_count:48,initialized_bytes:112*MAX})
 }

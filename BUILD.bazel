@@ -7,11 +7,30 @@ rattle_library(
 
 rattle_test(name = "health_test", crate = ":fang_atuin_core", fallback = False)
 
+
 rattle_binary(
     name = "fang_atuin",
     root = "cmd/main.rt",
-    srcs = ["cmd/main.rt"],
-    deps = [":fang_atuin_core", "@fang//:fang", "@rattle//library/std"],
-    proofs = [],
+    srcs = ["cmd/main.rt", "cmd/account.rt", "cmd/store.rt"],
+    const_eval = True,
+    deps = [
+        ":fang_atuin_core",
+        "@fang//:fang",
+        "@fang_uuid//:fang_uuid",
+        "@atuin_record_codec//:atuin_record_codec",
+        "@atuin_postgres_records//:atuin_postgres_records",
+        "@atuin_record_http_response//:atuin_record_http_response",
+        "@atuin_auth_codec//:atuin_auth_codec",
+        "@fang_postgres//:fang_postgres",
+        "@fang_postgres_secure//:fang_postgres_secure",
+        "@fang_password//:fang_password",
+        "@fang_api_auth//:fang_api_auth",
+        "@fang_tls_openssl//:fang_tls_openssl",
+        "@rattle//library/std",
+    ],
+    cc_deps = [],
+    axioms = ["fang_tls_openssl::ffi::*", "fang_password::ffi::*"],
+    foreign_stack = 524288,
     fallback = False,
+    visibility = ["//visibility:private"],
 )

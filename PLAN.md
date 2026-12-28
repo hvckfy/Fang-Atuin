@@ -99,3 +99,9 @@ fixture and the live candidate listener. The stock reference still checks
 token reuse. The candidate requires separate sessions, checks encrypted
 rows plus decrypted history, repeats uploads and reads across tenants.
 No hosted candidate result or benchmark is claimed.
+
+The integration branch now connects the original executable to the hosted
+client fixture via a bounded worker queue, secure pool and scoped operations.
+CI runs the stock schema migrator first, stops it, verifies the candidate PID
+and performs client sync followed by lifecycle checks. This single-instance
+candidate has a separate session table and is not an A3 migration.

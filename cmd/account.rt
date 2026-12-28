@@ -1,0 +1,172 @@
+#![dialect(Rust)]
+
+// Single service instance. Each account's final authorization and operation
+// share a stripe. Password verification owns neither a stripe nor a DB lease.
+use super::*;
+use atuin_auth_codec::{PasswordField, identity_body};
+use fang_api_auth::LegacyCliToken;
+use fang_postgres::{Field, Parameter as P, QueryResult};
+use fang_password::PasswordHash;
+
+fn text(bytes:&[u8])->Result<&str,Reason>{
+    std::str::from_utf8(bytes).map_err(|_|Reason::DatabaseError)
+}
+
+fn decode(field:&PasswordField<'_>)->Result<Secret,Reason>{
+    let mut value=Secret(vec![0u8;field.decoded_bytes()]);
+    field.decode_into(&mut value.0).map_err(|_|Reason::InvalidAuthorization)?;
+    Ok(value)
+}
+
+fn query(db:&mut Db<'_>,sql:&str,args:&[P<'_>])->Result<QueryResult,Reason>{
+    db.query(sql,args).map_err(|_|Reason::DatabaseError)
+}
+
+fn id(result:QueryResult,missing:Reason)->Result<i64,Reason>{
+    match result.rows.as_slice(){
+        []=>Err(missing),
+        [row]=>match row.as_slice(){
+            [Field::I64(n)] if *n>0=>Ok(*n),
+            _=>Err(Reason::DatabaseError),
+        },
+        _=>Err(Reason::DatabaseError),
+    }
+}
+
+fn lookup(db:&mut Db<'_>,name:&str)->Result<i64,Reason>{
+    id(query(db,"SELECT id FROM public.users WHERE username::text=$1 LIMIT 2",
+        &[P::Text(name)])?,Reason::UserNotFound)
+}
+
+fn authorize(db:&mut Db<'_>,digest:&[u8])->Result<i64,Reason>{
+    id(query(db,"SELECT user_id FROM sync_private.sessions WHERE digest=$1
+        AND issued_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP",
+        &[P::Bytes(digest)])?,Reason::SessionNotFound)
+}
+
+fn verifier(db:&mut Db<'_>,user:i64)->Result<Secret,Reason>{
+    let mut result=query(db,"SELECT password::text FROM public.users WHERE id=$1",&[P::I64(user)])?;
+    match result.rows.pop().and_then(|mut row|row.pop()){
+        Some(Field::Text(value))=>Ok(Secret(value)),
+        _=>Err(Reason::UserNotFound),
+    }
+}
+
+fn issue(service:&Service,mut db:Db<'_>,user:i64)->Result<Vec<u8>,Reason>{
+    let token=LegacyCliToken::generate().map_err(|_|Reason::DatabaseError)?;
+    let digest=service.key.digest(&token).map_err(|_|Reason::DatabaseError)?;
+    // The caller already holds the user row lock. Reap only this account.
+    query(&mut db,"WITH expired AS (DELETE FROM sync_private.sessions
+        WHERE user_id=$1 AND expires_at<=CURRENT_TIMESTAMP RETURNING user_id)
+        SELECT count(*) FROM expired",&[P::I64(user)])?;
+    let inserted=query(&mut db,"INSERT INTO sync_private.sessions(user_id,digest)
+        SELECT $1,$2 WHERE (SELECT count(*) FROM sync_private.sessions WHERE user_id=$1)<64
+        RETURNING user_id",&[P::I64(user),P::Bytes(digest.as_bytes())])?;
+    if id(inserted,Reason::RegisterFailed)?!=user{return Err(Reason::DatabaseError);}
+    let mut body=b"{\"session\":\"".to_vec();
+    body.extend_from_slice(token.as_bytes());
+    body.extend_from_slice(b"\",\"auth\":\"cli\"}");
+    db.commit().map_err(|_|Reason::DatabaseError)?;
+    let _=db.release();
+    Ok(body)
+}
+
+fn register(service:&Service,body:&[u8])->Result<Vec<u8>,Reason>{
+    let form=atuin_auth_codec::register(body).map_err(|_|Reason::InvalidUsername)?;
+    let hash=service.passwords.hash(&decode(form.password())?.0).map_err(|_|Reason::RegisterFailed)?;
+    let mut db=service.lease()?;
+    db.begin().map_err(|_|Reason::DatabaseError)?;
+    let inserted=db.query("INSERT INTO public.users(username,email,password) VALUES($1,$2,$3) RETURNING id",
+        &[P::Text(text(form.username())?),P::Text(text(form.email())?),P::Text(text(hash.as_bytes())?)])
+        .map_err(|_|Reason::RegisterFailed)?;
+    issue(service,db,id(inserted,Reason::RegisterFailed)?)
+}
+
+fn credentials(service:&Service,job:&Job)->Result<Vec<u8>,Reason>{
+    let mut db=service.lease()?;
+    let (user,password,new_password)=match job.route{
+        Route::Login=>{
+            let form=atuin_auth_codec::login(&job.body.0).map_err(|_|Reason::PasswordIncorrect)?;
+            (lookup(&mut db,text(form.username())?)?,decode(form.password())?,None)
+        }
+        Route::Change=>{
+            let user=authorize(&mut db,&job.digest.0)?;
+            let form=atuin_auth_codec::change_password(&job.body.0).map_err(|_|Reason::PasswordIncorrect)?;
+            (user,decode(form.current_password())?,Some(decode(form.new_password())?))
+        }
+        _=>{
+            let user=authorize(&mut db,&job.digest.0)?;
+            let form=atuin_auth_codec::delete_account(&job.body.0).map_err(|_|Reason::PasswordIncorrect)?;
+            (user,decode(form.password())?,None)
+        }
+    };
+    let old=verifier(&mut db,user)?;
+    db.release().map_err(|_|Reason::DatabaseError)?;
+    if !service.passwords.verify(&password.0,&old.0).map_err(|_|Reason::DatabaseError)?{
+        return Err(Reason::PasswordIncorrect);
+    }
+    let replacement:Option<PasswordHash>=match new_password{
+        Some(p)=>Some(service.passwords.hash(&p.0).map_err(|_|Reason::PasswordChangeFailed)?),
+        None=>None,
+    };
+    let _guard=service.locks[(user%64) as usize].lock().unwrap();
+    if job.sender.is_cancelled(){return Err(Reason::DatabaseError);}
+    let mut db=service.lease()?;
+    db.begin().map_err(|_|Reason::DatabaseError)?;
+    id(query(&mut db,"SELECT id FROM public.users WHERE id=$1 AND password::text=$2 FOR UPDATE",
+        &[P::I64(user),P::Text(text(&old.0)?)])?,Reason::PasswordIncorrect)?;
+    if matches!(job.route,Route::Login){return issue(service,db,user);}
+    if authorize(&mut db,&job.digest.0)?!=user{return Err(Reason::SessionNotFound);}
+    query(&mut db,"WITH removed AS (DELETE FROM sync_private.sessions WHERE user_id=$1 RETURNING user_id)
+        SELECT count(*) FROM removed",&[P::I64(user)])?;
+    if let Some(hash)=replacement{
+        id(query(&mut db,"UPDATE public.users SET password=$2 WHERE id=$1 RETURNING id",
+            &[P::I64(user),P::Text(text(hash.as_bytes())?)])?,Reason::PasswordChangeFailed)?;
+    }else{
+        query(&mut db,"WITH a AS (DELETE FROM public.store WHERE user_id=$1),
+            b AS (DELETE FROM public.history WHERE user_id=$1) SELECT 1::integer",&[P::I64(user)])?;
+        id(query(&mut db,"DELETE FROM public.users WHERE id=$1 RETURNING id",
+            &[P::I64(user)])?,Reason::DeleteUserFailed)?;
+    }
+    db.commit().map_err(|_|Reason::DatabaseError)?;
+    let _=db.release();
+    Ok(b"{}".to_vec())
+}
+
+pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
+    match job.route{
+        Route::Register=>return register(service,&job.body.0),
+        Route::Login|Route::Delete|Route::Change=>return credentials(service,job),
+        Route::User=>{
+            let mut db=service.lease()?;
+            lookup(&mut db,text(&job.body.0)?)?;
+            let _=db.release();
+            return identity_body(&job.body.0).map_err(|_|Reason::DatabaseError);
+        }
+        _=>()
+    }
+    let mut first=service.lease()?;
+    let user=authorize(&mut first,&job.digest.0)?;
+    first.release().map_err(|_|Reason::DatabaseError)?;
+    let _guard=service.locks[(user%64) as usize].lock().unwrap();
+    let mut db=service.lease()?;
+    if authorize(&mut db,&job.digest.0)?!=user{return Err(Reason::SessionNotFound);}
+    if job.sender.is_cancelled(){return Err(Reason::DatabaseError);}
+    let result=match job.route{
+        Route::Me=>{
+            let result=query(&mut db,"SELECT username::text FROM public.users WHERE id=$1",&[P::I64(user)])?;
+            match result.rows.first().and_then(|row|row.first()){
+                Some(Field::Text(name))=>identity_body(name).map_err(|_|Reason::DatabaseError)?,
+                _=>return Err(Reason::SessionNotFound),
+            }
+        }
+        Route::Logout=>{
+            id(query(&mut db,"DELETE FROM sync_private.sessions WHERE digest=$1 RETURNING user_id",
+                &[P::Bytes(&job.digest.0)])?,Reason::SessionNotFound)?;
+            b"{}".to_vec()
+        }
+        _=>store::handle(&mut db,user,job)?,
+    };
+    let _=db.release();
+    Ok(result)
+}
