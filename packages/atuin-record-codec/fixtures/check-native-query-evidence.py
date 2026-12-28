@@ -750,7 +750,8 @@ def main():
             and re.fullmatch(r"[1-9][0-9]*",run) and re.fullmatch(r"[1-9][0-9]*",attempt)
             and os.environ["RECORD_NATIVE_CONFIG_PROFILE"]==CONFIG_PROFILE
             and os.environ["RATTLE_COMMIT"]==RATTLE and Path(".bazelversion").read_text().strip()=="9.3.1"
-            and Path("MODULE.bazel").read_text().count('    commit = "'+FANG+'",')==1,
+            # Both fang and fang_uuid must use the same reviewed revision.
+            and Path("MODULE.bazel").read_text().count('    commit = "'+FANG+'",')==2,
             "wrong exact native CI provenance")
     source={p:sha(read_leaf(Path(p),1024*1024)) for p in (*SOURCES,"proofs/Lib.antt","BUILD.bazel","MODULE.bazel",".bazelversion")}
     expected=os.environ.get("RECORD_NATIVE_POLICY_SHA256","")
