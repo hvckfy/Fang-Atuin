@@ -40,13 +40,6 @@ jobs:
           path: ~/.cache/rattle-proofs
           key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
       - run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          repository: hvckfy/Rattle-Fang
-          ref: b181d7a2b8b856b90f18ce9250c813e11b0b35b5
-          path: fang-sync-reference
-          persist-credentials: false
-      - run: bash fang-sync-reference/packages/fang-tls-openssl/ci/install-openssl.sh
       - name: Build and verify exact pinned consumer
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -54,8 +47,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
-          bazel build --@fang_openssl_backend//:mode=system --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:fang_atuin
-          bazel test --@fang_openssl_backend//:mode=system --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:health_test
+          bazel build --@fang_openssl_backend//:mode=isolated --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:fang_atuin
+          bazel test --@fang_openssl_backend//:mode=isolated --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:health_test
+          readelf -d bazel-bin/fang_atuin > "$RUNNER_TEMP/sync-linkage"
+          if grep -E '\(NEEDED\).*\[(libssl|libcrypto)[^]]*]' "$RUNNER_TEMP/sync-linkage"; then
+            echo "Stage 3 requires the isolated Argon2id provider"
+            exit 1
+          fi
       - name: Exercise the actual command over loopback HTTP
         run: bash tests/health.sh
       - name: Exact candidate and finite observer controls
