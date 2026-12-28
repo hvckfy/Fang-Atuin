@@ -46,13 +46,13 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: hvckfy/Rattle-Fang
-          ref: e1edd7c45efb0979cbbcb20b659db88fbc29efbc
+          ref: 64b344032e96686cedd2f38d7e6056feeba48cab
           path: fang-secure-reference
           persist-credentials: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: hvckfy/Rattle-Fang
-          ref: e1edd7c45efb0979cbbcb20b659db88fbc29efbc
+          ref: 64b344032e96686cedd2f38d7e6056feeba48cab
           path: fang-codec-reference
           persist-credentials: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -67,12 +67,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git -C fang-secure-reference rev-parse HEAD)" = e1edd7c45efb0979cbbcb20b659db88fbc29efbc
-          test "$(git -C fang-secure-reference rev-parse HEAD^{tree})" = aad95f9289a8ace96fbb95211003797b4a5e17c4
-          test "$(grep -Fc '    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",' fixtures/legacy-auth-ci/MODULE.bazel)" = 8
-          test "$(git -C fang-codec-reference rev-parse HEAD)" = e1edd7c45efb0979cbbcb20b659db88fbc29efbc
-          test "$(git -C fang-codec-reference rev-parse HEAD^{tree})" = aad95f9289a8ace96fbb95211003797b4a5e17c4
-          test "$(grep -Fc '    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",' packages/atuin-auth-codec/MODULE.bazel)" = 1
+          test "$(git -C fang-secure-reference rev-parse HEAD)" = 64b344032e96686cedd2f38d7e6056feeba48cab
+          test "$(git -C fang-secure-reference rev-parse HEAD^{tree})" = afab61401eed1dc624b88c1bac5f40391b0ddc0d
+          test "$(grep -Fc '    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",' fixtures/legacy-auth-ci/MODULE.bazel)" = 8
+          test "$(git -C fang-codec-reference rev-parse HEAD)" = 64b344032e96686cedd2f38d7e6056feeba48cab
+          test "$(git -C fang-codec-reference rev-parse HEAD^{tree})" = afab61401eed1dc624b88c1bac5f40391b0ddc0d
+          test "$(grep -Fc '    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",' packages/atuin-auth-codec/MODULE.bazel)" = 1
           test "$(git -C atuin-reference rev-parse HEAD)" = d57805f70157da858c3d7fb6644315cc7720f1dc
           test "$(git -C atuin-reference hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
           python3 -I fixtures/sqlx-oracle/verify-source-alignment.py atuin-reference . "$EXPECTED_HEAD"

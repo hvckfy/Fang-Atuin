@@ -25,44 +25,44 @@ git_override(
 git_override(
     module_name = "fang",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
 )
 # Only this secure consumer root opts into Fang's merged extended PG pool.
 # The HTTP and secure modules use one reviewed Fang revision.
 git_override(
     module_name = "fang_postgres",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
     strip_prefix = "packages/fang-postgres",
 )
 git_override(
     module_name = "fang_postgres_secure",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
     strip_prefix = "packages/fang-postgres-secure",
 )
 git_override(
     module_name = "fang_sqlx_profile",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
     strip_prefix = "packages/fang-sqlx-profile",
 )
 git_override(
     module_name = "fang_sqlx_postgres",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
     strip_prefix = "packages/fang-sqlx-postgres",
 )
 git_override(
     module_name = "fang_tls_openssl",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
     strip_prefix = "packages/fang-tls-openssl",
 )
 git_override(
     module_name = "fang_openssl_backend",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
     strip_prefix = "packages/fang-openssl-backend",
 )
 
@@ -128,27 +128,27 @@ bazel_dep(name = "fang_password", version = "0.1.0")
 git_override(
     module_name = "fang_password",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
     strip_prefix = "packages/fang-password",
 )
 bazel_dep(name = "fang_api_auth", version = "0.1.0")
 git_override(
     module_name = "fang_api_auth",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
     strip_prefix = "packages/fang-api-auth",
 )
 bazel_dep(name = "fang_crypto", version = "0.1.0")
 git_override(
     module_name = "fang_crypto",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
     strip_prefix = "packages/fang-crypto",
 )
 bazel_dep(name = "fang_uuid", version = "0.1.0")
 git_override(
     module_name = "fang_uuid",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
     strip_prefix = "packages/fang-uuid",
 )

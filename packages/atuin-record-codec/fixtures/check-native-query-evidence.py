@@ -7,7 +7,7 @@ import re
 import sys
 
 RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
-FANG = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc"
+FANG = "64b344032e96686cedd2f38d7e6056feeba48cab"
 RUNNER_SHA = "cc9234934ca299099b11badacbebc1a77a7721613fcb1aeb4ab3246d301c4ec2"
 RULES_SHA = "3d00293faee8817744c4a83e73daf2c01646e1b562a913e0c9623bbff8c2bd32"
 SOURCES = tuple("src/" + n + ".rt" for n in

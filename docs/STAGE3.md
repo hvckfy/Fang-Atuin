@@ -124,3 +124,12 @@ Larger uploads check remaining IDs in one bound query, batch the inserts
 and recheck skipped IDs. The 100-row fixture seed is outside the timer.
 The comparison times single-record uploads. Do not extrapolate one to the
 other or attribute a combined result to an individual change.
+
+### Fang 64b34403 repeat
+
+Use [64b34403](https://github.com/hvckfy/Rattle-Fang/commit/64b344032e96686cedd2f38d7e6056feeba48cab)
+for the core and all Fang packages. Compare against the same application
+in runs 52393664600 and 52397292422. Keep the 100-slot pool, strict
+return after writes and worker defaults. This isolates the dependency
+update, including clock and row decoding changes. The new optional
+scoped-insert pool is a separate experiment, not enabled by a pin change.

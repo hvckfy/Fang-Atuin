@@ -46,7 +46,7 @@ working files and their physical build inputs. Provider and mutation runs
 must produce fresh evidence. A subsequent codec change needs a separate
 scope review. This does not implement the approval service proposed in #56.
 
-The dependency repeat uses scope stage3-fang-e1edd7c4-v1 against 7cff203e.
+The dependency repeat uses scope stage3-fang-64b34403-v1 against 7cff203e.
 The six codec substitutions are the module pin, evidence pin, README, page
 encoder, status ordering and tests. The native status projection and A3 bytea projection have
 separate exact digests. Only the host representation differs. No historical

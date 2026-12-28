@@ -6,7 +6,7 @@ The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh
 
 ## Stage 3 PostgreSQL sync
 
-The [Fang dependency repeat](docs/STAGE3.md#fang-e1edd7c4-repeat) uses a common revision across the service, independent packages and legacy fixture.
+The [Fang dependency repeat](docs/STAGE3.md#fang-64b34403-repeat) uses a common revision across the service, independent packages and legacy fixture.
 
 The [single-statement read candidate](docs/STAGE3.md#single-statement-sync-reads) targets page and index costs on the same Fang revision as the previous repeat.
 

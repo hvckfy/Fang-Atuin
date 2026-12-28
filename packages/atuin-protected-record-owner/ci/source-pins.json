@@ -1,8 +1,8 @@
 {
-  "scope": "stage3-fang-e1edd7c4-v1",
+  "scope": "stage3-fang-64b34403-v1",
   "base": "7cff203ec98ef5c6627e60f16e53ca06e64a5491",
-  "codec_tree": "5c7154aae9b27cebcf36e539b0abcecd8da75c82",
-  "fang": "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+  "codec_tree": "df20754fd35ec7a2e112b6d3660c7b552aed113c",
+  "fang": "64b344032e96686cedd2f38d7e6056feeba48cab",
   "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
   "bazel": "9.3.1",
   "catalogue": {
@@ -80,15 +80,15 @@
     },
     {
       "path": "A:packages/atuin-postgres-records/MODULE.bazel",
-      "blob": "269fc0762d2a08d2cf600e3d495f25272332da0e"
+      "blob": "b87442c95b5ae01f94b342e8f9aa7fbe5e816892"
     },
     {
       "path": "A:packages/atuin-record-codec/MODULE.bazel",
-      "blob": "f49d859419f59303848cacd58f7418af697e5ae9"
+      "blob": "5a5d88a75ff81ebf037e96b0c63df2f467b8939c"
     },
     {
       "path": "A:packages/atuin-secure-startup/MODULE.bazel",
-      "blob": "20a755c937ce7dc8dbac7e28a70f8a70cb5a2669"
+      "blob": "882ae2f5d6b4e75c87562eec74f9fca332363586"
     },
     {
       "path": "A:packages/atuin-protected-auth-flow/MODULE.bazel",
