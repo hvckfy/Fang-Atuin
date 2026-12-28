@@ -18,8 +18,21 @@ fn decode(field:&PasswordField<'_>)->Result<Secret,Reason>{
     Ok(value)
 }
 
+fn trace(stage:&'static str){
+    if std::env::var_bytes(b"FANG_ATUIN_TRACE_STAGES")==Some(b"1".as_slice()){
+        println!("stage {}",stage);
+    }
+}
+
 fn query(db:&mut Db<'_>,sql:&str,args:&[P<'_>])->Result<QueryResult,Reason>{
-    db.query(sql,args).map_err(|_|Reason::DatabaseError)
+    db.query(sql,args).map_err(|e|{
+        trace(match e{
+            fang_postgres::Error::Database(code) if code==*b"42501"=>"denied",
+            fang_postgres::Error::Database(_)=>"sql",
+            _=>"transport",
+        });
+        Reason::DatabaseError
+    })
 }
 
 fn id(result:QueryResult,missing:Reason)->Result<i64,Reason>{
@@ -53,29 +66,36 @@ fn verifier(db:&mut Db<'_>,user:i64)->Result<Secret,Reason>{
 }
 
 fn issue(service:&Service,mut db:Db<'_>,user:i64)->Result<Vec<u8>,Reason>{
+    trace("issue");
     let token=LegacyCliToken::generate().map_err(|_|Reason::DatabaseError)?;
     let digest=service.key.digest(&token).map_err(|_|Reason::DatabaseError)?;
     // The caller already holds the user row lock. Reap only this account.
     query(&mut db,"WITH expired AS (DELETE FROM sync_private.sessions
         WHERE user_id=$1 AND expires_at<=CURRENT_TIMESTAMP RETURNING user_id)
         SELECT count(*) FROM expired",&[P::I64(user)])?;
+    trace("insert-session");
     let inserted=query(&mut db,"INSERT INTO sync_private.sessions(user_id,digest)
         SELECT $1,$2 WHERE (SELECT count(*) FROM sync_private.sessions WHERE user_id=$1)<64
         RETURNING user_id",&[P::I64(user),P::Bytes(digest.as_bytes())])?;
     if id(inserted,Reason::RegisterFailed)?!=user{return Err(Reason::DatabaseError);}
+    trace("commit-session");
     let mut body=b"{\"session\":\"".to_vec();
     body.extend_from_slice(token.as_bytes());
     body.extend_from_slice(b"\",\"auth\":\"cli\"}");
     db.commit().map_err(|_|Reason::DatabaseError)?;
     let _=db.release();
+    trace("issued");
     Ok(body)
 }
 
 fn register(service:&Service,body:&[u8])->Result<Vec<u8>,Reason>{
+    trace("register");
     let form=atuin_auth_codec::register(body).map_err(|_|Reason::InvalidUsername)?;
+    trace("hash");
     let hash=service.passwords.hash(&decode(form.password())?.0).map_err(|_|Reason::RegisterFailed)?;
     let mut db=service.lease()?;
     db.begin().map_err(|_|Reason::DatabaseError)?;
+    trace("insert-user");
     let inserted=db.query("INSERT INTO public.users(username,email,password) VALUES($1,$2,$3) RETURNING id",
         &[P::Text(text(form.username())?),P::Text(text(form.email())?),P::Text(text(hash.as_bytes())?)])
         .map_err(|_|Reason::RegisterFailed)?;
@@ -139,6 +159,7 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
         Route::Login|Route::Delete|Route::Change=>return credentials(service,job),
         Route::User=>{
             let mut db=service.lease()?;
+            trace("lookup");
             lookup(&mut db,text(&job.body.0)?)?;
             let _=db.release();
             return identity_body(&job.body.0).map_err(|_|Reason::DatabaseError);

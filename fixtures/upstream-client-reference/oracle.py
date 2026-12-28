@@ -609,7 +609,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 need(race_read(event),"unexpected stock response disconnect")
                 event["delivery"]="disconnected_after_validation"
             self.close_connection=True
-        except Exception:
+        except Exception as error:
+            # Only fixed phase/operation labels, status and source location.
+            # Do not log request data, response payloads or exception text.
+            if getattr(recorder, "candidate_trace", False):
+                at = error.__traceback__
+                print("Candidate observer", phase, self.command if self.command in ROUTES else "other",
+                      locals().get("status", "no-response"), type(error).__name__, at.tb_lineno, flush=True)
             event=None
             self.close_connection=True
         finally:

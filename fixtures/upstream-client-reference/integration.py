@@ -55,8 +55,10 @@ def process(stock, port):
         args = [str(ROOT / "atuin-server"), "start", "--host", ref.HOST, "--port", str(port)]
     else:
         env.update(database_env(), ATUIN_PORT=str(port))
+        if "--compare" not in sys.argv:
+            env["FANG_ATUIN_TRACE_STAGES"] = "1"
         args = [str(CANDIDATE)]
-    with subprocess.Popen(args, cwd=home, env=env, stdout=subprocess.DEVNULL,
+    with subprocess.Popen(args, cwd=home, env=env, stdout=None if "FANG_ATUIN_TRACE_STAGES" in env else subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL) as proc:
         try:
             ref.wait_ready(proc, port)

@@ -103,11 +103,17 @@ def check_candidate(archive, root, server, port, cid, capture=None):
     need(not any(ref.pg_counts(cid).values()), "nonempty fixture")
     binary, metadata = ref.executable(archive, "atuin", root)
     recorder = ref.Recorder()
+    recorder.candidate_trace = True
     with ref.Proxy(port, recorder) as proxy:
         thread = threading.Thread(target=proxy.serve_forever, daemon=True)
         thread.start()
         try:
-            exercise(binary, root, proxy.server_port, cid, recorder)
+            try:
+                exercise(binary, root, proxy.server_port, cid, recorder)
+            except Exception:
+                print("Failed phase", recorder.phase, "observed statuses",
+                      [e["status"] for e in recorder.events[-8:]], "server exit", server.poll(), flush=True)
+                raise
         finally:
             proxy.shutdown()
             thread.join(timeout=5)
