@@ -1,7 +1,11 @@
 #![dialect(Rust)]
 
-//! Provider-free success response construction for already selected typed
-//! records or status tails. No query, account, storage, route or authority.
+//! Success response construction for already selected typed records, status
+//! tails, and the existing scoped encoded page operation. No provider
+//! setup, account lookup, new storage operation, route or authority.
+mod scoped_page;
+pub use crate::scoped_page::{scoped_page_response, ScopedPageResponseError};
+
 use atuin_record_codec::{encode_with_limit, encode_status, Error as RecordError,
     Record, RecordDocumentLimit, StatusError, StatusTail, UuidCodec};
 use fang::{JsonError, JsonLimits, Response, Status};

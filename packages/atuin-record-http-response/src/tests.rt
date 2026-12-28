@@ -4,6 +4,8 @@ use super::*;
 use atuin_record_codec::{FangUuidCodec, MAX_PROFILE_DOCUMENT_BYTES, MAX_RECORDS, MAX_STATUS_SERIES};
 use fang::{App, ApplicationError, Request, RequestValues};
 use fang::testing::exchange;
+use atuin_postgres_records::{Error as PgRecordError, JsonPageError, JsonPageProfile};
+use crate::scoped_page::from_produced_page;
 
 fn full_limit() -> RecordDocumentLimit {
     RecordDocumentLimit::new(MAX_PROFILE_DOCUMENT_BYTES).unwrap()
@@ -121,4 +123,68 @@ fn typed_page_and_status_rejections_are_preserved() {
         StatusTail::new(identity(1), b"tag", 2).unwrap()];
     assert!(matches!(status_response(&duplicate, full_limit()),
         Err(Error::Status(StatusError::DuplicateSeries))));
+}
+
+fn scoped_fixture_rows(first: usize, count: usize, payload: usize) -> Vec<Record> {
+    let mut rows = Vec::new();
+    for i in first..first + count {
+        rows.push(Record::from_parts(identity(i + 1), i as i64, identity(1), i as i64,
+            b"v0".to_vec(), b"tag".to_vec(), vec![b'x'; payload], b"fixture".to_vec()).unwrap());
+    }
+    rows
+}
+
+// Synthetic only: call the same crate-private ownership-transfer function
+// with actual codec output; no simulated or real PostgreSQL session, no
+// extra public constructor for raw bytes, no claim of executing the query.
+#[test]
+fn scoped_page_response_preserves_owned_100_100_1_and_empty_pages() {
+    let profile = JsonPageProfile::new(100, MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+    assert_eq!(profile.max_records(), 100);
+    assert!(JsonPageProfile::new(101, MAX_PROFILE_DOCUMENT_BYTES).is_err());
+    for (first, count) in [(0usize, 100usize), (100, 100), (200, 1), (201, 0)] {
+        let expected = encode_with_limit(&scoped_fixture_rows(first, count, 16),
+            &FangUuidCodec, full_limit()).unwrap();
+        ordinary_wire(move |_, _| {
+            let produced = encode_with_limit(&scoped_fixture_rows(first, count, 16),
+                &FangUuidCodec, full_limit()).map_err(JsonPageError::Encode);
+            from_produced_page(produced, profile).map_err(|_| ApplicationError::Internal)
+        }, expected.as_slice());
+    }
+}
+
+#[test]
+fn scoped_page_response_keeps_explicit_document_limit_and_producer_error() {
+    let rows = scoped_fixture_rows(0, 100, 1024);
+    let expected = encode_with_limit(&rows, &FangUuidCodec, full_limit()).unwrap();
+    assert!(expected.len() > 65536 && expected.len() <= MAX_PROFILE_DOCUMENT_BYTES);
+    let exact = JsonPageProfile::new(100, expected.len()).unwrap();
+    let exact_limit = RecordDocumentLimit::new(exact.max_json_bytes()).unwrap();
+    let produced = encode_with_limit(&rows, &FangUuidCodec, exact_limit)
+        .map_err(JsonPageError::Encode);
+    assert!(from_produced_page(produced, exact).is_ok());
+
+    let short = JsonPageProfile::new(100, expected.len() - 1).unwrap();
+    let short_limit = RecordDocumentLimit::new(short.max_json_bytes()).unwrap();
+    let refused = encode_with_limit(&rows, &FangUuidCodec, short_limit)
+        .map_err(JsonPageError::Encode);
+    assert!(matches!(from_produced_page(refused, short),
+        Err(ScopedPageResponseError::Page(JsonPageError::Encode(RecordError::OutputLimit)))));
+    // A defensive transfer-level limit, independent from the producer.
+    // The production call supplies the same profile to both operations.
+    assert!(matches!(from_produced_page(Ok(expected), short),
+        Err(ScopedPageResponseError::Response(_))));
+}
+
+#[test]
+fn scoped_page_response_preserves_page_failure_categories() {
+    let profile = JsonPageProfile::new(100, MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+    for error in [JsonPageError::Profile, JsonPageError::Read(PgRecordError::Page),
+        JsonPageError::Read(PgRecordError::Backend), JsonPageError::Read(PgRecordError::Finish),
+        JsonPageError::Encode(RecordError::OutputLimit)] {
+        match from_produced_page(Err(error), profile) {
+            Err(ScopedPageResponseError::Page(observed)) => assert_eq!(observed, error),
+            _ => panic!("expected the original page failure"),
+        }
+    }
 }
