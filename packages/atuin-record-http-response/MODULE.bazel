@@ -1,0 +1,26 @@
+module(name = "atuin_record_http_response", version = "0.1.0")
+bazel_dep(name = "rattle")
+bazel_dep(name = "fang", version = "0.2.0")
+bazel_dep(name = "fang_uuid", version = "0.1.0")
+bazel_dep(name = "atuin_record_codec", version = "0.1.0")
+local_path_override(
+    module_name = "atuin_record_codec",
+    path = "../atuin-record-codec",
+)
+git_override(
+    module_name = "rattle",
+    remote = "https://github.com/anthropics/rattle.git",
+    commit = "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    strip_prefix = "rattle",
+)
+git_override(
+    module_name = "fang",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "ce02a2768a4b208c9d12cc2560d5de4d9c35401e",
+)
+git_override(
+    module_name = "fang_uuid",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "e2577c1e10220dd829b68f4d5c889ea4f6fe5eea",
+    strip_prefix = "packages/fang-uuid",
+)

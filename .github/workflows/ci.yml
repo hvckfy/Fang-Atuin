@@ -1,10 +1,10 @@
 name: Fang-Atuin CI
 on:
   pull_request:
-    paths: ['src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'packages/atuin-protected-record-owner/**', 'packages/atuin-record-codec/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
+    paths: ['src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'packages/atuin-protected-record-owner/**', 'packages/atuin-record-codec/**', 'packages/atuin-record-http-response/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
   push:
     branches: [main]
-    paths: ['src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'packages/atuin-protected-record-owner/**', 'packages/atuin-record-codec/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
+    paths: ['src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'packages/atuin-protected-record-owner/**', 'packages/atuin-record-codec/**', 'packages/atuin-record-http-response/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
   workflow_dispatch:
 
 permissions:
@@ -91,6 +91,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           run=true
+          response=true
           if [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] &&
              [[ "$BASE_SHA" != 0000000000000000000000000000000000000000 ]] &&
              git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
@@ -101,20 +102,31 @@ jobs:
               .github/workflows/ci.yml; then
               run=false
             fi
+            if git diff --quiet --no-ext-diff "$BASE_SHA" HEAD -- \
+              packages/atuin-record-http-response packages/atuin-record-codec \
+              .github/workflows/ci.yml; then
+              response=false
+            fi
           fi
           printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
+          printf 'response=%s\n' "$response" >> "$GITHUB_OUTPUT"
           if [[ "$run" == false ]]; then
             echo "Ordinary status-owner native smoke: not applicable"
           fi
+          if [[ "$response" == false ]]; then
+            echo "Ordinary record HTTP response tests: not applicable"
+          fi
       - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
-        if: steps.package_scope.outputs.run == 'true'
+        id: ordinary_native_setup
+        if: steps.package_scope.outputs.run == 'true' || steps.package_scope.outputs.response == 'true'
         with:
           commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
           sources: 'true'
           swap-gb: '0'
           cache-proofs: 'false'
       - name: Restore standard library proofs
-        if: steps.package_scope.outputs.run == 'true'
+        id: ordinary_native_cache
+        if: steps.package_scope.outputs.run == 'true' || steps.package_scope.outputs.response == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/rattle-proofs
@@ -141,3 +153,32 @@ jobs:
           bazel build "${common[@]}" //:atuin_protected_record_owner
           bazel test "${common[@]}" --nocache_test_results --test_output=errors //:protected_record_owner_test
           echo "Ordinary native smoke completed; not full status-owner acceptance."
+
+      - name: Build and verify ordinary record HTTP responses
+        if: ${{ !cancelled() && steps.package_scope.outputs.response == 'true' && steps.ordinary_native_setup.outcome == 'success' && steps.ordinary_native_cache.outcome == 'success' }}
+        working-directory: packages/atuin-record-http-response
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+          test "$(cat .bazelversion)" = "9.3.1"
+          test "$(bazel --version)" = "bazel $(cat .bazelversion)"
+          common=(
+            --override_module="rattle=$RATTLE_WORKSPACE"
+            --sandbox_default_allow_network=false
+            --disk_cache="$HOME/.cache/rattle-proofs"
+            --jobs=2
+          )
+          native_profile=(
+            --trim_test_configuration=false
+            --nocache_test_results
+            --test_output=all
+            --flaky_test_attempts=1
+            --runs_per_test=1
+            --test_sharding_strategy=disabled
+          )
+          bazel build "${common[@]}" //:atuin_record_http_response @atuin_record_codec//:atuin_record_codec
+          bazel test "${common[@]}" "${native_profile[@]}" //:response_test
+          echo "Ordinary record HTTP response tests completed; not expanded wire or status-owner acceptance."
