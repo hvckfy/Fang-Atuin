@@ -1,0 +1,59 @@
+#![dialect(Rust)]
+
+use super::*;
+use atuin_postgres_records as pg;
+use atuin_record_codec::{self as codec, RecordDocumentLimit, StatusTail};
+use std::time::UNIX_EPOCH;
+
+struct Ids;
+impl pg::InternalUuidV7Source for Ids {
+    fn next_id(&mut self)->Option<[u8;16]>{
+        let now=UNIX_EPOCH.try_elapsed().ok()?;
+        let mut bytes=[0u8;10];
+        fang_tls_openssl::random_fill(&mut bytes).ok()?;
+        let a=u16::from_be_bytes([bytes[0],bytes[1]]) & 0x0fff;
+        let mut b=[0u8;8];
+        b.copy_from_slice(&bytes[2..]);
+        let id=fang_uuid::Uuid::from_v7_parts(now.as_millis() as u64,a,
+            u64::from_be_bytes(b)&0x3fff_ffff_ffff_ffff).ok()?;
+        Some(id.into_bytes())
+    }
+}
+
+pub(super) fn handle(db:&mut Db<'_>,user:i64,job:&mut Job)->Result<Vec<u8>,Reason>{
+    let error=Reason::DatabaseError;
+    let read=pg::ReadScope::from_trusted_user_id(user).map_err(|_|error)?;
+    let rt=pg::ScopedReadTimeout::from_millis(5000).ok_or(error)?;
+    let wt=pg::ScopedWriteTimeout::from_millis(5000).ok_or(error)?;
+    let limit=RecordDocumentLimit::new(MAX).map_err(|_|error)?;
+    let cancelled=AtomicBool::new(job.sender.is_cancelled());
+    match job.route{
+        Route::Index=>{
+            let rows=pg::series_tails_scoped(db,read,rt).map_err(|_|error)?;
+            let mut tails=Vec::new();
+            for row in &rows{
+                tails.push(StatusTail::new(*row.host(),row.tag(),row.idx()).map_err(|_|error)?);
+            }
+            codec::encode_status(&tails,limit).map_err(|_|error)
+        }
+        Route::Next=>{
+            let q=job.page.as_ref().ok_or(error)?;
+            let profile=pg::JsonPageProfile::new(100,MAX).map_err(|_|error)?;
+            pg::next_records_json_scoped(db,read,q.host(),q.tag(),q.start(),q.count(),profile,rt)
+                .map_err(|_|error)
+        }
+        Route::Reset=>{
+            let scope=pg::StoreResetScope::from_trusted_user_id(user).map_err(|_|error)?;
+            pg::reset_store_scoped(db,scope,wt,&cancelled).map_err(|_|error)?;
+            Ok(Vec::new())
+        }
+        Route::Upload=>{
+            let scope=pg::WriteScope::from_trusted_user_id(user).map_err(|_|error)?;
+            let batch=pg::prepare_record_write(scope,job.records.take().ok_or(error)?,
+                &mut Ids,&cancelled).map_err(|_|error)?;
+            atuin_record_http_response::scoped_upload_response(db,batch,wt,&cancelled).map_err(|_|error)?;
+            Ok(Vec::new())
+        }
+        _=>Err(error),
+    }
+}

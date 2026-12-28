@@ -1,0 +1,63 @@
+#![dialect(Rust)]
+
+//! Bounded extraction of an already admitted buffered upload document.
+//! No route registration, authorization, account scope, or storage operation.
+use atuin_record_codec::{decode_with_limit, Error as RecordError,
+    Record, RecordDocumentLimit, UuidCodec, MAX_RECORDS};
+use fang::{JsonError, JsonLimits, Request};
+
+/// Caller-selected count and complete document limits are independent.
+#[derive(Clone, Copy)]
+pub struct UploadLimits {
+    max_records: usize,
+    document: RecordDocumentLimit,
+}
+
+#[derive(Debug)]
+pub enum UploadError {
+    InvalidCountLimit,
+    InvalidDocumentLimit,
+    Request(JsonError),
+    Codec(RecordError),
+    CountLimit,
+}
+
+impl UploadLimits {
+    /// An empty upload is valid. The selected maximum is an explicit
+    /// positive count within the existing codec's bounded batch ceiling.
+    pub fn new(max_records: usize, document: RecordDocumentLimit) -> Result<Self, UploadError> {
+        if max_records == 0 || max_records > MAX_RECORDS {
+            return Err(UploadError::InvalidCountLimit);
+        }
+        Ok(Self { max_records, document })
+    }
+
+    pub fn max_records(&self) -> usize { self.max_records }
+    pub fn document(&self) -> RecordDocumentLimit { self.document }
+}
+
+/// Decode one complete upload after the ordinary HTTP transport has admitted
+/// its body. The caller owns route, account authentication, authorization,
+/// per-record service policy and any later insertion/transaction.
+///
+/// Use Fang's borrowed JSON validation for its real media and document
+/// contract. Then give the original bytes to the existing public typed
+/// codec; it indexes and decodes once under the same complete byte ceiling.
+/// That public codec accepts raw bytes, not a pre-indexed JsonTree. This
+/// entails a bounded borrowed validation pass, not an extra owned parse,
+/// reserialization or alternate media/parser implementation.
+///
+/// The codec keeps its own batch/field/UUID/shape refusals. The selected
+/// count is checked on the complete typed result (at most MAX_RECORDS);
+/// no truncation or partial result is returned. Error categories are not
+/// yet a stock HTTP status or precedence policy.
+pub fn extract_upload<C: UuidCodec>(request: &Request, codec: &C,
+    limits: UploadLimits) -> Result<Vec<Record>, UploadError> {
+    let json_limits = JsonLimits::new(limits.document.max_bytes())
+        .ok_or(UploadError::InvalidDocumentLimit)?;
+    let document = request.json_with_limits(json_limits).map_err(UploadError::Request)?;
+    let records = decode_with_limit(document.as_bytes(), codec, limits.document)
+        .map_err(UploadError::Codec)?;
+    if records.len() > limits.max_records { return Err(UploadError::CountLimit); }
+    Ok(records)
+}

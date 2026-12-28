@@ -1,10 +1,16 @@
 #![dialect(Rust)]
 
-//! Success response construction for already selected typed records, status
-//! tails, and the existing scoped encoded page operation. No provider
-//! setup, account lookup, new storage operation, route or authority.
+//! Ordinary record HTTP document boundary: success responses for already
+//! selected typed records and status, scoped page composition, and bounded
+//! buffered upload extraction and existing two-stage write composition.
+//! No provider setup, account lookup, new storage operation, route or authority.
 mod scoped_page;
+mod upload;
+mod upload_write;
 pub use crate::scoped_page::{scoped_page_response, ScopedPageResponseError};
+pub use crate::upload::{extract_upload, UploadError, UploadLimits};
+pub use crate::upload_write::{prepare_scoped_upload, scoped_upload_response,
+    PrepareUploadWriteError, ScopedUploadResponseError, UploadWriteProfile};
 
 use atuin_record_codec::{encode_with_limit, encode_status, Error as RecordError,
     Record, RecordDocumentLimit, StatusError, StatusTail, UuidCodec};

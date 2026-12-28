@@ -1,0 +1,108 @@
+#![dialect(Rust)]
+
+//! Two-stage composition with the existing ordinary typed write owner.
+//! Neither stage establishes identity, acquires a session, or mounts a route.
+
+use atuin_postgres_records::{add_prepared_records_scoped, prepare_record_write,
+    InternalUuidV7Source, PreparedRecordWrite, ScopedWriteTimeout, WriteError,
+    WriteReport, WriteScope};
+use atuin_record_codec::{UuidCodec, MAX_DATA_BYTES};
+use fang::{Request, Response, Status};
+use fang_postgres::CountedSessionOperations;
+use std::sync::atomic::{AtomicBool, Ordering};
+use crate::{extract_upload, UploadError, UploadLimits};
+
+/// Explicit effective local raw ciphertext allowance. The caller must
+/// select the service policy within the codec's existing per-field bound.
+/// A stock max_record_size of zero means unlimited in stock; it is not
+/// interpreted by this bounded package and no config is read here.
+#[derive(Clone, Copy)]
+pub struct UploadWriteProfile {
+    upload: UploadLimits,
+    max_ciphertext_bytes: usize,
+}
+
+#[derive(Debug)]
+pub enum PrepareUploadWriteError {
+    InvalidCiphertextLimit,
+    Upload(UploadError),
+    RecordTooLarge,
+    Write(WriteError),
+}
+
+impl UploadWriteProfile {
+    pub fn new(upload: UploadLimits, max_ciphertext_bytes: usize)
+        -> Result<Self, PrepareUploadWriteError> {
+        if max_ciphertext_bytes == 0 || max_ciphertext_bytes > MAX_DATA_BYTES {
+            return Err(PrepareUploadWriteError::InvalidCiphertextLimit);
+        }
+        Ok(Self { upload, max_ciphertext_bytes })
+    }
+
+    pub fn max_ciphertext_bytes(&self) -> usize { self.max_ciphertext_bytes }
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> Result<(), PrepareUploadWriteError> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(PrepareUploadWriteError::Write(WriteError::Cancelled));
+    }
+    Ok(())
+}
+
+/// Prepare before obtaining a database owner. The supplied WriteScope must
+/// already establish permission to mutate this user's store; it is never
+/// derived from the request. The caller owns an independently reviewed,
+/// bounded UUIDv7 source and a sticky cancellation token.
+///
+/// Decode the actual admitted request once through the existing extractor.
+/// Check the stock-shaped raw ciphertext string byte length after JSON
+/// unescaping, not escaped JSON document bytes or the separate key envelope.
+/// Refuse the whole batch before invoking the internal ID source on input,
+/// ciphertext-limit, or pre-preparation cancellation refusal. The existing
+/// preparation may consume source values on its own failure, without
+/// returning a partial batch. It owns the typed records and IDs; no
+/// session, request borrow, partial batch or generated-ID source is retained.
+pub fn prepare_scoped_upload<C: UuidCodec, I: InternalUuidV7Source>(
+    request: &Request, codec: &C, profile: UploadWriteProfile, scope: WriteScope,
+    source: &mut I, cancelled: &AtomicBool) -> Result<PreparedRecordWrite, PrepareUploadWriteError> {
+    check_cancelled(cancelled)?;
+    let records = extract_upload(request, codec, profile.upload)
+        .map_err(PrepareUploadWriteError::Upload)?;
+    for record in &records {
+        check_cancelled(cancelled)?;
+        if record.ciphertext().len() > profile.max_ciphertext_bytes {
+            return Err(PrepareUploadWriteError::RecordTooLarge);
+        }
+    }
+    prepare_record_write(scope, records, source, cancelled)
+        .map_err(PrepareUploadWriteError::Write)
+}
+
+#[derive(Debug)]
+pub enum ScopedUploadResponseError {
+    ResponseConstruction,
+    Write(WriteError),
+}
+
+/// Consume an independently prepared owned batch through the caller's
+/// established concrete session or exclusive lease. Preserve the actual
+/// WriteReport for the caller and use an empty HTTP 200 success response.
+/// Construct that fixed response before calling the write operation; no
+/// new fallible conversion or cancellation decision follows its successful
+/// acknowledged result. A pre-write response construction refusal is not
+/// a commit failure.
+///
+/// No acquisition, release, pool reuse claim, implicit reset, replay,
+/// authentication, status/error mapping or wire delivery guarantee.
+/// Write(Finish) and Write(CommitUnknown) retain the existing instruction
+/// to discard the owner, regardless of reported state. In particular do
+/// not equate loss of a response after commit with a rolled-back write.
+pub fn scoped_upload_response<S: CountedSessionOperations>(db: &mut S,
+    batch: PreparedRecordWrite, timeout: ScopedWriteTimeout, cancelled: &AtomicBool)
+    -> Result<(WriteReport, Response), ScopedUploadResponseError> {
+    let response = Response::new(Status::Ok, Vec::new())
+        .ok_or(ScopedUploadResponseError::ResponseConstruction)?;
+    let report = add_prepared_records_scoped(db, batch, timeout, cancelled)
+        .map_err(ScopedUploadResponseError::Write)?;
+    Ok((report, response))
+}

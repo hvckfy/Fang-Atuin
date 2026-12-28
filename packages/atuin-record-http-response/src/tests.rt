@@ -188,3 +188,334 @@ fn scoped_page_response_preserves_page_failure_categories() {
         }
     }
 }
+
+// A private in-memory assertion witness, not a stock POST route or an HTTP
+// error mapping. The real Fang helper caps requests at 64 KiB independently
+// of the selected record document limit.
+const UPLOAD_JSON: &[u8] = b"Content-Type: application/json\r\n";
+
+fn upload_witness<F>(headers: &[u8], body: &[u8], handler: F)
+where F: Fn(&Request, &mut RequestValues) -> Result<Response, ApplicationError>
+    + Send + Sync + 'static {
+    assert!(body.len() <= 65536);
+    let mut app = App::new();
+    app.post(b"/ordinary-upload-fixture", handler).unwrap();
+    let router = app.into_router().unwrap();
+    let mut raw = b"POST /ordinary-upload-fixture HTTP/1.1\r\nHost:x\r\nConnection: close\r\n".to_vec();
+    raw.extend_from_slice(headers);
+    raw.extend_from_slice(b"Content-Length: ");
+    raw.extend_from_slice(body.len().to_string().as_bytes());
+    raw.extend_from_slice(b"\r\n\r\n");
+    raw.extend_from_slice(body);
+    let wire = exchange(&router, raw.as_slice()).unwrap();
+    assert!(wire.starts_with(b"HTTP/1.1 204 "));
+}
+
+#[test]
+fn upload_admits_exact_empty_one_and_100_records() {
+    let limits = UploadLimits::new(100, full_limit()).unwrap();
+    assert_eq!(limits.max_records(), 100);
+    assert_eq!(limits.document().max_bytes(), MAX_PROFILE_DOCUMENT_BYTES);
+    for count in [0usize, 1, 100] {
+        let expected = encode_with_limit(&records(count, 16), &FangUuidCodec, full_limit()).unwrap();
+        for headers in [UPLOAD_JSON, b"Content-Type: application/json; charset=utf-8\r\n"] {
+            upload_witness(headers, expected.as_slice(), move |req, _| {
+                let actual = extract_upload(req, &FangUuidCodec, limits).unwrap();
+                // Compare exact records, including UUID/order, opaque strings
+                // and counts; Record intentionally has no Debug implementation.
+                assert!(actual == records(count, 16));
+                Ok(Response::no_content())
+            });
+        }
+    }
+}
+
+#[test]
+fn upload_selected_count_and_existing_codec_ceiling_are_distinct() {
+    assert!(matches!(UploadLimits::new(0, full_limit()), Err(UploadError::InvalidCountLimit)));
+    assert!(matches!(UploadLimits::new(MAX_RECORDS + 1, full_limit()),
+        Err(UploadError::InvalidCountLimit)));
+    let body = encode_with_limit(&records(101, 16), &FangUuidCodec, full_limit()).unwrap();
+    upload_witness(UPLOAD_JSON, body.as_slice(), |req, _| {
+        let selected = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, selected), Err(UploadError::CountLimit)));
+        let allowed = UploadLimits::new(MAX_RECORDS, full_limit()).unwrap();
+        assert!(extract_upload(req, &FangUuidCodec, allowed).unwrap() == records(101, 16));
+        Ok(Response::no_content())
+    });
+
+    let maximum = encode_with_limit(&records(MAX_RECORDS, 16), &FangUuidCodec, full_limit()).unwrap();
+    upload_witness(UPLOAD_JSON, maximum.as_slice(), |req, _| {
+        let limits = UploadLimits::new(MAX_RECORDS, full_limit()).unwrap();
+        assert!(extract_upload(req, &FangUuidCodec, limits).unwrap() == records(MAX_RECORDS, 16));
+        Ok(Response::no_content())
+    });
+
+    // The existing codec admits batch count before decoding individual
+    // fields. Preserve that category even when the caller selects 100.
+    let mut over = b"[".to_vec();
+    for i in 0..(MAX_RECORDS + 1) {
+        if i > 0 { over.push(b','); }
+        over.extend_from_slice(b"{}");
+    }
+    over.push(b']');
+    upload_witness(UPLOAD_JSON, over.as_slice(), |req, _| {
+        let selected = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, selected),
+            Err(UploadError::Codec(RecordError::BatchLimit))));
+        Ok(Response::no_content())
+    });
+}
+
+#[test]
+fn upload_exact_document_limit_includes_complete_bytes() {
+    let body = encode_with_limit(&records(1, 16), &FangUuidCodec, full_limit()).unwrap();
+    let size = body.len();
+    upload_witness(UPLOAD_JSON, body.as_slice(), move |req, _| {
+        let exact = UploadLimits::new(1, RecordDocumentLimit::new(size).unwrap()).unwrap();
+        let short = UploadLimits::new(1, RecordDocumentLimit::new(size - 1).unwrap()).unwrap();
+        assert!(extract_upload(req, &FangUuidCodec, exact).unwrap() == records(1, 16));
+        assert!(matches!(extract_upload(req, &FangUuidCodec, short),
+            Err(UploadError::Request(fang::JsonError::TooLarge))));
+        Ok(Response::no_content())
+    });
+
+    // The actual body is exactly 64 KiB including JSON whitespace, not
+    // a fabricated transport response or a larger declared length.
+    let mut padded = b"[]".to_vec();
+    padded.extend_from_slice(&vec![b' '; 65536 - 2]);
+    upload_witness(UPLOAD_JSON, padded.as_slice(), |req, _| {
+        let exact = UploadLimits::new(1, RecordDocumentLimit::new(65536).unwrap()).unwrap();
+        let short = UploadLimits::new(1, RecordDocumentLimit::new(65535).unwrap()).unwrap();
+        assert!(extract_upload(req, &FangUuidCodec, exact).unwrap().is_empty());
+        assert!(matches!(extract_upload(req, &FangUuidCodec, short),
+            Err(UploadError::Request(fang::JsonError::TooLarge))));
+        Ok(Response::no_content())
+    });
+}
+
+#[test]
+fn upload_uses_real_media_and_typed_decoder_refusals() {
+    for headers in [b"".as_slice(), b"Content-Type: text/plain\r\n",
+                    b"Content-Type: application/vnd.atuin+json\r\n",
+                    b"Content-Type: application/json; charset=UTF-8\r\n",
+                    b"Content-Type: application/json\r\ncontent-type: application/json\r\n"] {
+        upload_witness(headers, b"[]", |req, _| {
+            let limits = UploadLimits::new(100, full_limit()).unwrap();
+            assert!(matches!(extract_upload(req, &FangUuidCodec, limits),
+                Err(UploadError::Request(fang::JsonError::MediaType))));
+            Ok(Response::no_content())
+        });
+    }
+    upload_witness(UPLOAD_JSON, b"[", |req, _| {
+        let limits = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, limits),
+            Err(UploadError::Request(fang::JsonError::Invalid))));
+        Ok(Response::no_content())
+    });
+    upload_witness(UPLOAD_JSON, b"{}", |req, _| {
+        let limits = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, limits),
+            Err(UploadError::Codec(RecordError::Document))));
+        Ok(Response::no_content())
+    });
+    upload_witness(UPLOAD_JSON, b"[{}]", |req, _| {
+        let limits = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, limits),
+            Err(UploadError::Codec(RecordError::Field(atuin_record_codec::Field::Id,
+                atuin_record_codec::Kind::Missing)))));
+        Ok(Response::no_content())
+    });
+}
+
+#[test]
+fn upload_exchange_transport_cap_precedes_extractor() {
+    let mut app = App::new();
+    app.post(b"/ordinary-upload-fixture", |_, _| panic!("transport rejection entered upload extractor")).unwrap();
+    let router = app.into_router().unwrap();
+    let oversized = b"POST /ordinary-upload-fixture HTTP/1.1\r\nHost:x\r\nContent-Type: application/json\r\nContent-Length: 65537\r\n\r\n";
+    assert!(exchange(&router, oversized).unwrap().as_slice() ==
+        b"HTTP/1.0 413 Content Too Large\r\nConnection: close\r\nContent-Length: 18\r\n\r\nContent Too Large\n");
+}
+
+// The following deterministic sources exist only for package-local
+// synthetic preparation controls. They are not a production UUID generator,
+// account authority, PostgreSQL provider, or production authenticator.
+use atuin_postgres_records::{InternalUuidV7Source, WriteScope, WriteError, ScopedWriteTimeout};
+use fang_postgres::{AuthResponse, Authenticator, Session, TransactionStatus, Transport};
+use std::io;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+struct UploadFixtureIds { calls: usize, available: bool }
+
+impl InternalUuidV7Source for UploadFixtureIds {
+    fn next_id(&mut self) -> Option<[u8; 16]> {
+        self.calls += 1;
+        if !self.available { return None; }
+        let mut id = identity(self.calls);
+        id[6] = 0x70;
+        id[8] = 0x80;
+        Some(id)
+    }
+}
+
+fn synthetic_write_scope() -> WriteScope {
+    // A fixed synthetic account in a private package witness, never a
+    // request-derived identity and not evidence for real authorization.
+    WriteScope::from_trusted_user_id(13).unwrap()
+}
+
+fn upload_write_profile(raw_limit: usize) -> UploadWriteProfile {
+    UploadWriteProfile::new(UploadLimits::new(100, full_limit()).unwrap(), raw_limit).unwrap()
+}
+
+#[test]
+fn scoped_upload_preparation_bounds_decoded_ciphertext_before_ids() {
+    let limits = UploadLimits::new(100, full_limit()).unwrap();
+    assert!(matches!(UploadWriteProfile::new(limits, 0),
+        Err(PrepareUploadWriteError::InvalidCiphertextLimit)));
+    assert!(matches!(UploadWriteProfile::new(limits, atuin_record_codec::MAX_DATA_BYTES + 1),
+        Err(PrepareUploadWriteError::InvalidCiphertextLimit)));
+
+    // Two escaped ASCII bytes and one two-byte UTF-8 scalar. The JSON
+    // representation is larger than these four decoded ciphertext bytes;
+    // the separate content-key envelope is not part of this raw limit.
+    let row = Record::from_parts(identity(1), 0, identity(1), 0,
+        b"v0".to_vec(), b"tag".to_vec(), vec![b'"', b'\\', 0xc3u8, 0xa9u8],
+        b"synthetic-envelope-longer-than-four".to_vec()).unwrap();
+    assert_eq!(row.ciphertext().len(), 4);
+    let body = encode_with_limit(&[row], &FangUuidCodec, full_limit()).unwrap();
+    upload_witness(UPLOAD_JSON, body.as_slice(), |req, _| {
+        let cancelled = AtomicBool::new(false);
+        let mut source = UploadFixtureIds { calls: 0, available: true };
+        let scope = synthetic_write_scope();
+        assert_eq!(upload_write_profile(4).max_ciphertext_bytes(), 4);
+        assert!(matches!(prepare_scoped_upload(req, &FangUuidCodec,
+            upload_write_profile(3), scope, &mut source, &cancelled),
+            Err(PrepareUploadWriteError::RecordTooLarge)));
+        assert_eq!(source.calls, 0);
+        let batch = prepare_scoped_upload(req, &FangUuidCodec,
+            upload_write_profile(4), scope, &mut source, &cancelled).unwrap();
+        assert_eq!(source.calls, 1);
+        drop(batch);
+        Ok(Response::no_content())
+    });
+}
+
+#[test]
+fn scoped_upload_preparation_preserves_refusals_without_session() {
+    let body = encode_with_limit(&records(1, 16), &FangUuidCodec, full_limit()).unwrap();
+    let profile = upload_write_profile(16);
+    upload_witness(b"", body.as_slice(), move |req, _| {
+        let mut source = UploadFixtureIds { calls: 0, available: true };
+        let cancelled = AtomicBool::new(false);
+        assert!(matches!(prepare_scoped_upload(req, &FangUuidCodec, profile,
+            synthetic_write_scope(), &mut source, &cancelled),
+            Err(PrepareUploadWriteError::Upload(UploadError::Request(fang::JsonError::MediaType)))));
+        assert_eq!(source.calls, 0);
+        Ok(Response::no_content())
+    });
+    upload_witness(UPLOAD_JSON, body.as_slice(), move |req, _| {
+        let mut source = UploadFixtureIds { calls: 0, available: false };
+        let cancelled = AtomicBool::new(true);
+        assert!(matches!(prepare_scoped_upload(req, &FangUuidCodec, profile,
+            synthetic_write_scope(), &mut source, &cancelled),
+            Err(PrepareUploadWriteError::Write(WriteError::Cancelled))));
+        assert_eq!(source.calls, 0);
+        let live = AtomicBool::new(false);
+        assert!(matches!(prepare_scoped_upload(req, &FangUuidCodec, profile,
+            synthetic_write_scope(), &mut source, &live),
+            Err(PrepareUploadWriteError::Write(WriteError::IdSource))));
+        assert_eq!(source.calls, 1);
+        Ok(Response::no_content())
+    });
+}
+
+// A startup-only scripted transport for an actual pinned Session. It has
+// no SQL replies, fails on any attempted post-startup write, and can never
+// simulate a successful nonempty insert or COMMIT. It is not a real DB.
+struct UploadFixtureAuth;
+
+impl Authenticator for UploadFixtureAuth {
+    fn respond(&mut self, bytes: &[u8]) -> Result<AuthResponse, fang_postgres::Error> {
+        if bytes == b"\0\0\0\0" { Ok(AuthResponse::Complete) }
+        else { Err(fang_postgres::Error::AuthenticationFailed) }
+    }
+}
+
+const IDLE_STARTUP: &[u8] = b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I";
+struct UploadIdlePeer { position: usize, wrote_startup: bool }
+
+impl Transport for UploadIdlePeer {
+    fn read_with_timeout(&mut self, buffer: &mut [u8], _: Duration) -> io::Result<usize> {
+        let n = buffer.len().min(IDLE_STARTUP.len() - self.position);
+        buffer[..n].copy_from_slice(&IDLE_STARTUP[self.position..self.position+n]);
+        self.position += n;
+        Ok(n)
+    }
+
+    fn write_with_timeout(&mut self, bytes: &[u8], _: Duration) -> io::Result<usize> {
+        assert!(!self.wrote_startup);
+        self.wrote_startup = true;
+        Ok(bytes.len())
+    }
+}
+
+fn upload_idle_session() -> Session<UploadIdlePeer> {
+    Session::authenticate(UploadIdlePeer { position: 0, wrote_startup: false },
+        "fixture", "fixture", &mut UploadFixtureAuth,
+        Duration::from_secs(5), Duration::from_secs(5)).unwrap()
+}
+
+#[test]
+fn scoped_empty_upload_uses_actual_write_owner_without_sql() {
+    let mut app = App::new();
+    app.post(b"/ordinary-empty-write-fixture", |req, _| {
+        let active = AtomicBool::new(false);
+        let mut ids = UploadFixtureIds { calls: 0, available: false };
+        let batch = prepare_scoped_upload(req, &FangUuidCodec, upload_write_profile(16),
+            synthetic_write_scope(), &mut ids, &active).unwrap();
+        assert_eq!(ids.calls, 0);
+        let mut db = upload_idle_session();
+        let timeout = ScopedWriteTimeout::from_millis(5000).unwrap();
+        let (report, response) = scoped_upload_response(&mut db, batch, timeout, &active).unwrap();
+        assert_eq!(report.inserted(), 0);
+        assert_eq!(report.duplicates(), 0);
+        assert_eq!(db.transaction_status(), Some(TransactionStatus::Idle));
+
+        // A separate prepared empty batch is cancelled before execution.
+        // Existing write-owner error semantics remain visible, with no SQL.
+        let cancelled_batch = prepare_scoped_upload(req, &FangUuidCodec, upload_write_profile(16),
+            synthetic_write_scope(), &mut ids, &active).unwrap();
+        let cancelled = AtomicBool::new(true);
+        assert!(matches!(scoped_upload_response(&mut db, cancelled_batch, timeout, &cancelled),
+            Err(ScopedUploadResponseError::Write(WriteError::Cancelled))));
+        assert_eq!(db.transaction_status(), Some(TransactionStatus::Idle));
+        assert_eq!(ids.calls, 0);
+        Ok(response)
+    }).unwrap();
+    let router = app.into_router().unwrap();
+    let raw = b"POST /ordinary-empty-write-fixture HTTP/1.1\r\nHost:x\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]";
+    assert!(exchange(&router, raw).unwrap().as_slice() ==
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+}
+
+#[test]
+fn scoped_upload_full_client_page_checks_count_before_allocating_ids() {
+    let body = encode_with_limit(&records(100, 16), &FangUuidCodec, full_limit()).unwrap();
+    upload_witness(UPLOAD_JSON, body.as_slice(), |req, _| {
+        let mut ids = UploadFixtureIds { calls: 0, available: true };
+        let active = AtomicBool::new(false);
+        let short = UploadWriteProfile::new(UploadLimits::new(99, full_limit()).unwrap(), 16).unwrap();
+        assert!(matches!(prepare_scoped_upload(req, &FangUuidCodec, short,
+            synthetic_write_scope(), &mut ids, &active),
+            Err(PrepareUploadWriteError::Upload(UploadError::CountLimit))));
+        assert_eq!(ids.calls, 0);
+        let prepared = prepare_scoped_upload(req, &FangUuidCodec, upload_write_profile(16),
+            synthetic_write_scope(), &mut ids, &active).unwrap();
+        assert_eq!(ids.calls, 100);
+        drop(prepared);
+        Ok(Response::no_content())
+    });
+}
