@@ -41,6 +41,9 @@ fn main() -> io::Result<()> {
 
     // Read the original bytes so invalid UTF-8 cannot fall back to root.
     let prefix = std::env::var_bytes(b"FANG_ATUIN_PATH_PREFIX").unwrap_or(b"");
+    if std::env::var_bytes(b"FANG_ATUIN_INIT_EMPTY").is_some() && std::env::var_bytes(b"FANG_ATUIN_SYNC_DIR").is_none(){
+        return Err(invalid());
+    }
     if let Some(dir)=std::env::var_bytes(b"FANG_ATUIN_SYNC_DIR") {
         if !prefix.is_empty() {return Err(invalid());}
         return serve(&address,std::str::from_utf8(dir).map_err(|_|invalid())?);
@@ -222,11 +225,36 @@ fn dispatch(service:&Service,route:Route,req:&Request,sender:CompletionSender)->
     Ok(())
 }
 
+fn required(name:&[u8],limit:usize)->io::Result<&'static str>{
+    let value=std::env::var_bytes(name).ok_or_else(invalid)?;
+    if value.is_empty() || value.len()>limit || value.contains(&0){return Err(invalid());}
+    std::str::from_utf8(value).map_err(|_|invalid())
+}
+
 fn serve(address:&str,dir:&str)->io::Result<()>{
     if !dir.starts_with('/') || dir.len()>2048{return Err(invalid());}
+    let database=required(b"FANG_ATUIN_PG_DATABASE",63)?;
+    let pg=required(b"FANG_ATUIN_PG_ADDRESS",128)?.parse().map_err(|_|invalid())?;
+    let identity=required(b"FANG_ATUIN_PG_CERT_IDENTITY",253)?;
+    let ca=format!("{}/ca.pem",dir);
+    if let Some(init)=std::env::var_bytes(b"FANG_ATUIN_INIT_EMPTY"){
+        if init!=b"1"{return Err(invalid());}
+        let owner=required(b"FANG_ATUIN_PG_SCHEMA_OWNER",63)?;
+        let config=Config::new(pg,identity,&ca,owner,database,
+            &secret(&format!("{}/service-password",dir),64)?.0).map_err(|_|invalid())?;
+        let scope=fang_sqlx_postgres::Scope::from_trusted_identity(database,owner).map_err(|_|invalid())?;
+        let session=fang_postgres_secure::connect(&config,WAIT,WAIT).map_err(|_|invalid())?;
+        let stop=AtomicBool::new(false);
+        atuin_native_migrations::apply_pinned(session,&scope,
+            atuin_native_migrations::StartingProfile::AuthorizedNewEmpty,22,
+            Duration::from_secs(60),&stop).map_err(|_|invalid())?;
+        let check=fang_postgres_secure::connect(&config,WAIT,WAIT).map_err(|_|invalid())?;
+        atuin_native_migrations::verify_final_pinned(check,&scope,Duration::from_secs(60),&stop)
+            .map_err(|_|invalid())?;
+        return Ok(());
+    }
     let key=LegacyCliTokenKey::import(&secret(&format!("{}/session-key",dir),32)?.0).map_err(|_|invalid())?;
-    let config=Config::new("127.0.0.1:15439".parse().map_err(|_|invalid())?,"localhost",
-        &format!("{}/ca.pem",dir),"fang_sync","fang_atuin_stock_client_ci",
+    let config=Config::new(pg,identity,&ca,"fang_sync",database,
         &secret(&format!("{}/sync-password",dir),64)?.0).map_err(|_|invalid())?;
     let pool=fang_postgres_secure::pool_extended(config,100,WAIT).map_err(|_|invalid())?;
     let mut db=pool.checkout(WAIT).map_err(|_|invalid())?;

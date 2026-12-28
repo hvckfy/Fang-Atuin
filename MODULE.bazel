@@ -10,15 +10,36 @@ bazel_dep(name = "fang_crypto", version = "0.1.0")
 bazel_dep(name = "fang_api_auth", version = "0.1.0")
 bazel_dep(name = "atuin_auth_codec", version = "0.1.0")
 local_path_override(module_name = "atuin_auth_codec", path = "packages/atuin-auth-codec")
-bazel_dep(name="fang",version="0.2.0")
-bazel_dep(name="fang_uuid",version="0.1.0")
-git_override(module_name="fang_uuid",remote="https://github.com/hvckfy/Rattle-Fang.git",commit="b181d7a2b8b856b90f18ce9250c813e11b0b35b5",strip_prefix="packages/fang-uuid")
-bazel_dep(name="atuin_record_codec",version="0.1.0")
-local_path_override(module_name="atuin_record_codec",path="packages/atuin-record-codec")
-bazel_dep(name="atuin_postgres_records",version="0.1.0")
-local_path_override(module_name="atuin_postgres_records",path="packages/atuin-postgres-records")
-bazel_dep(name="atuin_record_http_response",version="0.1.0")
-local_path_override(module_name="atuin_record_http_response",path="packages/atuin-record-http-response")
+bazel_dep(name = "fang", version = "0.2.0")
+bazel_dep(name = "fang_uuid", version = "0.1.0")
+git_override(
+    module_name = "fang_uuid",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "b181d7a2b8b856b90f18ce9250c813e11b0b35b5",
+    strip_prefix = "packages/fang-uuid",
+)
+bazel_dep(name = "fang_sqlx_profile", version = "0.1.0")
+git_override(
+    module_name = "fang_sqlx_profile",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "b181d7a2b8b856b90f18ce9250c813e11b0b35b5",
+    strip_prefix = "packages/fang-sqlx-profile",
+)
+bazel_dep(name = "fang_sqlx_postgres", version = "0.1.0")
+git_override(
+    module_name = "fang_sqlx_postgres",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "b181d7a2b8b856b90f18ce9250c813e11b0b35b5",
+    strip_prefix = "packages/fang-sqlx-postgres",
+)
+bazel_dep(name = "atuin_record_codec", version = "0.1.0")
+local_path_override(module_name = "atuin_record_codec", path = "packages/atuin-record-codec")
+bazel_dep(name = "atuin_postgres_records", version = "0.1.0")
+local_path_override(module_name = "atuin_postgres_records", path = "packages/atuin-postgres-records")
+bazel_dep(name = "atuin_record_http_response", version = "0.1.0")
+local_path_override(module_name = "atuin_record_http_response", path = "packages/atuin-record-http-response")
+bazel_dep(name = "atuin_native_migrations", version = "0.1.0")
+local_path_override(module_name = "atuin_native_migrations", path = "packages/atuin-native-migrations")
 
 git_override(
     module_name = "fang",

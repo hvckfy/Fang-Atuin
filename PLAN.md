@@ -105,3 +105,8 @@ client fixture via a bounded worker queue, secure pool and scoped operations.
 CI runs the stock schema migrator first, stops it, verifies the candidate PID
 and performs client sync followed by lifecycle checks. This single-instance
 candidate has a separate session table and is not an A3 migration.
+
+[Unified candidate and Stage 3 measurement](docs/STAGE3.md): explicit
+empty-database initialization now runs through the same executable.
+An optional manual comparison depends on hosted success, validates the
+receipt SHA-256, and performs alternating trials. Results remain pending.

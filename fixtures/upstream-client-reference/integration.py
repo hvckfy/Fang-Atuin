@@ -7,7 +7,6 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
-import time
 from urllib.parse import urlencode
 
 import oracle as ref
@@ -20,6 +19,11 @@ CANDIDATE = Path("bazel-bin/fang_atuin").resolve(strict=True)
 EVIDENCE = ROOT.parent / "fang-atuin-stock-client-evidence"
 
 
+def database_env():
+    return dict(FANG_ATUIN_SYNC_DIR=str(ROOT), FANG_ATUIN_PG_DATABASE=ref.DB,
+                FANG_ATUIN_PG_CERT_IDENTITY="localhost", FANG_ATUIN_PG_ADDRESS=f"127.0.0.1:{ref.PG_PORT}")
+
+
 def install():
     password = secrets.token_hex(32)
     (ROOT / "sync-password").write_text(password)
@@ -29,24 +33,9 @@ def install():
     ref.pg(CID, """
     BEGIN;
     CREATE ROLE fang_sync LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD '""" + password + """';
-    CREATE SCHEMA sync_private;
-    REVOKE ALL ON SCHEMA sync_private FROM PUBLIC;
-    CREATE TABLE sync_private.sessions (
-        digest bytea PRIMARY KEY CHECK (octet_length(digest)=32),
-        user_id bigint NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
-        issued_at timestamptz NOT NULL DEFAULT current_timestamp,
-        expires_at timestamptz NOT NULL DEFAULT current_timestamp + interval '30 days'
-    );
-    CREATE INDEX session_account ON sync_private.sessions(user_id,expires_at);
-    GRANT USAGE ON SCHEMA public,sync_private TO fang_sync;
-    GRANT SELECT, INSERT, DELETE ON sync_private.sessions TO fang_sync;
-    GRANT SELECT, INSERT, UPDATE, DELETE ON public.users,public.store TO fang_sync;
-    GRANT SELECT, DELETE ON public.history TO fang_sync;
-    GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO fang_sync;
-    ALTER ROLE fang_sync SET statement_timeout='5s';
-    ALTER ROLE fang_sync SET idle_in_transaction_session_timeout='15s';
     COMMIT;
     """)
+    ref.pg(CID, Path("docs/sync-role.sql").read_text())
 
 
 @contextlib.contextmanager
@@ -65,7 +54,7 @@ def process(stock, port):
             '[metrics]\nenable = false\n')
         args = [str(ROOT / "atuin-server"), "start", "--host", ref.HOST, "--port", str(port)]
     else:
-        env.update(FANG_ATUIN_SYNC_DIR=str(ROOT), ATUIN_PORT=str(port))
+        env.update(database_env(), ATUIN_PORT=str(port))
         args = [str(CANDIDATE)]
     with subprocess.Popen(args, cwd=home, env=env, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL) as proc:
@@ -97,7 +86,7 @@ def call(port, method, path, status, token=None, data=None):
         return json.loads(payload) if payload else None
 
 
-def lifecycle(port):
+def lifecycle(port, source):
     user = "lifecycle"
     password = secrets.token_hex(24)
     new = secrets.token_hex(24)
@@ -124,8 +113,14 @@ def lifecycle(port):
     call(port, "GET", "/api/v0/me", 403, d)
     live = login()
     original = ref.pg_state(CID)
-    call(port, "POST", "/api/v0/record", 400, live, [{}])
+    call(port, "POST", "/api/v0/record", 400, live, [source[0], {}])
+    need(ref.pg_state(CID) == original, "invalid batch was partially persisted")
+    call(port, "POST", "/api/v0/record", 200, live, source)
+    need(ref.pg_counts(CID)["store"] == 301, "separate account write was lost")
+    need(call(port, "GET", "/api/v0/record", 200, live)["hosts"], "missing per-user index")
     call(port, "DELETE", "/api/v0/store", 200, live)
+    need(ref.pg_state(CID) == original, "reset changed another account")
+    call(port, "POST", "/api/v0/record", 200, live, source[:1])
     call(port, "DELETE", "/account", 200, live, {"password": new})
     call(port, "GET", "/api/v0/me", 403, live)
     need(ref.pg_state(CID) == original and ref.pg_counts(CID)["users"] == 2, "lifecycle crossed accounts")
@@ -136,18 +131,27 @@ def main():
     os.umask(0o077)
     ref.prepare_pg(CID, (ROOT / "service-password").read_bytes())
     ref.executable(ROOT / "server.tar.gz", "atuin-server", ROOT)
+    ref.command([str(CANDIDATE)], env=dict(database_env(), FANG_ATUIN_INIT_EMPTY="1",
+                                         FANG_ATUIN_PG_SCHEMA_OWNER=ref.PG_OWNER), timeout=150)
+    need(ref.pg(CID, "SELECT count(*) FROM public._sqlx_migrations WHERE success;") == b"22\n",
+         "native migration count mismatch")
     with process(True, ref.choose_port()):
-        print("Official migrations completed", flush=True)
+        print("Official server admitted native migrations", flush=True)
     install()
+    source = []
     port = ref.choose_port()
     with process(False, port) as server:
         print("Verified candidate PID and executable", flush=True)
-        result = candidate.check_candidate(ROOT / "client.tar.gz", ROOT, server, port, CID)
+        result = candidate.check_candidate(ROOT / "client.tar.gz", ROOT, server, port, CID, source)
         print("Original CLI completed sync and isolation checks", flush=True)
-        lifecycle(port)
+        lifecycle(port, source)
         result.update(head=os.environ["GITHUB_SHA"], server_sha256=ref.sha(CANDIDATE.read_bytes()),
                       pool_limit=100, lifecycle=True)
     (EVIDENCE / "candidate.json").write_text(json.dumps(result))
+    if sys.argv[1:] == ["--compare"]:
+        import compare
+        need(len(source) == 100, "missing accepted source page")
+        compare.compare(source)
 
 
 if __name__ == "__main__":

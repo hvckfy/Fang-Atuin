@@ -7,8 +7,7 @@ The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh
 ## Stage 3 integration candidate
 
 One executable, `//:fang_atuin`, supports the original health entry point and
-a loopback sync profile selected by `FANG_ATUIN_SYNC_DIR`. The latter currently
-targets only the dedicated disposable PostgreSQL fixture in
+a loopback sync profile selected by `FANG_ATUIN_SYNC_DIR`. See [the fresh PostgreSQL 17.6 setup](docs/STAGE3.md) and
 [the integration launcher](fixtures/upstream-client-reference/integration.py).
 It uses a private session digest table, 30-day expiry, a 64-session account
 limit, and single-instance serialization of credential changes and sync.

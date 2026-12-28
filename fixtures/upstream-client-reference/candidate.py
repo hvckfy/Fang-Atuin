@@ -97,7 +97,7 @@ def exercise(binary, root, port, cid, recorder):
         ref.check_pages(recorder.events, phase, posts, gets)
 
 
-def check_candidate(archive, root, server, port, cid):
+def check_candidate(archive, root, server, port, cid, capture=None):
     ref.pg_identity(cid)
     ref.listener_owned(server, port)
     need(not any(ref.pg_counts(cid).values()), "nonempty fixture")
@@ -113,4 +113,6 @@ def check_candidate(archive, root, server, port, cid):
             thread.join(timeout=5)
         need(not thread.is_alive() and not recorder.failed, "observer cleanup failure")
     ref.listener_owned(server, port)
+    if capture is not None:
+        capture.extend(ref.decode(recorder.replay[0]))
     return {"client": metadata, "pages": [100, 100, 1], "replays": 2, "profiles": 3}

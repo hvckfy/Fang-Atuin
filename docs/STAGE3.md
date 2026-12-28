@@ -1,0 +1,57 @@
+# PostgreSQL sync candidate
+
+Use a fresh isolated PostgreSQL 17.6 instance. Do not point this build at
+a live server or existing account database. Run one loopback instance only.
+The health-only invocation without a sync directory remains available.
+
+1. Provision an empty database owned by a non-superuser migration role,
+   plus a distinct unprivileged login role named `fang_sync`. Require TLS
+   and SCRAM. Use independent random 64-character hexadecimal passwords.
+2. In an operator-owned directory (0700) put the trusted CA in `ca.pem`,
+   the migration credential in `service-password`, the runtime credential
+   in `sync-password` (both without trailing newline), and a persistent
+   32-byte random binary `session-key`. Use 0600 for each private file.
+3. Set the environment below for this example and supply actual values
+   matching the provisioning. Only run initialization once, with exclusive
+   maintenance access and after confirming the database is empty.
+
+```sh
+export FANG_ATUIN_SYNC_DIR=/srv/atuin/private
+export FANG_ATUIN_PG_ADDRESS=127.0.0.1:5432
+export FANG_ATUIN_PG_CERT_IDENTITY=localhost
+export FANG_ATUIN_PG_DATABASE=atuin
+FANG_ATUIN_INIT_EMPTY=1 FANG_ATUIN_PG_SCHEMA_OWNER=atuin_owner ./fang_atuin
+```
+
+4. After a successful migration and final check, remove the owner
+   credential from runtime access. Have the administrator apply
+   [sync-role.sql](sync-role.sql) to that database. Start `./fang_atuin`
+   without the initialization variables. The default HTTP port is 8888.
+   Keep the service isolated. Registration is open to local clients.
+   Do not automatically retry a failed migration.
+
+Clients use legacy CLI sync, with unique sessions per login. Password
+change revokes all sessions. POST /logout revokes the presented token.
+The private table holds keyed digests, with a 30-day lifetime and up to
+64 live sessions per user. Authorization is checked again inside each
+account's process-local critical section. No multi-instance coordination,
+full A3 clock-floor guarantees, or raw session migration is claimed.
+Uploads and pages are limited to 100 records and 1 MiB. The status profile
+admits at most 128 series. CI verifies the client against the actual PID.
+
+## Stage 3 measurement
+
+Manual CI input `compare_stage3` requests a comparison after all acceptance
+jobs pass. The benchmark runner checks the candidate checksum against the
+client receipt and repeats the client exercise on a fresh PostgreSQL
+fixture before any measurement. Four alternating pairs per scenario use
+four persistent HTTP connections on the same host. Each stream has its
+own synthetic account. Uploads insert one new record per request using
+synthetic metadata and opaque client-generated ciphertext. Downloads
+read an unchanged page of 100 real records. Mixed streams alternate.
+The load phase measures HTTP replay, not interactive CLI command speed.
+Percentiles include response validation. Raw per-stream latencies,
+process CPU, sampled RSS, generator CPU, placement and errors are retained.
+At 2048 requests per trial P99.9 is sensitive to individual outliers.
+Treat shared CPU placement, load generator saturation, database limits
+and incomplete pairs as limitations. Server CPU excludes PostgreSQL.
