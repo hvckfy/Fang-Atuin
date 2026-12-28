@@ -407,7 +407,7 @@ def verify_mutation_openssl_source(work,transcript_root):
     finally:
         sys.dont_write_bytecode=old_cache
     pins,_=gate.load_pins()
-    entries=gate.manifest(pins["provider"]["files"],161)
+    entries=gate.manifest(pins["provider"]["files"],165)
     prefix="packages/fang-openssl-backend/"
     rows={path[len(prefix):]:value for path,value in entries.items() if path.startswith(prefix)}
     source_require(len(rows)==38,"provider-source")

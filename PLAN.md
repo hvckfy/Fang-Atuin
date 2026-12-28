@@ -56,6 +56,8 @@ The [explicit store-reset interface](packages/atuin-postgres-records/README.md#e
 
 ## Stage 3 progress
 
+Repeat #7 on [Fang 220018c3](docs/STAGE3.md#fang-220018c3-repeat) with the same application and paired workload. Keep any explicit writer API migration separate.
+
 For the [controlled read repeat](docs/STAGE3.md#single-statement-sync-reads), compare pages and indexes against the transaction-based readers on PostgreSQL, then compare the unified executable against stock Atuin after client acceptance.
 
 For #7, compare the Fang #639 dependency update alone with [explicit use of its PostgreSQL APIs](docs/STAGE3.md#postgresql-driver-comparison). Report results only after the stock client passes.

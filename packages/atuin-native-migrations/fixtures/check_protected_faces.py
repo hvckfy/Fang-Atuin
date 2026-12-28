@@ -16,10 +16,10 @@ import stat
 import subprocess
 import tempfile
 
-FANG="40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7"
-ROOT_TREE="a8b186d3c99d0a3793769f4119cf51c17eb6a4d8"
+FANG="220018c32e0375b8da0f5b1c89324dae63d64055"
+ROOT_TREE="b8630c38e8306d5151e70466303a9e581f761f38"
 FACES=(
-    ("fang-postgres","fang_postgres+","768cf753507538ceae7fa1343c9be913b973a904",23),
+    ("fang-postgres","fang_postgres+","e446a6a2d3af9b7e0d6fa601306edb5458483336",32),
     ("fang-sqlx-profile","fang_sqlx_profile+","3357f7edac75f0b3c122efd3a26196998e1c75fc",13),
     ("fang-sqlx-postgres","fang_sqlx_postgres+","f8365f51e560e15673ec03f3ffcf496c9f704564",16),
 )
@@ -137,9 +137,9 @@ def actual(reference,output_base,report):
         rows=manifest(raw,prefix,count)
         require(face(output_base/"external"/module,pkg,module,rows)==count,"wrong configured module face")
         facts[pkg]={"commit":FANG,"tree":tree,"leaves":rows,"manifest_sha256":hashlib.sha256(raw).hexdigest()}
-    require(sum(len(x["leaves"]) for x in facts.values())==52,"wrong complete selected face inventory")
+    require(sum(len(x["leaves"]) for x in facts.values())==61,"wrong complete selected face inventory")
     report.write_text(json.dumps(facts,indent=2,sort_keys=True)+"\n",encoding="ascii")
-    print("Exact three configured Fang source faces: 52 pinned regular blobs",flush=True)
+    print("Exact three configured Fang source faces: 61 pinned regular blobs",flush=True)
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)

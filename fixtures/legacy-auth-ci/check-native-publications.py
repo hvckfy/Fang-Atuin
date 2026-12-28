@@ -91,8 +91,8 @@ def selected(report, head, base, mode, phase):
             and report.get("phase")==phase and report.get("explicit_no_fallback") is True
             and report.get("approved_foreign_contracts")==11
             and report.get("source_role_count")==16
-            and report.get("provider_commit")=="7581a2dce5c1f11293f734afa012fd4e1dd25a6d"
-            and report.get("root_codec_commit")=="ce02a2768a4b208c9d12cc2560d5de4d9c35401e"
+            and report.get("provider_commit")=="220018c32e0375b8da0f5b1c89324dae63d64055"
+            and report.get("root_codec_commit")=="220018c32e0375b8da0f5b1c89324dae63d64055"
             and report.get("rattle_commit")=="3237c1496bb7566637d2bacf51c67d8c984d4e56",
             "wrong exact graph/run/provenance association")
     config=report["configuration"]

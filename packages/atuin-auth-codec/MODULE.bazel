@@ -10,5 +10,5 @@ git_override(
 git_override(
     module_name = "fang",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "ce02a2768a4b208c9d12cc2560d5de4d9c35401e",
+    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",
 )

@@ -49,14 +49,14 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: hvckfy/Rattle-Fang
-          ref: cc2e5c4f753f58f32c789728b7b65cd43eabc81c
+          ref: 220018c32e0375b8da0f5b1c89324dae63d64055
           path: fang-records-reference
           persist-credentials: false
       - name: Verify the exact merged counted DML driver source
         run: |
           set -euo pipefail
-          test "$(git -C fang-records-reference rev-parse HEAD)" = cc2e5c4f753f58f32c789728b7b65cd43eabc81c
-          test "$(git -C fang-records-reference rev-parse HEAD^{tree})" = 4c26b99be1496c5a628db1506aca4b55796e6cf6
+          test "$(git -C fang-records-reference rev-parse HEAD)" = 220018c32e0375b8da0f5b1c89324dae63d64055
+          test "$(git -C fang-records-reference rev-parse HEAD^{tree})" = b8630c38e8306d5151e70466303a9e581f761f38
           test "$(git -C fang-records-reference ls-tree -r --name-only HEAD -- packages/fang-postgres | wc -l)" = 32
       - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
         with:
@@ -78,8 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(grep -Fc '    commit = "ce02a2768a4b208c9d12cc2560d5de4d9c35401e",' MODULE.bazel)" = 1
-          test "$(grep -Fc '    commit = "cc2e5c4f753f58f32c789728b7b65cd43eabc81c",' MODULE.bazel)" = 1
+          test "$(grep -Fc '    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",' MODULE.bazel)" = 3
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
           bazel build --override_module="rattle=$RATTLE_WORKSPACE" --execution_log_json_file="$RUNNER_TEMP/postgres-records-initial-spawns.json" --sandbox_default_allow_network=false //:atuin_postgres_records //:read_fixture //:write_fixture //:reset_fixture //:prepared_consumer

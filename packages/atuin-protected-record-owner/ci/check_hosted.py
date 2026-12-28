@@ -29,14 +29,15 @@ FIXTURE="status_owner_fixture"
 FORGE="tests/negative_forge.rt"
 POLICY="src/policy.rt"
 PIN="3237c1496bb7566637d2bacf51c67d8c984d4e56"
-FANG_PIN="1d9f740dca1430ea5ce5086a0c7fe2598274ce6e"
-BASE="98907f614c67c7db50c19d461abf613fb7a22013"
-# Only these three blob substitutions from BASE are part of this candidate.
-# The other 16 entries, including modes and all build files, must be identical.
+FANG_PIN="220018c32e0375b8da0f5b1c89324dae63d64055"
+BASE="7cff203ec98ef5c6627e60f16e53ca06e64a5491"
+# All other entries, paths and modes must match the reviewed base.
 CODEC_DELTA={
-    "README.md":("ffa222e4e89bb5c8da32c84d9777c974dc8741e4","366619d139af18781795e919100579387e09fe7d"),
-    "src/lib.rt":("727b04f0078282a8c4a4e789319a860e8f0285b5","02998409fc01c2895b7cc2a67f67d56a9208d9e6"),
-    "src/tests.rt":("d89d0931b8c2394b4cb8f2b1c0560fe1f63ba171","534804cfdfb9b505cf7387312688d4dbe58beb76"),
+    "MODULE.bazel":("7b09c45a4d797e74fa321286641b4a83639ebf19","09de49fca36849d96a8707c009f92d86a1e58511"),
+    "README.md":("366619d139af18781795e919100579387e09fe7d","65de0ad488f6051fcbf5ac095b3bfd192088f2e1"),
+    "src/lib.rt":("02998409fc01c2895b7cc2a67f67d56a9208d9e6","b85278cd542e2eacea3ef5cbcb47e5da927ba1e3"),
+    "src/status_query.rt":("0da473623f6a4e5008cee664f98451bb4d2aec8e","70f2c1d25852d16972cb68f31d16e512c60077df"),
+    "src/tests.rt":("534804cfdfb9b505cf7387312688d4dbe58beb76","83ef4dd6632a1ec0716b366f35f0d247dc19f1e8"),
 }
 COMPILER="f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 RUNNER_SHA="cc9234934ca299099b11badacbebc1a77a7721613fcb1aeb4ab3246d301c4ec2"
@@ -49,7 +50,7 @@ POSITIVE_QUERY="deps(set(//:"+ROOT+" //:"+TEST+" //:"+FIXTURE+"))"
 NEGATIVE_QUERY="deps(set(//:"+FIXTURE+" //:negative_forge))"
 NIGHTLY_CHANNEL="--@rules_rust//rust/toolchain/channel=nightly"
 NIGHTLY_VERSION="nightly/2026-08-15"
-NIGHTLY_MODULE_SHA256="36a8433c60312b100f7d350dd5c6c87526c278f01412c08dec61bdb6db0dd2a2"
+NIGHTLY_MODULE_SHA256="9e6fc6190fdd8ab74e6090ed569b22d476c3ccfb1eb6a4b555ad3b77219da660"
 FANG_STORE_BAZELRC_SHA256="f67f43de18c792790e5810ea5ad72539c2eb1e4d22ad9d8408e05f3caa4a352f"
 FLAGS=("--trim_test_configuration=false","--nocache_test_results","--test_output=all",
        "--flaky_test_attempts=1","--runs_per_test=1","--test_sharding_strategy=disabled")

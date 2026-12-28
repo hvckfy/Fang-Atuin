@@ -14,7 +14,7 @@ local_path_override(module_name = "atuin_auth_codec", path = "../../packages/atu
 git_override(
     module_name = "fang",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "ce02a2768a4b208c9d12cc2560d5de4d9c35401e",
+    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",
 )
 git_override(
     module_name = "rattle",
@@ -25,43 +25,43 @@ git_override(
 git_override(
     module_name = "fang_postgres",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "7581a2dce5c1f11293f734afa012fd4e1dd25a6d",
+    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",
     strip_prefix = "packages/fang-postgres",
 )
 git_override(
     module_name = "fang_postgres_secure",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "7581a2dce5c1f11293f734afa012fd4e1dd25a6d",
+    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",
     strip_prefix = "packages/fang-postgres-secure",
 )
 git_override(
     module_name = "fang_tls_openssl",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "7581a2dce5c1f11293f734afa012fd4e1dd25a6d",
+    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",
     strip_prefix = "packages/fang-tls-openssl",
 )
 git_override(
     module_name = "fang_openssl_backend",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "7581a2dce5c1f11293f734afa012fd4e1dd25a6d",
+    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",
     strip_prefix = "packages/fang-openssl-backend",
 )
 git_override(
     module_name = "fang_password",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "7581a2dce5c1f11293f734afa012fd4e1dd25a6d",
+    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",
     strip_prefix = "packages/fang-password",
 )
 git_override(
     module_name = "fang_crypto",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "7581a2dce5c1f11293f734afa012fd4e1dd25a6d",
+    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",
     strip_prefix = "packages/fang-crypto",
 )
 git_override(
     module_name = "fang_api_auth",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "7581a2dce5c1f11293f734afa012fd4e1dd25a6d",
+    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",
     strip_prefix = "packages/fang-api-auth",
 )
 # Exact existing secure-adapter toolchain; no new third-party dependencies.

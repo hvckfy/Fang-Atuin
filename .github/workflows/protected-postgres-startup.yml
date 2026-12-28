@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: hvckfy/Rattle-Fang
-          ref: 40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7
+          ref: 220018c32e0375b8da0f5b1c89324dae63d64055
           path: fang-native-reference
           persist-credentials: false
       - name: Verify exact candidate, original profile and protected selector sources
@@ -62,9 +62,9 @@ jobs:
           cmp .bazelversion packages/atuin-native-migrations/.bazelversion
           test "$(git -C atuin-reference rev-parse HEAD)" = d57805f70157da858c3d7fb6644315cc7720f1dc
           test "$(git -C atuin-reference hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
-          test "$(git -C fang-native-reference rev-parse HEAD)" = 40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7
-          test "$(git -C fang-native-reference rev-parse HEAD^{tree})" = a8b186d3c99d0a3793769f4119cf51c17eb6a4d8
-          test "$(grep -Fc '    commit = "40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7",' packages/atuin-native-migrations/MODULE.bazel)" = 3
+          test "$(git -C fang-native-reference rev-parse HEAD)" = 220018c32e0375b8da0f5b1c89324dae63d64055
+          test "$(git -C fang-native-reference rev-parse HEAD^{tree})" = b8630c38e8306d5151e70466303a9e581f761f38
+          test "$(grep -Fc '    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",' packages/atuin-native-migrations/MODULE.bazel)" = 3
           python3 -I fixtures/sqlx-oracle/verify-source-alignment.py atuin-reference . "$PROTECTED_HEAD"
           python3 -I packages/atuin-native-migrations/fixtures/verify_embedded.py . atuin-reference
           umask 077
