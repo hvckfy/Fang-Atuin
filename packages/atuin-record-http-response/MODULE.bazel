@@ -33,6 +33,6 @@ git_override(
 git_override(
     module_name = "fang_postgres",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "a1ada7c25963a78ff5fec7338213599e44ce8c98",
+    commit = "cc2e5c4f753f58f32c789728b7b65cd43eabc81c",
     strip_prefix = "packages/fang-postgres",
 )

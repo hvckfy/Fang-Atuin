@@ -3926,8 +3926,8 @@ def check_graph(path, report_path):
             or pin != "3237c1496bb7566637d2bacf51c67d8c984d4e56"):
         raise AssertionError("invalid pinned graph association")
     report = {"head_sha": head, "base_sha": base or None, "rattle_commit": pin,
-              "bazel_version": "9.3.1", "fang_postgres_commit": "a1ada7c25963a78ff5fec7338213599e44ce8c98",
-              "fang_postgres_tree": "b9d9e1eafabc1f9a30a05122aee44c331f181c1e",
+              "bazel_version": "9.3.1", "fang_postgres_commit": "cc2e5c4f753f58f32c789728b7b65cd43eabc81c",
+              "fang_postgres_tree": "4c26b99be1496c5a628db1506aca4b55796e6cf6",
               "raw_graph_sha256": digest, "checked_actions": records, "pinned_compiler_and_logic_makers": makers}
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
