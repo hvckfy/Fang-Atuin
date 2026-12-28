@@ -1,5 +1,13 @@
 # Ordinary HTTP/1.1 wire evidence inventory
 
+## Unified command
+
+The hosted job checks the plain health harness without external assumptions and the unified `fang_atuin` executable in isolated OpenSSL mode. Both verdicts require explicit no-fallback. The server already links TLS and password code even when started without a sync directory. Only its verdict may select those two FFI namespaces. The checker binds the eleven declaration blocks, including types and signatures, to the pinned Fang ledger and compares the executable with the verdict output.
+
+The twelve selected graph actions cover the core, linked tests, harness and the service contracts, theorem, typing and verdict chain. Negative controls include missing command sources, detached interfaces and a substituted image. The mounted command exercises the original health profiles below. This check does not exercise the sync profile.
+
+## Historical standalone coverage
+
 Scope: Atuin [#2](https://github.com/hvckfy/Fang-Atuin/issues/2) and the existing Fang [#467](https://github.com/hvckfy/Rattle-Fang/issues/467). The existing stock oracle is pinned to official Atuin v18.29.0, commit d57805f70157da858c3d7fb6644315cc7720f1dc; see the [stock reference](../../fixtures/upstream-http-reference/README.md). The existing Fang command witness runs only the actual health-only executable and owned disposable loopback listener. No authentication, session, record access, production route, capability advertisement, live sync or benchmark is added. No test dependency, Fang pin, proof or existing case is changed.
 
 ## Delivered versus target

@@ -51,10 +51,26 @@ CLAIMS = {
     "health_test_harness.verdict": ("//:health_test_harness", "RattleVerdict",
                                      "verdict", "health_test_harness", False),
     "fang_atuin_core.tests.contracts": ("//:fang_atuin_core.tests", "RattleContracts", "contracts", "fang_atuin_core", True),
-    "fang_atuin.theorem": ("//:fang_atuin", "RattleTheorem", "theorem", "fang_atuin", False),
+    "fang_atuin.crate.theorem": ("//:fang_atuin.crate", "RattleTheorem", "theorem", "fang_atuin", False),
     "fang_atuin.verdict": ("//:fang_atuin", "RattleVerdict", "verdict", "fang_atuin", False),
     "fang_atuin_core.contracts": ("//:fang_atuin_core", "RattleContracts", "contracts", "fang_atuin_core", False),
+    "fang_atuin.crate.contracts": ("//:fang_atuin.crate", "RattleContracts", "contracts", "fang_atuin", False),
+    "fang_atuin.crate.typing": ("//:fang_atuin.crate", "RattleTyping", "typing", "fang_atuin", False),
 }
+
+# The conditional program is compiled as a shared .crate. Its source
+# steps see direct dependencies. Typing also sees transitive contracts.
+DIRECT = ("atuin_native_migrations", "fang_sqlx_postgres", "fang", "fang_uuid",
+          "atuin_record_codec", "atuin_postgres_records", "atuin_record_http_response",
+          "atuin_auth_codec", "fang_postgres", "fang_postgres_secure", "fang_password",
+          "fang_api_auth", "fang_tls_openssl")
+TRANSITIVE = DIRECT + ("fang_sqlx_profile", "fang_crypto")
+SERVICE_SOURCES = ("cmd/main.rt", "cmd/account.rt", "cmd/store.rt")
+SERVICE_AXIOMS = ["fang_tls_openssl::ffi::*", "fang_password::ffi::*"]
+
+
+def dependency(directory, name, suffix):
+    return str(directory / "external" / (name + "+") / (name + suffix)), "@@" + name + "+//:" + name
 
 
 def interface_specs(directory, repo, crate, step):
@@ -68,7 +84,8 @@ def interface_specs(directory, repo, crate, step):
     if crate == "fang_atuin_core":
         return [core, fang, std]
     if crate == "fang_atuin":
-        return [core, (str(directory / "fang_atuin_core.rti"), "//:fang_atuin_core"), fang, std]
+        return [core, (str(directory / "fang_atuin_core.rti"), "//:fang_atuin_core"),
+                *(dependency(directory, name, ".rti") for name in DIRECT), std]
     if crate == "health_test_harness":
         return [core, (str(directory / "fang_atuin_core.tests.rti"), "//:fang_atuin_core.tests"), std]
     raise AssertionError("unexpected source interface crate")
@@ -147,7 +164,10 @@ def check_graph_data(graph):
             fragment = int(item.get("parentId", 0))
         return "/".join(reversed(parts))
 
+    input_cache = {}
     def input_ids(action):
+        if id(action) in input_cache:
+            return input_cache[id(action)]
         seen, pending, result = set(), list(action.get("inputDepSetIds", [])), set()
         while pending:
             identifier = int(pending.pop())
@@ -157,6 +177,7 @@ def check_graph_data(graph):
             group = sets[identifier]
             result.update(int(value) for value in group.get("directArtifactIds", []))
             pending.extend(group.get("transitiveDepSetIds", []))
+        input_cache[id(action)] = result
         return result
 
     selected = {name: [] for name in CLAIMS}
@@ -181,9 +202,12 @@ def check_graph_data(graph):
     if (len(directory.parts) != 3 or directory.parts[0] != "bazel-out"
             or directory.parts[-1] != "bin" or not re.fullmatch(r"[A-Za-z0-9._+~-]+", directory.parts[1])):
         raise AssertionError("unexpected proof configuration output directory")
-    for path in path_ids:
-        if Path(path).name in ("health_test_harness.verdict.axioms", "fang_atuin.verdict.axioms"):
-            raise AssertionError("unexpected declared native axiom ledger")
+    ledger = str(directory / "fang_atuin.verdict.axioms")
+    ledger_ids = path_ids.get(ledger, [])
+    if (len(ledger_ids) != 1 or produced_by.get(ledger_ids[0]) != [selected["fang_atuin.verdict"][0]]
+            or any(Path(path).name == "health_test_harness.verdict.axioms" or
+                   (Path(path).name == "fang_atuin.verdict.axioms" and path != ledger) for path in path_ids)):
+        raise AssertionError("missing, competing or unexpected native axiom ledger")
 
     def required_values(argv, flag):
         if any(arg.startswith(flag + "=") for arg in argv):
@@ -273,7 +297,9 @@ def check_graph_data(graph):
                 or output != str(directory / name)):
             raise AssertionError("wrong owner, mnemonic or relocated output " + name)
         outputs = [artifact_path(value) for value in action["outputIds"]]
-        if outputs.count(output + ".cache") != 1 or any(path.endswith(".verdict.axioms") for path in outputs):
+        conditional = name == "fang_atuin.verdict"
+        if (outputs.count(output + ".cache") != 1 or
+                [path for path in outputs if path.endswith(".verdict.axioms")] != ([ledger] if conditional else [])):
             raise AssertionError("missing proof cache output or unexpected declared axiom ledger")
         argv = expand_args(action)
         commands[name] = argv
@@ -292,7 +318,20 @@ def check_graph_data(graph):
         if (flag_value(argv, "--crate-name") != crate or flag_value(argv, "--output") != output
                 or argv.count("--tests") != int(tests) or any(arg.startswith("--tests=") for arg in argv)):
             raise AssertionError("wrong crate, output or test theorem selection")
-        for selector in ("--unproved-module", "--if-io-tests", "--sliced", "--axiom", "--fallback"):
+        if required_values(argv, "--axiom") != (SERVICE_AXIOMS if conditional else []):
+            raise AssertionError("wrong explicit foreign contracts")
+        if conditional:
+            image = str(directory / "fang_atuin_image")
+            image_id = exact_input(action, image)
+            linked = produced_by.get(image_id, [])
+            if (flag_value(argv, "--image") != image or len(linked) != 1
+                    or linked[0]["mnemonic"] != "Rustc"
+                    or targets[int(linked[0]["targetId"])]["label"] != "//:fang_atuin_image"):
+                raise AssertionError("wrong conditional program image")
+            actual_inputs[image] = image_id
+        else:
+            reject_selector(argv, "--image")
+        for selector in ("--unproved-module", "--if-io-tests", "--sliced", "--fallback"):
             reject_selector(argv, selector)
         if step == "verdict":
             if argv.count("--no-fallback") != 1 or any(arg.startswith("--no-fallback=") for arg in argv):
@@ -363,7 +402,14 @@ def check_graph_data(graph):
             if logic_identities.setdefault((step == "verdict", flag), identity) != identity:
                 raise AssertionError("selected actions disagree on checked logic")
 
-        if step == "theorem":
+        if crate == "fang_atuin" and step in ("contracts", "theorem"):
+            exact_final_root(argv, "cmd/main.rt")
+            for path in SERVICE_SOURCES:
+                actual_inputs[path] = exact_input(action, path, source=True)
+            if step == "contracts":
+                contract_outputs[name] = dict(contract_output(name, suffix)
+                                              for suffix in (".below", ".records", ".layouts"))
+        elif step == "theorem":
             if crate == "fang_atuin_core":
                 # This package proof file must be named once and the
                 # production policy and root must be declared inputs.
@@ -379,8 +425,7 @@ def check_graph_data(graph):
                     for path in ("src/path_tests.rt", "src/http_response_tests.rt"):
                         actual_inputs[path] = exact_input(action, path, source=True)
             else:
-                root = ("cmd/main.rt" if crate == "fang_atuin" else
-                        "external/" + executable.parent.name + "/bazel/harness/plain.rt")
+                root = "external/" + executable.parent.name + "/bazel/harness/plain.rt"
                 exact_final_root(argv, root)
                 actual_inputs[root] = exact_input(action, root, source=True)
         elif step == "contracts":
@@ -413,6 +458,15 @@ def check_graph_data(graph):
             expected_ids.add(identifier)
         if len(expected_ids) != len(specs) or interface_ids != expected_ids:
             raise AssertionError("named and declared direct interfaces disagree")
+        codegen = [path[:-1] + "c" for path, _ in specs] if crate == "fang_atuin" else []
+        if (required_values(argv, "--codegen-interface") != codegen or
+                {artifact_path(i) for i in input_ids(action) if artifact_path(i).endswith(".rtc")} != set(codegen)):
+            raise AssertionError("wrong constant evaluation interface selection")
+        for path in codegen:
+            identifier = exact_input(action, path)
+            if produced_by.get(identifier) != produced_by[actual_inputs[path[:-1] + "i"]]:
+                raise AssertionError("detached constant evaluation interface")
+            actual_inputs[path] = identifier
         command_inputs[name] = actual_inputs
 
     for consumer, producer in (("fang_atuin_core.typing", "fang_atuin_core.theorem"),
@@ -420,7 +474,8 @@ def check_graph_data(graph):
                                ("health_test_harness.verdict", "health_test_harness.theorem"),
                                ("fang_atuin_core.tests.linked-theorem", "fang_atuin_core.tests.contracts"),
                                ("fang_atuin.verdict", "fang_atuin_core.typing"),
-                               ("fang_atuin.verdict", "fang_atuin.theorem")):
+                               ("fang_atuin.verdict", "fang_atuin.crate.typing"),
+                               ("fang_atuin.crate.typing", "fang_atuin.crate.theorem")):
         path, identifier = require_produced_input(consumer, producer, commands[consumer])
         command_inputs[consumer][path] = identifier
     # The pinned shared theorem and linked test theorem read their own
@@ -431,16 +486,23 @@ def check_graph_data(graph):
             ("fang_atuin_core.theorem", "fang_atuin_core.contracts", True),
             ("fang_atuin_core.tests.linked-theorem", "fang_atuin_core.tests.contracts", True),
             ("health_test_harness.theorem", "fang_atuin_core.tests.contracts", False),
-            ("fang_atuin.theorem", "fang_atuin_core.contracts", False)):
+            ("fang_atuin.crate.contracts", "fang_atuin_core.contracts", False),
+            ("fang_atuin.crate.theorem", "fang_atuin_core.contracts", False),
+            ("fang_atuin.crate.theorem", "fang_atuin.crate.contracts", True)):
         command_inputs[consumer].update(require_contract_input(
             consumer, producer, commands[consumer], own_records))
 
-    local_contracts = ("fang_atuin_core.contracts", "fang_atuin_core.tests.contracts")
+    core, tested, service = ("fang_atuin_core.contracts", "fang_atuin_core.tests.contracts",
+                             "fang_atuin.crate.contracts")
+    local_contracts = (core, tested, service)
+    private = (".below", ".records")
     reads = {
-        "fang_atuin_core.theorem": (local_contracts[0], (".below", ".records")),
-        "fang_atuin_core.tests.linked-theorem": (local_contracts[1], (".below", ".records")),
-        "health_test_harness.theorem": (local_contracts[1], (".below",)),
-        "fang_atuin.theorem": (local_contracts[0], (".below",)),
+        "fang_atuin_core.theorem": {core: private},
+        "fang_atuin_core.tests.linked-theorem": {tested: private},
+        "health_test_harness.theorem": {tested: (".below",)},
+        "fang_atuin.crate.contracts": {core: (".below",)},
+        "fang_atuin.crate.theorem": {core: (".below",), service: private},
+        "fang_atuin.crate.typing": {core: (".layouts",)},
     }
     # The pinned Rattle library closure from std's actual BUILD deps:
     # std -> access, alloc, global, heap, os, implicit core; access -> os,
@@ -486,12 +548,13 @@ def check_graph_data(graph):
         if len(named_primary) != len(names) or named_primary != actual_primary:
             raise AssertionError("named and declared primary contracts disagree")
         external = dict(standard_paths) if step in ("contracts", "theorem", "typing") else {}
-        if crate in ("fang_atuin_core", "fang_atuin") and external:
+        if crate == "fang_atuin_core" and external:
             external[fang_path] = fang_owner
-        own = reads.get(name)
-        expected_primary = set(external)
-        if own is not None:
-            expected_primary.add(selected[own[0]][2])
+        if crate == "fang_atuin" and external:
+            modules = TRANSITIVE if step == "typing" else DIRECT
+            external.update(dependency(directory, dep, ".contracts") for dep in modules)
+        local = reads.get(name, {})
+        expected_primary = set(external) | {selected[key][2] for key in local}
         if set(names) != expected_primary:
             raise AssertionError("missing or unexpected pinned standard/Fang/local contract set")
         expected_sides = set()
@@ -512,19 +575,18 @@ def check_graph_data(graph):
                 raise AssertionError("detached pinned external contract side producer")
             command_inputs[name].update({path: identifier, side_path: side_id})
             expected_sides.add(side_id)
-        if own is not None:
-            for suffix in own[1]:
-                path, identifier = contract_output(own[0], suffix)
+        for key, suffixes in local.items():
+            for suffix in suffixes:
+                path, identifier = contract_output(key, suffix)
                 expected_sides.add(identifier)
         actual_sides = {value for value in inputs if ".contracts." in Path(artifact_path(value)).name}
         if actual_sides != expected_sides:
             raise AssertionError("missing or unexpected contracts side or other crate's private records")
-        expected = reads.get(name)
         for contract in local_contracts:
             artifacts_here = {selected[contract][2]: selected[contract][1], **contract_outputs[contract]}
             for path, identifier in artifacts_here.items():
                 suffix = path.removeprefix(selected[contract][2])
-                needed = expected is not None and expected[0] == contract and (not suffix or suffix in expected[1])
+                needed = contract in local and (not suffix or suffix in local[contract])
                 actual = {value for value in inputs if Path(artifact_path(value)).name == Path(path).name}
                 named = [arg for arg in input_words if Path(arg).name == Path(path).name]
                 if (actual != ({identifier} if needed else set())
@@ -556,11 +618,32 @@ def check_graph_data(graph):
         if name in contract_outputs:
             record["actual_contract_side_output_paths_and_ids"] = contract_outputs[name]
         if step == "verdict":
-            record.update(explicit_no_fallback=True, explicit_axioms=[], declared_axiom_ledger=False)
+            conditional = name == "fang_atuin.verdict"
+            record.update(explicit_no_fallback=True, explicit_axioms=SERVICE_AXIOMS if conditional else [],
+                          declared_axiom_ledger=conditional)
         records.append(record)
         print(json.dumps(record, sort_keys=True), flush=True)
-    print("Native health test and actual command verdicts: explicit no fallback, no --axiom and no declared axiom ledger", flush=True)
+    print("No fallback for either verdict. Plain harness and conditional unified command verified.", flush=True)
     return records
+
+
+# Canonical header, sorted declaration/type/signature triples and footer
+# from Fang b181d7a2 packages/fang-password/tests/check_proof_graph.py.
+# Ignore only blank separators and the order of the eleven complete blocks.
+LEDGER_SHA256 = "72138bd4f07c123534a711c3a5333f15091193ffc3ef9c1e79401d1ee77a400a"
+
+
+def check_ledger(path):
+    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 16384:
+        raise AssertionError("missing or unexpected unified service ledger")
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if len(lines) != 36:
+        raise AssertionError("unexpected external declaration count")
+    blocks = sorted(lines[i:i+3] for i in range(1, 34, 3))
+    canonical = "\n".join(lines[:1] + [line for block in blocks for line in block] + lines[-2:])
+    if hashlib.sha256(canonical.encode()).hexdigest() != LEDGER_SHA256:
+        raise AssertionError("unexpected conditional service import, type or declaration")
+    return [block[0].split(",")[0].removeprefix("axiom ") for block in blocks]
 
 
 def check_graph(path, report_path):
@@ -579,7 +662,9 @@ def check_graph(path, report_path):
             or pin != "3237c1496bb7566637d2bacf51c67d8c984d4e56"):
         raise AssertionError("invalid pinned graph association")
     report = {"head_sha": head, "base_sha": base or None, "rattle_commit": pin,
-              "bazel_version": "9.3.1", "raw_graph_sha256": digest, "checked_actions": records}
+              "bazel_version": "9.3.1", "raw_graph_sha256": digest,
+              "conditional_imports": check_ledger(Path("bazel-bin/fang_atuin.verdict.axioms")),
+              "normalized_ledger_sha256": LEDGER_SHA256, "checked_actions": records}
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -619,7 +704,17 @@ def graph_fixture():
         local_contracts = []
         if tests:
             args.append("--tests")
-        if step == "theorem" and crate == "fang_atuin_core":
+        if crate == "fang_atuin" and step in ("contracts", "theorem", "typing"):
+            if step != "typing":
+                args += ["--untracked", "cmd/main.rt"]
+                paths.extend(SERVICE_SOURCES)
+            direct = directory + "fang_atuin_core.contracts"
+            local_contracts.append(direct)
+            paths.extend([direct, direct + (".layouts" if step == "typing" else ".below")])
+            if step == "theorem":
+                own_contract = directory + "fang_atuin.crate.contracts"
+                paths.extend([own_contract, own_contract + ".below", own_contract + ".records"])
+        elif step == "theorem" and crate == "fang_atuin_core":
             args += ["--antt", "Lib.antt=proofs/Lib.antt",
                      "--untracked", "src/lib.rt"]
             paths += ["proofs/Lib.antt", "src/lib.rt", "src/path_policy.rt", "src/http_response.rt"]
@@ -636,11 +731,10 @@ def graph_fixture():
             if tests:
                 paths += ["src/path_tests.rt", "src/http_response_tests.rt"]
         elif step == "theorem":
-            root = "cmd/main.rt" if crate == "fang_atuin" else "external/rattle+/bazel/harness/plain.rt"
+            root = "external/rattle+/bazel/harness/plain.rt"
             args += ["--untracked", root]
             paths.append(root)
-            direct_contract = directory + ("fang_atuin_core.contracts" if crate == "fang_atuin"
-                                           else "fang_atuin_core.tests.contracts")
+            direct_contract = directory + "fang_atuin_core.tests.contracts"
             local_contracts.append(direct_contract)
             paths += [direct_contract, direct_contract + ".below"]
         elif step == "typing":
@@ -649,7 +743,11 @@ def graph_fixture():
         elif step == "verdict":
             args.append("--no-fallback")
             if crate == "fang_atuin":
-                consumed = [directory + "fang_atuin_core.typing", directory + "fang_atuin.theorem"]
+                consumed = [directory + "fang_atuin_core.typing", directory + "fang_atuin.crate.typing"]
+                args += ["--image", directory + "fang_atuin_image"]
+                paths.append(directory + "fang_atuin_image")
+                for allowance in SERVICE_AXIOMS:
+                    args += ["--axiom", allowance]
             else:
                 consumed = [directory + "fang_atuin_core.tests.linked-theorem", directory + "health_test_harness.theorem"]
             paths += consumed
@@ -658,12 +756,15 @@ def graph_fixture():
         for path, _ in interface_specs(Path(directory), "rattle+", crate, step):
             args += ["--interface", path]
             paths.append(path)
+            if crate == "fang_atuin":
+                args += ["--codegen-interface", path[:-1] + "c"]
+                paths.append(path[:-1] + "c")
         # Model actual nonlocal contracts inputs and their producers as
         # well. No fixture relies on unnamed or fabricated inputs.
         if step != "verdict":
             standard = ("core", "access", "alloc", "global", "heap", "os", "std")
-            for dependency in standard:
-                path = directory + "external/rattle+/library/" + dependency + "/" + dependency + ".contracts"
+            for module in standard:
+                path = directory + "external/rattle+/library/" + module + "/" + module + ".contracts"
                 paths += [path, path + (".layouts" if step == "typing" else ".below")]
                 args += ["--contracts", path]
             # The pinned source rules name the standard closure first,
@@ -672,10 +773,15 @@ def graph_fixture():
             if crate in ("fang_atuin", "health_test_harness"):
                 for path in local_contracts:
                     args += ["--contracts", path]
-            if crate in ("fang_atuin_core", "fang_atuin"):
-                path = directory + "external/fang+/fang.contracts"
+            modules = ("fang",) if crate == "fang_atuin_core" else ()
+            if crate == "fang_atuin":
+                modules = TRANSITIVE if step == "typing" else DIRECT
+            for module in modules:
+                path, _ = dependency(Path(directory), module, ".contracts")
                 paths += [path, path + (".layouts" if step == "typing" else ".below")]
                 args += ["--contracts", path]
+            if crate == "fang_atuin" and step == "theorem":
+                args += ["--contracts", own_contract]
             if crate == "fang_atuin_core":
                 for path in local_contracts:
                     args += ["--contracts", path]
@@ -685,8 +791,12 @@ def graph_fixture():
             del args[position:position + 2]
             args += proof_selection
         if step == "typing":
-            theorem = directory + "fang_atuin_core.theorem"
-            args.remove(theorem)
+            if crate == "fang_atuin":
+                theorem = directory + "fang_atuin.crate.theorem"
+                paths.append(theorem)
+            else:
+                theorem = directory + "fang_atuin_core.theorem"
+                args.remove(theorem)
             args.append(theorem)
         if "--untracked" in args:
             position = args.index("--untracked")
@@ -699,6 +809,8 @@ def graph_fixture():
                                       "transitiveDepSetIds": [dep_id]})
         nominal = output + ".params"
         output_ids = [artifact(output), artifact(output + ".cache")]
+        if name == "fang_atuin.verdict":
+            output_ids.append(artifact(output + ".axioms"))
         if step == "contracts":
             output_ids += [artifact(output + suffix) for suffix in (".below", ".records", ".layouts")]
         graph["actions"].append({"targetId": owner_ids[owner], "mnemonic": mnemonic,
@@ -709,6 +821,10 @@ def graph_fixture():
                 "external/rattle+/library/" + crate + "/" + crate + ".contracts")
                for crate in ("core", "access", "alloc", "global", "heap", "os", "std")]
     outside.append(("@@fang+//:fang", "external/fang+/fang.contracts"))
+    for module in TRANSITIVE:
+        if module != "fang":
+            path, label = dependency(Path("."), module, ".contracts")
+            outside.append((label, path))
     for owner, path in outside:
         owner_id = len(graph["targets"]) + 1
         graph["targets"].append({"id": owner_id, "label": owner})
@@ -723,7 +839,11 @@ def graph_fixture():
                 continue
             target_id = next(item["id"] for item in graph["targets"] if item["label"] == owner)
             graph["actions"].append({"targetId": target_id, "mnemonic": "RattleInterface",
-                                     "outputIds": [identifier]})
+                                     "outputIds": [identifier, artifact(path[:-1] + "c")]})
+    image_id = len(graph["targets"]) + 1
+    graph["targets"].append({"id": image_id, "label": "//:fang_atuin_image"})
+    graph["actions"].append({"targetId": image_id, "mnemonic": "Rustc",
+                             "outputIds": [artifact(directory + "fang_atuin_image")]})
     return graph, by_path
 
 
@@ -742,10 +862,11 @@ def check_graph_fixtures():
                 or ("RattleLinuxHost" in direct) != (record["step"] == "verdict")):
             raise AssertionError("wrong finite pinned logic root evidence")
     # The independent finite role matrix distinguishes each producer's own
-    # output from genuine inputs. All ten roles must report the expected
-    # local contracts edges, including zero on the two producers.
+    # output from genuine inputs. All twelve roles must report the expected
+    # local contracts edges, including the service producer's core input.
     core = "fang_atuin_core.contracts"
     tests = "fang_atuin_core.tests.contracts"
+    service = "fang_atuin.crate.contracts"
     expected_local = {
         "fang_atuin_core.theorem": {core, core + ".below", core + ".records"},
         "fang_atuin_core.tests.theorem": set(),
@@ -754,7 +875,9 @@ def check_graph_fixtures():
         "health_test_harness.theorem": {tests, tests + ".below"},
         "health_test_harness.verdict": set(),
         "fang_atuin_core.tests.contracts": set(),
-        "fang_atuin.theorem": {core, core + ".below"},
+        service: {core, core + ".below"},
+        "fang_atuin.crate.theorem": {core, core + ".below", service, service + ".below", service + ".records"},
+        "fang_atuin.crate.typing": {core, core + ".layouts"},
         "fang_atuin.verdict": set(),
         "fang_atuin_core.contracts": set(),
     }
@@ -762,11 +885,11 @@ def check_graph_fixtures():
         name = Path(record["output"]).name
         actual = {Path(path).name for path in record["actual_checked_input_paths_and_ids"]
                   if any(Path(path).name == local or Path(path).name.startswith(local + ".")
-                         for local in (core, tests))}
+                         for local in (core, tests, service))}
         if actual != expected_local[name]:
             raise AssertionError("wrong finite local contracts input role")
         outputs = {Path(path).name for path in record.get("actual_contract_side_output_paths_and_ids", {})}
-        expected_outputs = {name + suffix for suffix in (".below", ".records", ".layouts")} if name in (core, tests) else set()
+        expected_outputs = {name + suffix for suffix in (".below", ".records", ".layouts")} if name in (core, tests, service) else set()
         if outputs != expected_outputs:
             raise AssertionError("wrong finite local contracts side output role")
     # Arbitrary nonselected command and environment content must not enter
@@ -871,7 +994,8 @@ def check_graph_fixtures():
             params(bad, i).index("Lib.antt=proofs/Lib.antt"), "Lib.antt=detached/Lib.antt"))
     for index, path in ((3, "fang_atuin_core.theorem"), (5, "fang_atuin_core.tests.linked-theorem"),
                         (5, "health_test_harness.theorem"), (2, "fang_atuin_core.tests.contracts"),
-                        (8, "fang_atuin_core.typing"), (8, "fang_atuin.theorem")):
+                        (8, "fang_atuin_core.typing"), (8, "fang_atuin.crate.typing"),
+                        (11, "fang_atuin.crate.theorem")):
         refused(lambda bad, i=index, p=path: remove_input(bad, i, directory + p))
         refused(lambda bad, i=index, p=path: params(bad, i).remove(directory + p))
     for index, name, own_records in (
@@ -879,6 +1003,8 @@ def check_graph_fixtures():
         (2,"fang_atuin_core.tests.contracts",True),
         (4,"fang_atuin_core.tests.contracts",False),
         (7,"fang_atuin_core.contracts",False),
+        (7,service,True),
+        (10,core,False),
     ):
         path = directory + name
         refused(lambda bad, i=index, p=path: remove_input(bad, i, p))
@@ -888,7 +1014,7 @@ def check_graph_fixtures():
             refused(lambda bad, i=index, p=path+suffix: remove_input(bad, i, p))
         if not own_records:
             refused(lambda bad, i=index, p=path+".records": bad["depSetOfFiles"][i*2]["directArtifactIds"].append(paths[p]))
-    for index, name in ((6,"fang_atuin_core.tests.contracts"), (9,"fang_atuin_core.contracts")):
+    for index, name in ((6,"fang_atuin_core.tests.contracts"), (9,"fang_atuin_core.contracts"), (10,service)):
         path = directory + name
         for suffix in ("", ".below", ".records", ".layouts"):
             identifier = paths[path + suffix]
@@ -914,7 +1040,15 @@ def check_graph_fixtures():
         refused(lambda bad, i=index: params(bad, i).remove("--no-fallback"))
         refused(lambda bad, i=index: params(bad, i).append("--no-fallback"))
         refused(lambda bad, i=index: params(bad, i).append("--no-fallback=bad"))
-    refused(lambda bad: remove_input(bad, 7, "cmd/main.rt"))
+    for index in (7, 10):
+        for path in SERVICE_SOURCES:
+            refused(lambda bad, i=index, p=path: remove_input(bad, i, p))
+    for allowance in SERVICE_AXIOMS:
+        refused(lambda bad, a=allowance: params(bad, 8).__setitem__(params(bad, 8).index(a), "other::*"))
+    refused(lambda bad: remove_input(bad, 8, directory + "fang_atuin_image"))
+    refused(lambda bad: params(bad, 8).remove("--image"))
+    refused(lambda bad: bad["actions"][-1].__setitem__("mnemonic", "FileWrite"))
+
     def before_root(bad, index, words):
         args = params(bad, index)
         index = args.index("--untracked") if "--untracked" in args else len(args)
@@ -932,7 +1066,7 @@ def check_graph_fixtures():
 
     # A contracts producer's legitimate output passes, but not a second
     # spelling of it as an input/argument or an invented dependency edge.
-    for index, name in ((6, "fang_atuin_core.tests.contracts"), (9, "fang_atuin_core.contracts")):
+    for index, name in ((6, "fang_atuin_core.tests.contracts"), (9, "fang_atuin_core.contracts"), (10, service)):
         path = directory + name
         refused(lambda bad, i=index, p=path: before_root(bad, i, [p]))
         refused(lambda bad, i=index, p=path: before_root(bad, i, ["--contracts", p]))
@@ -948,13 +1082,15 @@ def check_graph_fixtures():
             refused(lambda bad, i=index, p=path: before_root(bad, i, ["--interface", p]))
             refused(lambda bad, i=index, p=path: before_root(bad, i, [p]))
             refused(lambda bad, i=index, p=path: before_root(bad, i, ["--spec", p]))
+            if crate == "fang_atuin":
+                refused(lambda bad, i=index, p=path[:-1] + "c": remove_input(bad, i, p))
             def wrong_interface_producer(bad, p=path):
                 action = next(a for a in bad["actions"] if paths[p] in a["outputIds"])
                 action["mnemonic"] = "FileWrite"
             refused(wrong_interface_producer)
             def wrong_interface_owner(bad, p=path):
                 action = next(a for a in bad["actions"] if paths[p] in a["outputIds"])
-                action["targetId"] = graph["targets"][-3]["id"]
+                action["targetId"] = graph["targets"][-1]["id"]
             refused(wrong_interface_owner)
         if specs:
             def reorder_interfaces(bad, i=index, first=specs[0][0], last=specs[-1][0]):
@@ -997,18 +1133,20 @@ def check_graph_fixtures():
         del arguments[position - 1:position + 1]
         remove_input(bad, 0, fang_contract)
     refused(omit_fang_contract)
-    for index in (0, 1, 2, 6, 7, 9):
+    for index in (0, 1, 2, 6, 7, 9, 10):
         refused(lambda bad, i=index: remove_input(bad, i, fang_contract + ".below"))
         refused(lambda bad, i=index: bad["depSetOfFiles"][i * 2]["directArtifactIds"].append(
             paths[fang_contract + ".records"]))
     refused(lambda bad: remove_input(bad, 3, fang_contract + ".layouts"))
     refused(lambda bad: bad["actions"][len(CLAIMS) + 7]["outputIds"].remove(paths[fang_contract + ".below"]))
     refused(lambda bad: bad["actions"][len(CLAIMS) + 7].__setitem__("mnemonic", "FileWrite"))
-    refused(lambda bad: bad["targets"][-1].__setitem__("label", "//:unrelated"))
-    refused(lambda bad: bad["targets"][-1].__setitem__("label", "@@fang+//:unrelated"))
+    target_indices = {item["label"]: i for i, item in enumerate(graph["targets"])}
+    fang_target = target_indices["@@fang+//:fang"]
+    refused(lambda bad: bad["targets"][fang_target].__setitem__("label", "//:unrelated"))
+    refused(lambda bad: bad["targets"][fang_target].__setitem__("label", "@@fang+//:unrelated"))
     core_contract = directory + "external/rattle+/library/core/core.contracts"
     standard_index = len(CLAIMS)
-    standard_target = len(graph["targets"]) - 8
+    standard_target = target_indices["@@rattle+//library/core:core"]
     refused(lambda bad: bad["targets"][standard_target].__setitem__(
         "label", "@@rattle+//library/core:unrelated"))
     def drop_core_contract_and_side(bad):
@@ -1038,7 +1176,7 @@ def check_graph_fixtures():
             args = params(bad, 3)
             args[args.index(p) - 1] = "--interface"
         refused(wrong_selector)
-    for index in (0, 1, 2, 4, 6, 7, 9):
+    for index in (0, 1, 2, 4, 6, 7, 9, 10):
         refused(lambda bad, i=index: params(bad, i).append("unexpected-after-root"))
         def misplaced_root(bad, i=index):
             args = params(bad, i)
