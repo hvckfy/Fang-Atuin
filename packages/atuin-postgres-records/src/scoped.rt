@@ -5,7 +5,7 @@
 //! a raw transport, pool slot, credential or application authentication.
 
 use atuin_record_codec::{self as codec, FangUuidCodec, Record};
-use fang_postgres::{Parameter, QueryResult, SessionOperations, TransactionStatus};
+use fang_postgres::{Parameter, QueryResult, SessionLease, SessionOperations, TransactionStatus, Transport};
 use std::time::Duration;
 use super::{checked_tag, page, policy, rows, snapshot, Error, JsonPageError,
     JsonPageProfile, ReadScope, SeriesTail, MAX_SERIES, NEXT_SQL, STATUS_SQL};
@@ -99,7 +99,7 @@ pub fn next_records_scoped<S:SessionOperations>(db:&mut S,scope:ReadScope,host:&
     if from<0 {return Err(Error::Page);}
     let tag_text=checked_tag(tag)?;
     let result=read(db,NEXT_SQL,&[Parameter::I64(scope.user_id),Parameter::Text(tag_text),
-        Parameter::Bytes(host),Parameter::I64(from),Parameter::I64(count as i64)],timeout)?;
+        Parameter::Uuid(*host),Parameter::I64(from),Parameter::I64(count as i64)],timeout)?;
     rows::page(result,scope.user_id,host,tag,from,count)
 }
 
@@ -112,33 +112,58 @@ pub fn series_tails_scoped<S:SessionOperations>(db:&mut S,scope:ReadScope,
     rows::tails(result,scope.user_id)
 }
 
-fn profile_in_snapshot<S:SessionOperations>(db:&mut S,params:&[Parameter<'_>],
-    count:usize,limit:usize,timeout:ScopedReadTimeout)->Result<(QueryResult,page::Witness),Error> {
-    setup(db,timeout)?;
-    let observed=page::witness(query(db,page::PREFLIGHT_SQL,params,timeout)?,count,limit)?;
-    let result=query(db,NEXT_SQL,params,timeout)?;
-    Ok((result,observed))
+// Keep preflight and payload in one checked snapshot for both consumers.
+// No caller may publish results until the strict rollback has succeeded.
+fn load_page<S:SessionOperations,T,F:FnOnce(&mut S,&[Parameter<'_>],page::Witness)->Result<T,Error>>(
+    db:&mut S,scope:ReadScope,host:&[u8;16],tag:&[u8],from:i64,count:usize,
+    profile:JsonPageProfile,timeout:ScopedReadTimeout,fetch:F)->Result<(T,page::Witness),Error> {
+    if from<0 || !policy::profile_records(profile.max_records(),count) {return Err(Error::Page);}
+    let params=[Parameter::I64(scope.user_id),Parameter::Text(checked_tag(tag)?),Parameter::Uuid(*host),
+        Parameter::I64(from),Parameter::I64(count as i64)];
+    begin(db,timeout)?;
+    let result=setup(db,timeout)
+        .and_then(|_|query(db,page::PREFLIGHT_SQL,&params,timeout))
+        .and_then(|metadata|page::witness(metadata,count,profile.max_json_bytes()))
+        .and_then(|observed|fetch(db,&params,observed).map(|payload|(payload,observed)));
+    finish(db,timeout)?;
+    result
 }
 
-/// The explicit same-snapshot 0–100 record/2 B–1 MiB JSON profile, with
-/// metadata refusal before payload, strict rollback before row conversion
-/// or encoding. No retry, partial page or capability advertisement.
-/// Discard the owner on JsonPageError::Read(Error::Finish).
+/// Materialized rows for method-only owners. Preserve the byte-level
+/// reference and rollback-before-conversion behavior of this entry point.
 pub fn next_records_json_scoped<S:SessionOperations>(db:&mut S,scope:ReadScope,
     host:&[u8;16],tag:&[u8],start:Option<i64>,count:usize,profile:JsonPageProfile,
     timeout:ScopedReadTimeout)->Result<Vec<u8>,JsonPageError> {
-    if !policy::profile_records(profile.max_records(),count) {return Err(JsonPageError::Read(Error::Page));}
     let from=start.unwrap_or(0);
-    if from<0 {return Err(JsonPageError::Read(Error::Page));}
-    let tag_text=checked_tag(tag).map_err(JsonPageError::Read)?;
-    let params=[Parameter::I64(scope.user_id),Parameter::Text(tag_text),Parameter::Bytes(host),
-        Parameter::I64(from),Parameter::I64(count as i64)];
-    let limit=profile.max_json_bytes();
-    begin(db,timeout).map_err(JsonPageError::Read)?;
-    let result=profile_in_snapshot(db,&params,count,limit,timeout);
-    finish(db,timeout).map_err(JsonPageError::Read)?;
-    let (result,observed)=result.map_err(JsonPageError::Read)?;
-    let records=rows::profiled_page(result,scope.user_id,host,tag,from,count,observed,limit)
+    let (result,observed)=load_page(db,scope,host,tag,from,count,profile,timeout,
+        |conn,params,_|query(conn,NEXT_SQL,params,timeout)).map_err(JsonPageError::Read)?;
+    let records=rows::profiled_page(result,scope.user_id,host,tag,from,count,observed,profile.max_json_bytes())
         .map_err(JsonPageError::Read)?;
+    codec::encode_with_limit(&records,&FangUuidCodec,profile.document).map_err(JsonPageError::Encode)
+}
+
+/// Convert borrowed DataRows directly into provisional typed records. Drain
+/// through ReadyForQuery even on a bad row, then roll back before encoding.
+/// A missing or uncertain rollback is fatal to the lease.
+pub fn next_records_json_leased<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,scope:ReadScope,
+    host:&[u8;16],tag:&[u8],start:Option<i64>,count:usize,profile:JsonPageProfile,
+    timeout:ScopedReadTimeout)->Result<Vec<u8>,JsonPageError> {
+    let from=start.unwrap_or(0);
+    let ((metadata,records,used),observed)=load_page(db,scope,host,tag,from,count,profile,timeout,
+        |conn,params,witness|{
+            let mut records=Vec::with_capacity(witness.count);
+            let mut used=0usize;
+            let mut status=Ok(());
+            let metadata=conn.query_each(NEXT_SQL,params,timeout.duration,|_,fields|{
+                if status.is_ok() {
+                    status=rows::borrow_record(&mut records,fields,scope.user_id,host,tag,from,witness,&mut used);
+                }
+                Ok(())
+            }).map_err(|_|Error::Backend)?;
+            if conn.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(Error::Finish);}
+            status?;
+            Ok((metadata,records,used))
+        }).map_err(JsonPageError::Read)?;
+    let records=rows::borrowed_page(metadata,records,count,observed,used).map_err(JsonPageError::Read)?;
     codec::encode_with_limit(&records,&FangUuidCodec,profile.document).map_err(JsonPageError::Encode)
 }

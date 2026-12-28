@@ -2,7 +2,7 @@
 
 // Test executable only. Existing approved disposable loopback PG fixture.
 use atuin_postgres_records::{next_records,next_records_json,series_tails,Error,ReadScope,JsonPageProfile,JsonPageError,MAX_PAGE_RECORDS,
-    next_records_scoped,next_records_json_scoped,series_tails_scoped,ScopedReadTimeout};
+    next_records_scoped,next_records_json_scoped,next_records_json_leased,series_tails_scoped,ScopedReadTimeout};
 use fang_postgres::{Connection,Error as PgError,Field,Pool,SessionOperations,TransactionStatus};
 use atuin_record_codec::{self as codec,decode,decode_with_limit,encode,FangUuidCodec,RecordDocumentLimit,MAX_PROFILE_DOCUMENT_BYTES};
 use std::time::Duration;
@@ -178,6 +178,23 @@ fn main() {
             lease.query("SET search_path TO public, pg_catalog",&[]).unwrap();
             let inherited=lease.query("SHOW search_path",&[]).unwrap();
             let owned=scoped_witness(&mut lease);
+            // Compare complete documents and rejection behavior using the
+            // same backend, including the other tenant and escaped overflow.
+            let profile=JsonPageProfile::new(100,MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+            for (uid,tag,start,count) in [
+                (110,b"page".as_slice(),None,100),
+                (110,b"page".as_slice(),None,0),
+                (110,b"page".as_slice(),Some(100),100),
+                (111,b"page".as_slice(),None,100),
+                (110,b"raw-over".as_slice(),None,100),
+                (110,b"escaped-over".as_slice(),None,100),
+            ] {
+                let reader=ReadScope::from_trusted_user_id(uid).unwrap();
+                let reference=next_records_json_scoped(&mut lease,reader,&host,tag,start,count,profile,scoped_timeout());
+                let streamed=next_records_json_leased(&mut lease,reader,&host,tag,start,count,profile,scoped_timeout());
+                assert_eq!(streamed,reference);
+                assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+            }
             assert_eq!(lease.query("SHOW search_path",&[]).unwrap(),inherited);
             assert!(matches!(pool.checkout(Duration::from_millis(50)),Err(PgError::Timeout)));
             lease.release().unwrap();

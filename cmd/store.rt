@@ -39,7 +39,7 @@ pub(super) fn handle(db:&mut Db<'_>,user:i64,job:&mut Job)->Result<Vec<u8>,Reaso
         Route::Next=>{
             let q=job.page.as_ref().ok_or(error)?;
             let profile=pg::JsonPageProfile::new(100,MAX).map_err(|_|error)?;
-            pg::next_records_json_scoped(db,read,q.host(),q.tag(),q.start(),q.count(),profile,rt)
+            pg::next_records_json_leased(db,read,q.host(),q.tag(),q.start(),q.count(),profile,rt)
                 .map_err(|_|error)
         }
         Route::Reset=>{

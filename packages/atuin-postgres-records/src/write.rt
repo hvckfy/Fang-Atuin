@@ -102,8 +102,8 @@ pub fn prepare_record_write<S:InternalUuidV7Source>(scope:WriteScope, records:Ve
 
 // No submitted value is interpolated into SQL. The existing PostgreSQL
 // driver binds bytea and converts via PostgreSQL's native UUID input.
-const COLLISION_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = pg_catalog.encode($1,'hex')::pg_catalog.uuid) AS present";
-const INSERT_SQL:&str="INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES (pg_catalog.encode($1,'hex')::pg_catalog.uuid,pg_catalog.encode($2,'hex')::pg_catalog.uuid,pg_catalog.encode($3,'hex')::pg_catalog.uuid,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING";
+const COLLISION_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = $1) AS present";
+const INSERT_SQL:&str="INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING";
 
 pub(super) fn query<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>],cancelled:&AtomicBool)->Result<QueryResult,WriteError> {
     check_cancelled(cancelled)?;
@@ -182,7 +182,7 @@ pub(super) fn configure<T:Transport>(db:&mut Session<T>,cancelled:&AtomicBool)->
 }
 
 fn collision<T:Transport>(db:&mut Session<T>,id:&[u8;16],cancelled:&AtomicBool)->Result<bool,WriteError> {
-    let result=query(db,COLLISION_SQL,&[Parameter::Bytes(id)],cancelled)?;
+    let result=query(db,COLLISION_SQL,&[Parameter::Uuid(*id)],cancelled)?;
     if result.columns.len()!=1 || result.columns[0].name.as_slice()!=b"present" || result.columns[0].oid!=16 {
         return Err(WriteError::UnexpectedResult);
     }
@@ -217,8 +217,8 @@ fn insert<T:Transport>(db:&mut Session<T>,scope:WriteScope,id:&[u8;16],record:&R
     let tag=text(record.tag())?;
     let data=text(record.ciphertext())?;
     let cek=text(record.content_key())?;
-    let result=query(db,INSERT_SQL,&[Parameter::Bytes(id),Parameter::Bytes(record.id()),
-        Parameter::Bytes(record.host()),Parameter::I64(record.idx()),Parameter::I64(record.timestamp()),
+    let result=query(db,INSERT_SQL,&[Parameter::Uuid(*id),Parameter::Uuid(*record.id()),
+        Parameter::Uuid(*record.host()),Parameter::I64(record.idx()),Parameter::I64(record.timestamp()),
         Parameter::Text(version),Parameter::Text(tag),Parameter::Text(data),Parameter::Text(cek),
         Parameter::I64(scope.user_id)],cancelled)?;
     let did_insert=inserted(&result)?;
@@ -355,7 +355,7 @@ pub(super) fn configure_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWrit
 
 fn collision_scoped<S:SessionOperations>(db:&mut S,id:&[u8;16],timeout:ScopedWriteTimeout,
     cancelled:&AtomicBool)->Result<bool,WriteError> {
-    let result=query_scoped(db,COLLISION_SQL,&[Parameter::Bytes(id)],timeout,cancelled)?;
+    let result=query_scoped(db,COLLISION_SQL,&[Parameter::Uuid(*id)],timeout,cancelled)?;
     if result.command.as_slice()!=b"SELECT 1" || result.columns.len()!=1
         || result.columns[0].name.as_slice()!=b"present" || result.columns[0].oid!=16 {
         return Err(WriteError::UnexpectedResult);
@@ -377,8 +377,8 @@ fn insert_scoped<S:CountedSessionOperations>(db:&mut S,scope:WriteScope,id:&[u8;
     let data=text(record.ciphertext())?;
     let cek=text(record.content_key())?;
     check_cancelled(cancelled)?;
-    let result=db.query_dml_with_timeout(INSERT_SQL,&[Parameter::Bytes(id),Parameter::Bytes(record.id()),
-        Parameter::Bytes(record.host()),Parameter::I64(record.idx()),Parameter::I64(record.timestamp()),
+    let result=db.query_dml_with_timeout(INSERT_SQL,&[Parameter::Uuid(*id),Parameter::Uuid(*record.id()),
+        Parameter::Uuid(*record.host()),Parameter::I64(record.idx()),Parameter::I64(record.timestamp()),
         Parameter::Text(version),Parameter::Text(tag),Parameter::Text(data),Parameter::Text(cek),
         Parameter::I64(scope.user_id)],DmlPolicy::InsertOne,TransactionStatus::InTransaction,timeout.duration)
         .map_err(|_| WriteError::Backend)?;

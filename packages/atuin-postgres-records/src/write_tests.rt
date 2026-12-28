@@ -441,8 +441,8 @@ fn reset_cancellation_and_commit_uncertainty_do_not_replay() {
 }
 
 
-const COLLISION_QUERY:&[u8]=b"SELECT EXISTS (SELECT 1 FROM public.store WHERE id = pg_catalog.encode($1,'hex')::pg_catalog.uuid) AS present";
-const INSERT_QUERY:&[u8]=b"INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES (pg_catalog.encode($1,'hex')::pg_catalog.uuid,pg_catalog.encode($2,'hex')::pg_catalog.uuid,pg_catalog.encode($3,'hex')::pg_catalog.uuid,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING";
+const COLLISION_QUERY:&[u8]=b"SELECT EXISTS (SELECT 1 FROM public.store WHERE id = $1) AS present";
+const INSERT_QUERY:&[u8]=b"INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING";
 
 fn no_collision(bytes:&mut Vec<u8>) {
     frame(bytes,b'1',b"");

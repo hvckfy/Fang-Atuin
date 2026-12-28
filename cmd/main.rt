@@ -256,7 +256,8 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     let key=LegacyCliTokenKey::import(&secret(&format!("{}/session-key",dir),32)?.0).map_err(|_|invalid())?;
     let config=Config::new(pg,identity,&ca,"fang_sync",database,
         &secret(&format!("{}/sync-password",dir),64)?.0).map_err(|_|invalid())?;
-    let pool=fang_postgres_secure::pool_extended(config,100,WAIT).map_err(|_|invalid())?;
+    let pool=fang_postgres_secure::pool_extended(config,100,WAIT).map_err(|_|invalid())?
+        .with_controlled_reads(account::READS,account::READS.len()).map_err(|_|invalid())?;
     let mut db=pool.checkout(WAIT).map_err(|_|invalid())?;
     db.query("SELECT user_id FROM sync_private.sessions LIMIT 0",&[]).map_err(|_|invalid())?;
     db.release().map_err(|_|invalid())?;

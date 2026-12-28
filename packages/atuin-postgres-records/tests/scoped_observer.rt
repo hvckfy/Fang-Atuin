@@ -16,8 +16,8 @@ pub fn stage(sql:&str)->Stage {
     match sql {
         "BEGIN ISOLATION LEVEL READ COMMITTED, READ WRITE"=>Stage::Begin,
         "SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.set_config('search_path','pg_catalog',true) AS current_setting, pg_catalog.set_config('row_security','off',true) AS current_setting"=>Stage::Settings,
-        "SELECT EXISTS (SELECT 1 FROM public.store WHERE id = pg_catalog.encode($1,'hex')::pg_catalog.uuid) AS present"=>Stage::Collision,
-        "INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES (pg_catalog.encode($1,'hex')::pg_catalog.uuid,pg_catalog.encode($2,'hex')::pg_catalog.uuid,pg_catalog.encode($3,'hex')::pg_catalog.uuid,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING"=>Stage::Insert,
+        "SELECT EXISTS (SELECT 1 FROM public.store WHERE id = $1) AS present"=>Stage::Collision,
+        "INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING"=>Stage::Insert,
         "DELETE FROM public.store WHERE user_id = $1"=>Stage::Delete,
         "ROLLBACK"=>Stage::Rollback,
         "COMMIT"=>Stage::Commit,

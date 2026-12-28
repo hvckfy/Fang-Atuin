@@ -10,7 +10,7 @@ mod reset;
 mod page;
 mod scoped;
 
-pub use crate::scoped::{next_records_scoped, next_records_json_scoped, series_tails_scoped, ScopedReadTimeout};
+pub use crate::scoped::{next_records_scoped, next_records_json_scoped, next_records_json_leased, series_tails_scoped, ScopedReadTimeout};
 
 pub use crate::reset::{reset_store, reset_store_scoped, StoreResetReport, StoreResetScope};
 pub use crate::page::{next_records_json, JsonPageProfile, JsonPageError, MAX_PROFILE_PAGE_RECORDS};
@@ -58,11 +58,10 @@ fn checked_tag(bytes: &[u8])->Result<&str,Error> {
     std::str::from_utf8(bytes).map_err(|_| Error::Tag)
 }
 
-// The pinned PostgreSQL driver has no native UUID parameter/field variant.
-// Bind bytea and convert those exact 16 bytes with PostgreSQL's native uuid
-// input; select uuid_send back to bytea. All application values are binds.
-const NEXT_SQL: &str = "SELECT user_id, pg_catalog.uuid_send(client_id) AS client_id, pg_catalog.uuid_send(host) AS host, idx, timestamp, version, tag, data, cek FROM public.store WHERE user_id = $1 AND tag = $2 AND host = pg_catalog.encode($3,'hex')::pg_catalog.uuid AND idx >= $4 ORDER BY idx ASC LIMIT $5";
-const STATUS_SQL: &str = "SELECT user_id, pg_catalog.uuid_send(host) AS host, tag, MAX(idx) AS idx FROM public.store WHERE user_id = $1 GROUP BY user_id, host, tag ORDER BY pg_catalog.uuid_send(host), tag COLLATE pg_catalog.\"C\" LIMIT $2";
+// Bind and receive the PostgreSQL uuid type in network byte order. Keep
+// the original byte ordering for the deterministic status index.
+const NEXT_SQL: &str = "SELECT user_id, client_id, host, idx, timestamp, version, tag, data, cek FROM public.store WHERE user_id = $1 AND tag = $2 AND host = $3 AND idx >= $4 ORDER BY idx ASC LIMIT $5";
+const STATUS_SQL: &str = "SELECT user_id, host, tag, MAX(idx) AS idx FROM public.store WHERE user_id = $1 GROUP BY user_id, host, tag ORDER BY pg_catalog.uuid_send(host), tag COLLATE pg_catalog.\"C\" LIMIT $2";
 
 /// Return an ordered inclusive page. A larger requested page is rejected,
 /// never silently reduced. The scope is caller-authorized, not inferred
@@ -75,7 +74,7 @@ pub fn next_records<T: Transport>(db: &mut Session<T>, scope: ReadScope, host: &
     if from<0 { return Err(Error::Page); }
     let tag_text=checked_tag(tag)?;
     let result=snapshot::read(db,NEXT_SQL,&[Parameter::I64(scope.user_id),Parameter::Text(tag_text),
-        Parameter::Bytes(host),Parameter::I64(from),Parameter::I64(count as i64)])?;
+        Parameter::Uuid(*host),Parameter::I64(from),Parameter::I64(count as i64)])?;
     rows::page(result,scope.user_id,host,tag,from,count)
 }
 

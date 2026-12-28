@@ -46,19 +46,29 @@ fn id(result:QueryResult,missing:Reason)->Result<i64,Reason>{
     }
 }
 
+// These are the only idle reads allowed to retain a prepared statement.
+// Qualified tables, built-in comparisons, no locks, writes or setting changes.
+// Only the single sync principal uses this pool. BEGIN and every unlisted
+// operation force strict reset. Cache statements only, never the result.
+const LOOKUP:&str="SELECT id FROM public.users WHERE username::text=$1 LIMIT 2";
+const AUTHORIZE:&str="SELECT user_id FROM sync_private.sessions WHERE digest=$1
+        AND issued_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP";
+const VERIFIER:&str="SELECT password::text FROM public.users WHERE id=$1";
+const USERNAME:&str="SELECT username::text FROM public.users WHERE id=$1";
+pub(super) const READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME];
+
 fn lookup(db:&mut Db<'_>,name:&str)->Result<i64,Reason>{
-    id(query(db,"SELECT id FROM public.users WHERE username::text=$1 LIMIT 2",
+    id(query(db,LOOKUP,
         &[P::Text(name)])?,Reason::UserNotFound)
 }
 
 fn authorize(db:&mut Db<'_>,digest:&[u8])->Result<i64,Reason>{
-    id(query(db,"SELECT user_id FROM sync_private.sessions WHERE digest=$1
-        AND issued_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP",
+    id(query(db,AUTHORIZE,
         &[P::Bytes(digest)])?,Reason::SessionNotFound)
 }
 
 fn verifier(db:&mut Db<'_>,user:i64)->Result<Secret,Reason>{
-    let mut result=query(db,"SELECT password::text FROM public.users WHERE id=$1",&[P::I64(user)])?;
+    let mut result=query(db,VERIFIER,&[P::I64(user)])?;
     match result.rows.pop().and_then(|mut row|row.pop()){
         Some(Field::Text(value))=>Ok(Secret(value)),
         _=>Err(Reason::UserNotFound),
@@ -176,7 +186,7 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
     if job.sender.is_cancelled(){return Err(Reason::DatabaseError);}
     let result=match job.route{
         Route::Me=>{
-            let result=query(&mut db,"SELECT username::text FROM public.users WHERE id=$1",&[P::I64(user)])?;
+            let result=query(&mut db,USERNAME,&[P::I64(user)])?;
             match result.rows.first().and_then(|row|row.first()){
                 Some(Field::Text(name))=>identity_body(name).map_err(|_|Reason::DatabaseError)?,
                 _=>return Err(Reason::SessionNotFound),

@@ -79,3 +79,9 @@ The page encoder retains the metadata check, ordered selection in the same
 snapshot, exact rollback and final escaped size limit. Its fixed fields go
 into one buffer. Tests compare output against the former nested writer.
 Neither the per-record conflict handling nor the benchmark workload changes.
+
+## PostgreSQL driver comparison
+
+Compare the dependency-only control `b606415` with the explicit PostgreSQL changes on Fang `a1ada7c2`. Use the same manual comparison, original client, driver limits and PostgreSQL fixture. The single-principal pool permits controlled reuse only for account ID, session, password hash and username lookups against the pinned tables. These queries use built-in comparisons and no session-changing functions. Reassess the list if the schema, role or functions change. Any transaction or unregistered query still forces a strict reset. The two authorization queries share the lease and execute independently.
+
+UUIDs use the binary driver type. Downloaded pages consume borrowed rows and retain validated typed records until rollback. Uploads keep explicit BEGIN, scoped settings, per-row collision checks, exact DML counts, cancellation and COMMIT handling. Fang's `execute_many` requires an idle connection and commits implicitly, so it cannot replace this transaction. Multi-record writes still share one transaction.

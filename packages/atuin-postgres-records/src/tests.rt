@@ -9,25 +9,25 @@ fn columns(fields:&[(&[u8],u32)])->Vec<Column> {
 
 fn page_result(rows:Vec<Vec<Field>>)->QueryResult {
     QueryResult {
-        columns:columns(&[(b"user_id",20),(b"client_id",17),(b"host",17),(b"idx",20),
+        columns:columns(&[(b"user_id",20),(b"client_id",2950),(b"host",2950),(b"idx",20),
             (b"timestamp",20),(b"version",25),(b"tag",25),(b"data",25),(b"cek",25)]),
         rows,command:b"SELECT".to_vec(),
     }
 }
 
 fn tail_result(rows:Vec<Vec<Field>>)->QueryResult {
-    QueryResult{columns:columns(&[(b"user_id",20),(b"host",17),(b"tag",25),(b"idx",20)]),
+    QueryResult{columns:columns(&[(b"user_id",20),(b"host",2950),(b"tag",25),(b"idx",20)]),
         rows,command:b"SELECT".to_vec()}
 }
 
 fn row(user:i64,last:u8,host:u8,idx:i64,tag:&[u8])->Vec<Field> {
-    vec![Field::I64(user),Field::Bytes(identity(last).to_vec()),Field::Bytes(identity(host).to_vec()),
+    vec![Field::I64(user),Field::Uuid(identity(last)),Field::Uuid(identity(host)),
         Field::I64(idx),Field::I64(i64::MAX),Field::Text(b"Legacy-v99".to_vec()),
         Field::Text(tag.to_vec()),Field::Text(b"opaque\n\"token".to_vec()),Field::Text(b"{\"kid\":\"x\"}".to_vec())]
 }
 
 fn point(user:i64,host:u8,tag:&[u8],idx:i64)->Vec<Field> {
-    vec![Field::I64(user),Field::Bytes(identity(host).to_vec()),Field::Text(tag.to_vec()),Field::I64(idx)]
+    vec![Field::I64(user),Field::Uuid(identity(host)),Field::Text(tag.to_vec()),Field::I64(idx)]
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn reject_tenant_host_tag_order_and_excess_rows() {
 fn reject_shape_uuid_length_and_legacy_field_limits() {
     let host=identity(9);
     let mut invalid=page_result(vec![row(11,1,9,7,b"history")]);
-    invalid.columns[1].oid=2950;
+    invalid.columns[1].oid=17;
     assert_eq!(rows::page(invalid,11,&host,b"history",0,1).err(),Some(Error::RowShape));
     let mut invalid=page_result(vec![row(11,1,9,7,b"history")]);
     invalid.rows[0][1]=Field::Bytes(vec![0u8;15]);
@@ -245,7 +245,7 @@ const SET_PATH:&[u8]=b"SET LOCAL search_path TO pg_catalog";
 const SET_RLS:&[u8]=b"SET LOCAL row_security TO off";
 const SELECT_SETTINGS:&[u8]=b"SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')";
 
-const STATUS_QUERY:&[u8]=b"SELECT user_id, pg_catalog.uuid_send(host) AS host, tag, MAX(idx) AS idx FROM public.store WHERE user_id = $1 GROUP BY user_id, host, tag ORDER BY pg_catalog.uuid_send(host), tag COLLATE pg_catalog.\"C\" LIMIT $2";
+const STATUS_QUERY:&[u8]=b"SELECT user_id, host, tag, MAX(idx) AS idx FROM public.store WHERE user_id = $1 GROUP BY user_id, host, tag ORDER BY pg_catalog.uuid_send(host), tag COLLATE pg_catalog.\"C\" LIMIT $2";
 
 fn snapshot_prefix()->Vec<u8> { snapshot_setup(false) }
 
@@ -329,7 +329,7 @@ fn explicit_profile_count_bytes_and_driver_margin() {
     assert!(fang_postgres::MAX_ROWS>=MAX_PROFILE_PAGE_RECORDS);
     // The preflight must not use a different user/tag/host/start/count
     // filter or ordering from the fixed payload query.
-    let suffix=b" WHERE user_id = $1 AND tag = $2 AND host = pg_catalog.encode($3,'hex')::pg_catalog.uuid AND idx >= $4 ORDER BY idx ASC LIMIT $5";
+    let suffix=b" WHERE user_id = $1 AND tag = $2 AND host = $3 AND idx >= $4 ORDER BY idx ASC LIMIT $5";
     assert!(NEXT_SQL.as_bytes().ends_with(suffix));
     let mut metadata_suffix=suffix.to_vec();
     metadata_suffix.extend_from_slice(b") AS selected_page");
@@ -440,7 +440,7 @@ fn binary_result(bytes:&mut Vec<u8>,result:QueryResult) {
         description.extend_from_slice(&0u32.to_be_bytes());
         description.extend_from_slice(&0u16.to_be_bytes());
         description.extend_from_slice(&col.oid.to_be_bytes());
-        let length=match col.oid {16=>1u16,20=>8u16,_=>u16::MAX};
+        let length=match col.oid {16=>1u16,20=>8u16,2950=>16u16,_=>u16::MAX};
         description.extend_from_slice(&length.to_be_bytes());
         description.extend_from_slice(&u32::MAX.to_be_bytes());
         description.extend_from_slice(&1u16.to_be_bytes());
@@ -453,6 +453,7 @@ fn binary_result(bytes:&mut Vec<u8>,result:QueryResult) {
             let value=match field {
                 Field::I64(n)=>n.to_be_bytes().to_vec(),
                 Field::Bool(b)=>vec![if b {1u8} else {0u8}],
+                Field::Uuid(id)=>id.to_vec(),
                 Field::Bytes(v)|Field::Text(v)=>v,
                 _=>panic!("unsupported scripted page field"),
             };
@@ -705,4 +706,25 @@ fn scoped_lease_failed_cleanup_stays_charged_until_disposal() {
     drop(good);
     assert_eq!(result.len(),1);
     assert_eq!(result[0].idx(),7);
+}
+
+#[test]
+fn borrowed_page_checks_tenant_order_bytes_and_completion() {
+    use fang_postgres::FieldRef as F;
+    let host=identity(9);
+    let fields=[F::I64(11),F::Uuid(identity(1)),F::Uuid(host),F::I64(7),F::I64(33),
+        F::Text(b"v"),F::Text(b"history"),F::Text(b"data"),F::Text(b"key")];
+    let witness=page::Witness{count:2,raw:30};
+    let mut records=Vec::new();
+    let mut used=0;
+    assert_eq!(rows::borrow_record(&mut records,&fields,22,&host,b"history",0,witness,&mut used),Err(Error::RowScope));
+    let short=page::Witness{count:1,raw:14};
+    assert_eq!(rows::borrow_record(&mut records,&fields,11,&host,b"history",0,short,&mut used),Err(Error::Limit));
+    assert!(records.is_empty() && used==0);
+    rows::borrow_record(&mut records,&fields,11,&host,b"history",0,witness,&mut used).unwrap();
+    assert_eq!(used,15);
+    assert_eq!(rows::borrow_record(&mut records,&fields,11,&host,b"history",0,witness,&mut used),Err(Error::RowScope));
+    let mut metadata=page_result(Vec::new());
+    metadata.command=b"SELECT 1".to_vec();
+    assert_eq!(rows::borrowed_page(metadata,records,2,witness,used).err(),Some(Error::Limit));
 }
