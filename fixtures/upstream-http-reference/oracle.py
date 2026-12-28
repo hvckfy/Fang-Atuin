@@ -335,6 +335,123 @@ def raw_request(port, prefix, case, timeout=4):
         connection.close()
 
 
+# Separate from the existing 110 decoded observations. These requests are
+# ordinary, unauthenticated, fixed GET/HEAD health and fallback exchanges.
+ORDINARY_WIRE_CASES = (
+    Case("raw-health-get", "GET", "/healthz", 200, "health"),
+    Case("raw-health-head", "HEAD", "/healthz", 200, "health-head"),
+    Case("raw-fallback-get", "GET", "/ci-reference-no-route", 404, "fallback"),
+    Case("raw-fallback-head", "HEAD", "/ci-reference-no-route", 404, "fallback-head"),
+)
+ORDINARY_WIRE_LIMIT = 4096
+ORDINARY_WIRE_SECONDS = 3
+
+
+def ordinary_wire_reply(raw):
+    require(type(raw) is bytes and 0 < len(raw) <= ORDINARY_WIRE_LIMIT,
+            "wrong bounded ordinary wire response")
+    head, separator, body = raw.partition(b"\r\n\r\n")
+    require(separator == b"\r\n\r\n", "missing ordinary wire response boundary")
+    lines = head.split(b"\r\n")
+    statuses = {b"HTTP/1.1 200 OK": 200, b"HTTP/1.1 404 Not Found": 404}
+    require(lines[0] in statuses, "unexpected ordinary wire status")
+    headers = []
+    for line in lines[1:]:
+        key, colon, value = line.partition(b":")
+        require(colon == b":" and re.fullmatch(rb"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+", key) is not None
+                and re.fullmatch(rb"[\t\x20-\x7e]*", value) is not None,
+                "wrong ordinary wire header shape")
+        headers.append((key.decode("ascii"), value.strip(b" \t").decode("ascii")))
+    return Reply(statuses[lines[0]], tuple(headers), body)
+
+
+def ordinary_representation(case):
+    require(case in ORDINARY_WIRE_CASES, "unexpected ordinary wire case")
+    if case.target == "/healthz":
+        return b'{"status":"healthy"}', "application/json"
+    return FALLBACK_BODY, "text/plain; charset=utf-8"
+
+
+def validate_ordinary_wire(raw, case):
+    representation, media = ordinary_representation(case)
+    reply = ordinary_wire_reply(raw)
+    label = case.name
+    outer(reply, label)
+    require(reply.status == case.status, label + ": unexpected ordinary status")
+    field(reply, "Content-Type", media, label)
+    field(reply, "Content-Length", str(len(representation)), label)
+    field(reply, "Transfer-Encoding", None, label)
+    field(reply, AVAILABLE, None, label)
+    field(reply, "Allow", None, label)
+    connection = values(reply, "Connection")
+    require(not connection or (len(connection) == 1 and connection[0].lower() == "close"),
+            label + ": unexpected ordinary connection header")
+    expected = b"" if case.method == "HEAD" else representation
+    require(reply.body == expected, label + ": unexpected ordinary wire body")
+    return {"case": label, "method": case.method, "status": reply.status,
+            "representation_length": len(representation), "wire_body_bytes": len(reply.body),
+            "connection_close_header": bool(connection), "transfer_encoding_absent": True}
+
+
+def ordinary_wire_request(port, prefix, case):
+    # The caller already proved ownership of this exact disposable listener.
+    # No HTTP client decoding: HEAD must observe the complete bytes to EOF.
+    require(type(port) is int and 0 < port <= 65535 and prefix in ("", "/sync-ci")
+            and case in ORDINARY_WIRE_CASES, "unexpected ordinary wire target")
+    request_bytes = (f"{case.method} {prefix}{case.target} HTTP/1.1\r\n"
+                     f"Host: {HOST}:{port}\r\nConnection: close\r\n\r\n").encode("ascii")
+    deadline = time.monotonic() + ORDINARY_WIRE_SECONDS
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        require(seconds > 0, "ordinary wire deadline expired")
+        return seconds
+
+    raw = bytearray()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+            connection.settimeout(remaining())
+            connection.connect((HOST, port))
+            connection.settimeout(remaining())
+            connection.sendall(request_bytes)
+            while True:
+                connection.settimeout(remaining())
+                piece = connection.recv(ORDINARY_WIRE_LIMIT + 1 - len(raw))
+                if not piece:
+                    require(time.monotonic() <= deadline, "ordinary wire EOF after deadline")
+                    break
+                raw.extend(piece)
+                require(len(raw) <= ORDINARY_WIRE_LIMIT, "ordinary wire response exceeds bound")
+    except OSError:
+        raise OracleFailure("ordinary wire loopback exchange failed") from None
+    checked = validate_ordinary_wire(bytes(raw), case)
+    checked["eof_within_deadline"] = True
+    return checked
+
+
+def ordinary_wire_self_check(rejected):
+    # Synthetic ordinary response bytes only; no request is sent.
+    require(len(ORDINARY_WIRE_CASES) == 4 and len({case.name for case in ORDINARY_WIRE_CASES}) == 4
+            and {(case.method, case.target) for case in ORDINARY_WIRE_CASES}
+            == {(method, target) for method in ("GET", "HEAD")
+                for target in ("/healthz", "/ci-reference-no-route")}, "wrong ordinary wire case roster")
+    for case in ORDINARY_WIRE_CASES:
+        representation, media = ordinary_representation(case)
+        reason = "200 OK" if case.status == 200 else "404 Not Found"
+        header = (f"HTTP/1.1 {reason}\r\nContent-Type: {media}\r\n"
+                  f"Content-Length: {len(representation)}\r\nAtuin-Version: {VERSION}\r\n"
+                  f"X-Clacks-Overhead: {CLACKS}\r\nConnection: close\r\n\r\n").encode("ascii")
+        body = b"" if case.method == "HEAD" else representation
+        checked = validate_ordinary_wire(header + body, case)
+        require(checked["wire_body_bytes"] == len(body), "ordinary wire fixture length mismatch")
+        if case.method == "HEAD":
+            rejected(lambda: validate_ordinary_wire(header + representation, case))
+        else:
+            rejected(lambda: validate_ordinary_wire(header + representation[:-1], case))
+        declared = f"Content-Length: {len(representation)}\r\n".encode("ascii")
+        rejected(lambda: validate_ordinary_wire(header.replace(declared, b"", 1) + body, case))
+
+
 def listener_rows(port):
     command = ["ss", "-H", "-ltnp", f"sport = :{port}"]
     completed = subprocess.run(command, capture_output=True, text=True, timeout=5, check=False)
@@ -465,8 +582,16 @@ def run_profile(binary, prefix):
                     listener_owned(proc, port)
                     checked.append(validate(raw_request(port, "", slash), slash, token, caps.body))
                 require(len(checked) == 54 + 2 * int(bool(prefix)), "missing reference observations")
+                ordinary_wire = []
+                for case in ORDINARY_WIRE_CASES:
+                    listener_owned(proc, port)
+                    ordinary_wire.append(ordinary_wire_request(port, prefix, case))
+                require(len(ordinary_wire) == 4 and len({row["case"] for row in ordinary_wire}) == 4
+                        and [row["case"] for row in ordinary_wire] == [case.name for case in ORDINARY_WIRE_CASES],
+                        "missing ordinary wire observations")
                 summary = {"profile": "nested" if prefix else "root", "capability_version": token,
-                           "advertised_map": CAPS, "checks": checked, "empty_before": initial_counts}
+                           "advertised_map": CAPS, "checks": checked, "empty_before": initial_counts,
+                           "ordinary_raw_wire": ordinary_wire}
             finally:
                 stop_process(proc)
         require(not listener_rows(port), "reference listener survived shutdown")
@@ -581,6 +706,7 @@ def self_check():
                                         "fixture-capabilities"))
     rejected(lambda: verify_case_list(cases(token)[:-1]))
     rejected(lambda: verify_case_list(cases(token)[:-1] + cases(token)[:1]))
+    ordinary_wire_self_check(rejected)
     print("Finite reference validator controls passed; no upstream process was run", flush=True)
 
 
@@ -607,13 +733,16 @@ def main():
     report = {"scope": "stock reference only; no Fang implementation, proof, parity or benchmark",
               "head": args.head, "upstream_commit": UPSTREAM_COMMIT, "upstream_version": VERSION,
               "archive_sha256": ARCHIVE_SHA256, "executable_sha256": executable_sha,
-              "profiles": [root, nested], "total_cases": 110}
+              "profiles": [root, nested], "total_cases": 110, "total_ordinary_raw_wire_cases": 8}
     require(sum(len(profile["checks"]) for profile in report["profiles"]) == report["total_cases"],
             "incomplete stock reference case corpus")
+    require(sum(len(profile["ordinary_raw_wire"]) for profile in report["profiles"])
+            == report["total_ordinary_raw_wire_cases"], "incomplete ordinary wire case corpus")
     with args.output.open("x", encoding="utf-8") as file:
         json.dump(report, file, indent=2, sort_keys=True)
         file.write("\n")
-    print("Stock HTTP reference: 110 cases, two empty disposable SQLite profiles and cleanup passed", flush=True)
+    print("Stock HTTP reference: 110 decoded and eight ordinary raw-wire cases, "
+          "two empty disposable SQLite profiles and cleanup passed", flush=True)
 
 
 if __name__ == "__main__":
