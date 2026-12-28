@@ -188,3 +188,152 @@ fn scoped_page_response_preserves_page_failure_categories() {
         }
     }
 }
+
+// A private in-memory assertion witness, not a stock POST route or an HTTP
+// error mapping. The real Fang helper caps requests at 64 KiB independently
+// of the selected record document limit.
+const UPLOAD_JSON: &[u8] = b"Content-Type: application/json\r\n";
+
+fn upload_witness<F>(headers: &[u8], body: &[u8], handler: F)
+where F: Fn(&Request, &mut RequestValues) -> Result<Response, ApplicationError>
+    + Send + Sync + 'static {
+    assert!(body.len() <= 65536);
+    let mut app = App::new();
+    app.post(b"/ordinary-upload-fixture", handler).unwrap();
+    let router = app.into_router().unwrap();
+    let mut raw = b"POST /ordinary-upload-fixture HTTP/1.1\r\nHost:x\r\nConnection: close\r\n".to_vec();
+    raw.extend_from_slice(headers);
+    raw.extend_from_slice(b"Content-Length: ");
+    raw.extend_from_slice(body.len().to_string().as_bytes());
+    raw.extend_from_slice(b"\r\n\r\n");
+    raw.extend_from_slice(body);
+    let wire = exchange(&router, raw.as_slice()).unwrap();
+    assert!(wire.starts_with(b"HTTP/1.1 204 "));
+}
+
+#[test]
+fn upload_admits_exact_empty_one_and_100_records() {
+    let limits = UploadLimits::new(100, full_limit()).unwrap();
+    assert_eq!(limits.max_records(), 100);
+    assert_eq!(limits.document().max_bytes(), MAX_PROFILE_DOCUMENT_BYTES);
+    for count in [0usize, 1, 100] {
+        let expected = encode_with_limit(&records(count, 16), &FangUuidCodec, full_limit()).unwrap();
+        for headers in [UPLOAD_JSON, b"Content-Type: application/json; charset=utf-8\r\n"] {
+            upload_witness(headers, expected.as_slice(), move |req, _| {
+                let actual = extract_upload(req, &FangUuidCodec, limits).unwrap();
+                // Compare exact records, including UUID/order, opaque strings
+                // and counts; Record intentionally has no Debug implementation.
+                assert!(actual == records(count, 16));
+                Ok(Response::no_content())
+            });
+        }
+    }
+}
+
+#[test]
+fn upload_selected_count_and_existing_codec_ceiling_are_distinct() {
+    assert!(matches!(UploadLimits::new(0, full_limit()), Err(UploadError::InvalidCountLimit)));
+    assert!(matches!(UploadLimits::new(MAX_RECORDS + 1, full_limit()),
+        Err(UploadError::InvalidCountLimit)));
+    let body = encode_with_limit(&records(101, 16), &FangUuidCodec, full_limit()).unwrap();
+    upload_witness(UPLOAD_JSON, body.as_slice(), |req, _| {
+        let selected = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, selected), Err(UploadError::CountLimit)));
+        let allowed = UploadLimits::new(MAX_RECORDS, full_limit()).unwrap();
+        assert!(extract_upload(req, &FangUuidCodec, allowed).unwrap() == records(101, 16));
+        Ok(Response::no_content())
+    });
+
+    let maximum = encode_with_limit(&records(MAX_RECORDS, 16), &FangUuidCodec, full_limit()).unwrap();
+    upload_witness(UPLOAD_JSON, maximum.as_slice(), |req, _| {
+        let limits = UploadLimits::new(MAX_RECORDS, full_limit()).unwrap();
+        assert!(extract_upload(req, &FangUuidCodec, limits).unwrap() == records(MAX_RECORDS, 16));
+        Ok(Response::no_content())
+    });
+
+    // The existing codec admits batch count before decoding individual
+    // fields. Preserve that category even when the caller selects 100.
+    let mut over = b"[".to_vec();
+    for i in 0..(MAX_RECORDS + 1) {
+        if i > 0 { over.push(b','); }
+        over.extend_from_slice(b"{}");
+    }
+    over.push(b']');
+    upload_witness(UPLOAD_JSON, over.as_slice(), |req, _| {
+        let selected = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, selected),
+            Err(UploadError::Codec(RecordError::BatchLimit))));
+        Ok(Response::no_content())
+    });
+}
+
+#[test]
+fn upload_exact_document_limit_includes_complete_bytes() {
+    let body = encode_with_limit(&records(1, 16), &FangUuidCodec, full_limit()).unwrap();
+    let size = body.len();
+    upload_witness(UPLOAD_JSON, body.as_slice(), move |req, _| {
+        let exact = UploadLimits::new(1, RecordDocumentLimit::new(size).unwrap()).unwrap();
+        let short = UploadLimits::new(1, RecordDocumentLimit::new(size - 1).unwrap()).unwrap();
+        assert!(extract_upload(req, &FangUuidCodec, exact).unwrap() == records(1, 16));
+        assert!(matches!(extract_upload(req, &FangUuidCodec, short),
+            Err(UploadError::Request(fang::JsonError::TooLarge))));
+        Ok(Response::no_content())
+    });
+
+    // The actual body is exactly 64 KiB including JSON whitespace, not
+    // a fabricated transport response or a larger declared length.
+    let mut padded = b"[]".to_vec();
+    padded.extend_from_slice(&vec![b' '; 65536 - 2]);
+    upload_witness(UPLOAD_JSON, padded.as_slice(), |req, _| {
+        let exact = UploadLimits::new(1, RecordDocumentLimit::new(65536).unwrap()).unwrap();
+        let short = UploadLimits::new(1, RecordDocumentLimit::new(65535).unwrap()).unwrap();
+        assert!(extract_upload(req, &FangUuidCodec, exact).unwrap().is_empty());
+        assert!(matches!(extract_upload(req, &FangUuidCodec, short),
+            Err(UploadError::Request(fang::JsonError::TooLarge))));
+        Ok(Response::no_content())
+    });
+}
+
+#[test]
+fn upload_uses_real_media_and_typed_decoder_refusals() {
+    for headers in [b"".as_slice(), b"Content-Type: text/plain\r\n",
+                    b"Content-Type: application/vnd.atuin+json\r\n",
+                    b"Content-Type: application/json; charset=UTF-8\r\n",
+                    b"Content-Type: application/json\r\ncontent-type: application/json\r\n"] {
+        upload_witness(headers, b"[]", |req, _| {
+            let limits = UploadLimits::new(100, full_limit()).unwrap();
+            assert!(matches!(extract_upload(req, &FangUuidCodec, limits),
+                Err(UploadError::Request(fang::JsonError::MediaType))));
+            Ok(Response::no_content())
+        });
+    }
+    upload_witness(UPLOAD_JSON, b"[", |req, _| {
+        let limits = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, limits),
+            Err(UploadError::Request(fang::JsonError::Invalid))));
+        Ok(Response::no_content())
+    });
+    upload_witness(UPLOAD_JSON, b"{}", |req, _| {
+        let limits = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, limits),
+            Err(UploadError::Codec(RecordError::Document))));
+        Ok(Response::no_content())
+    });
+    upload_witness(UPLOAD_JSON, b"[{}]", |req, _| {
+        let limits = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, limits),
+            Err(UploadError::Codec(RecordError::Field(atuin_record_codec::Field::Id,
+                atuin_record_codec::Kind::Missing)))));
+        Ok(Response::no_content())
+    });
+}
+
+#[test]
+fn upload_exchange_transport_cap_precedes_extractor() {
+    let mut app = App::new();
+    app.post(b"/ordinary-upload-fixture", |_, _| panic!("transport rejection entered upload extractor")).unwrap();
+    let router = app.into_router().unwrap();
+    let oversized = b"POST /ordinary-upload-fixture HTTP/1.1\r\nHost:x\r\nContent-Type: application/json\r\nContent-Length: 65537\r\n\r\n";
+    assert!(exchange(&router, oversized).unwrap().as_slice() ==
+        b"HTTP/1.0 413 Content Too Large\r\nConnection: close\r\nContent-Length: 18\r\n\r\nContent Too Large\n");
+}
