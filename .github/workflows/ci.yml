@@ -1,10 +1,10 @@
 name: Fang-Atuin CI
 on:
   pull_request:
-    paths: ['src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
+    paths: ['src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'packages/atuin-protected-record-owner/**', 'packages/atuin-record-codec/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
   push:
     branches: [main]
-    paths: ['src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
+    paths: ['src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'packages/atuin-protected-record-owner/**', 'packages/atuin-record-codec/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
   workflow_dispatch:
 
 permissions:
@@ -68,3 +68,76 @@ jobs:
           test "$(git -C fang-reference rev-parse HEAD)" = c5d498fbbc7fc35e201fe0165bd4201da0b2f571
           python3 -I benchmarks/prepare_client.py fang-reference/benchmarks/client/main.go "$RUNNER_TEMP/health-client.go"
           grep -q 'case "atuin-health"' "$RUNNER_TEMP/health-client.go"
+
+  status_owner_native:
+    # Incremental ordinary native smoke only. The dedicated status-owner
+    # workflow remains authoritative for full substantive acceptance.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select affected ordinary native package
+        id: package_scope
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          run=true
+          if [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] &&
+             [[ "$BASE_SHA" != 0000000000000000000000000000000000000000 ]] &&
+             git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if git diff --quiet --no-ext-diff "$BASE_SHA" HEAD -- \
+              packages/atuin-protected-record-owner \
+              packages/atuin-record-codec \
+              BUILD.bazel 'MODULE.bazel*' '.bazel*' \
+              .github/workflows/ci.yml; then
+              run=false
+            fi
+          fi
+          printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
+          if [[ "$run" == false ]]; then
+            echo "Ordinary status-owner native smoke: not applicable"
+          fi
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        if: steps.package_scope.outputs.run == 'true'
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '0'
+          cache-proofs: 'false'
+      - name: Restore standard library proofs
+        if: steps.package_scope.outputs.run == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
+      - name: Build and test the existing ordinary status-owner native target
+        if: steps.package_scope.outputs.run == 'true'
+        working-directory: packages/atuin-protected-record-owner
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+          test "$(cat .bazelversion)" = "9.3.1"
+          test "$(bazel --version)" = "bazel $(cat .bazelversion)"
+          common=(
+            --override_module="rattle=$RATTLE_WORKSPACE"
+            --sandbox_default_allow_network=false
+            --disk_cache="$HOME/.cache/rattle-proofs"
+            --@rules_rust//rust/toolchain/channel=nightly
+            --@fang_openssl_backend//:mode=isolated
+            --jobs=2
+          )
+          bazel build "${common[@]}" //:atuin_protected_record_owner
+          bazel test "${common[@]}" --nocache_test_results --test_output=errors //:protected_record_owner_test
+          echo "Ordinary native smoke completed; not full status-owner acceptance."
