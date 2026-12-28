@@ -244,6 +244,7 @@ fn fang_uuid_adapter_rejects_bad_grammar_and_whole_invalid_batch() {
 
 #[test]
 fn explicit_document_profile_preserves_standard_and_all_64_65_100_records() {
+    page_matches_nested_writer_including_exact_escaped_limit();
     assert_eq!(RecordDocumentLimit::new(0).err(),Some(Error::DocumentLimit));
     assert_eq!(RecordDocumentLimit::new(1).err(),Some(Error::DocumentLimit));
     assert!(RecordDocumentLimit::new(2).is_ok());
@@ -294,4 +295,52 @@ fn explicit_document_profile_preserves_standard_and_all_64_65_100_records() {
     assert!(policy::profile_document_bytes(MAX_PROFILE_DOCUMENT_BYTES,MAX_PROFILE_DOCUMENT_BYTES));
     assert!(!policy::profile_document_bytes(0,MAX_PROFILE_DOCUMENT_BYTES+1));
     assert!(!policy::profile_document_bytes(usize::MAX,MAX_PROFILE_DOCUMENT_BYTES));
+}
+
+// Frozen pre-optimization encoder for byte-for-byte differential tests.
+use fang::{JsonArray, JsonWriter};
+fn json_record<C: UuidCodec>(record: &Record, codec: &C,limits: JsonLimits) -> Result<JsonWriter, Error> {
+    let id=codec.encode(record.id()).ok_or(Error::UuidAdapter)?;
+    let host_id=codec.encode(record.host()).ok_or(Error::UuidAdapter)?;
+    let host=JsonWriter::with_limits(limits).string("id",&host_id).map_err(|_| Error::OutputLimit)?;
+    let host=host.string("name",b"").map_err(|_| Error::OutputLimit)?;
+    let data=JsonWriter::with_limits(limits).string("data",record.ciphertext()).map_err(|_| Error::OutputLimit)?;
+    let data=data.string("content_encryption_key",record.content_key()).map_err(|_| Error::OutputLimit)?;
+    let writer=JsonWriter::with_limits(limits).string("id",&id).map_err(|_| Error::OutputLimit)?;
+    let writer=writer.integer("idx",record.idx()).map_err(|_| Error::OutputLimit)?;
+    let writer=writer.object("host",host).map_err(|_| Error::OutputLimit)?;
+    let writer=writer.integer("timestamp",record.timestamp()).map_err(|_| Error::OutputLimit)?;
+    let writer=writer.string("version",record.version()).map_err(|_| Error::OutputLimit)?;
+    let writer=writer.string("tag",record.tag()).map_err(|_| Error::OutputLimit)?;
+    writer.object("data",data).map_err(|_| Error::OutputLimit)
+}
+
+fn reference_encode<C: UuidCodec>(records: &[Record], codec: &C,limits: JsonLimits) -> Result<Vec<u8>, Error> {
+    if !policy::record_count(records.len()) { return Err(Error::BatchLimit); }
+    let mut array=JsonArray::with_limits(limits);
+    for record in records {
+        array=array.object(json_record(record,codec,limits)?).map_err(|_| Error::OutputLimit)?;
+    }
+    Ok(array.finish())
+}
+
+fn page_matches_nested_writer_including_exact_escaped_limit() {
+    let mut records=Vec::new();
+    for i in 0..=100 {
+        if i==0 || i==1 || i==100 {
+            let limits=JsonLimits::new(MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+            let expected=reference_encode(&records,&FangUuidCodec,limits).unwrap();
+            let exact=RecordDocumentLimit::new(expected.len()).unwrap();
+            assert_eq!(encode_with_limit(&records,&FangUuidCodec,exact).unwrap(),expected);
+            if i>0 {
+                let short=RecordDocumentLimit::new(expected.len()-1).unwrap();
+                assert_eq!(encode_with_limit(&records,&FangUuidCodec,short),Err(Error::OutputLimit));
+            }
+        }
+        if i<100 {
+            let data=if i==0 {b"\\\"\n\t\x01\x7f\xc3\xa9".to_vec()} else {vec![b'x';750]};
+            records.push(Record::from_parts(identity(1),i,identity(2),i64::MAX,
+                b"v1".to_vec(),b"history".to_vec(),data,b"key".to_vec()).unwrap());
+        }
+    }
 }

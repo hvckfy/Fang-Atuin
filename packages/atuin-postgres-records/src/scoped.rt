@@ -45,7 +45,7 @@ fn finish<S:SessionOperations>(db:&mut S,timeout:ScopedReadTimeout)->Result<(),E
 
 fn begin<S:SessionOperations>(db:&mut S,timeout:ScopedReadTimeout)->Result<(),Error> {
     if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::SessionState);}
-    match command(db,"BEGIN",b"BEGIN",TransactionStatus::InTransaction,timeout) {
+    match command(db,"BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY",b"BEGIN",TransactionStatus::InTransaction,timeout) {
         Ok(())=>Ok(()),
         Err(error)=>{
             match db.transaction_status() {
@@ -68,10 +68,11 @@ fn query<S:SessionOperations>(db:&mut S,sql:&str,params:&[Parameter<'_>],
 }
 
 fn setup<S:SessionOperations>(db:&mut S,timeout:ScopedReadTimeout)->Result<(),Error> {
-    for sql in [snapshot::ISOLATION_SQL,snapshot::SEARCH_PATH_SQL,snapshot::ROW_SECURITY_SQL] {
-        command(db,sql,b"SET",TransactionStatus::InTransaction,timeout)?;
+    let settings=query(db,snapshot::SCOPED_SETTINGS_SQL,&[],timeout)?;
+    if settings.command.as_slice()!=b"SELECT 1" || settings.columns.len()!=4
+        || !settings.columns.iter().all(|c| c.name.as_slice()==b"current_setting" && c.oid==25) {
+        return Err(Error::Finish);
     }
-    let settings=query(db,snapshot::SETTINGS_SQL,&[],timeout)?;
     snapshot::check_settings(&settings)
 }
 

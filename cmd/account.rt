@@ -166,11 +166,12 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
         }
         _=>()
     }
-    let mut first=service.lease()?;
-    let user=authorize(&mut first,&job.digest.0)?;
-    first.release().map_err(|_|Reason::DatabaseError)?;
-    let _guard=service.locks[(user%64) as usize].lock().unwrap();
+    // Each of the eight workers owns at most one lease from the 100-slot
+    // pool. Neither this guard nor the credential path needs a second slot.
+    // Re-read in a new statement after waiting: logout or expiry may have won.
     let mut db=service.lease()?;
+    let user=authorize(&mut db,&job.digest.0)?;
+    let guard=service.locks[(user%64) as usize].lock().unwrap();
     if authorize(&mut db,&job.digest.0)?!=user{return Err(Reason::SessionNotFound);}
     if job.sender.is_cancelled(){return Err(Reason::DatabaseError);}
     let result=match job.route{
@@ -188,6 +189,7 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
         }
         _=>store::handle(&mut db,user,job)?,
     };
+    drop(guard);
     let _=db.release();
     Ok(result)
 }

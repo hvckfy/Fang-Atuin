@@ -300,7 +300,7 @@ pub(super) fn rollback_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWrite
 
 pub(super) fn begin_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout)->Result<(),WriteError> {
     if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
-    match command_scoped(db,"BEGIN",b"BEGIN",TransactionStatus::InTransaction,timeout) {
+    match command_scoped(db,"BEGIN ISOLATION LEVEL READ COMMITTED, READ WRITE",b"BEGIN",TransactionStatus::InTransaction,timeout) {
         Ok(())=>Ok(()),
         Err(error)=>match db.transaction_status() {
             Some(TransactionStatus::Idle)=>Err(error),
@@ -337,13 +337,7 @@ fn query_scoped<S:SessionOperations>(db:&mut S,sql:&str,params:&[Parameter<'_>],
 
 pub(super) fn configure_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout,
     cancelled:&AtomicBool)->Result<(),WriteError> {
-    for sql in ["SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE",
-        "SET LOCAL search_path TO pg_catalog","SET LOCAL row_security TO off"] {
-        check_cancelled(cancelled)?;
-        command_scoped(db,sql,b"SET",TransactionStatus::InTransaction,timeout)?;
-    }
-    let settings=query_scoped(db,"SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')",
-        &[],timeout,cancelled)?;
+    let settings=query_scoped(db,super::snapshot::SCOPED_SETTINGS_SQL,&[],timeout,cancelled)?;
     if settings.command.as_slice()!=b"SELECT 1" || settings.columns.len()!=4
         || !settings.columns.iter().all(|c| c.name.as_slice()==b"current_setting" && c.oid==25) {
         return Err(WriteError::Finish);

@@ -24,6 +24,11 @@ pub(super) const SEARCH_PATH_SQL:&str="SET LOCAL search_path TO pg_catalog";
 pub(super) const ROW_SECURITY_SQL:&str="SET LOCAL row_security TO off";
 pub(super) const SETTINGS_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')";
 
+// Scoped operations select the transaction mode in BEGIN. set_config
+// returns the effective value and true confines it to this transaction.
+// Use only pg_catalog functions before the local path is established.
+pub(super) const SCOPED_SETTINGS_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.set_config('search_path','pg_catalog',true) AS current_setting, pg_catalog.set_config('row_security','off',true) AS current_setting";
+
 pub(super) fn check_settings(settings:&QueryResult)->Result<(),Error> {
     match settings.rows.as_slice() {
         [row]=>match row.as_slice() {

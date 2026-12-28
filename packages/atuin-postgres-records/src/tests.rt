@@ -247,12 +247,14 @@ const SELECT_SETTINGS:&[u8]=b"SELECT pg_catalog.current_setting('transaction_iso
 
 const STATUS_QUERY:&[u8]=b"SELECT user_id, pg_catalog.uuid_send(host) AS host, tag, MAX(idx) AS idx FROM public.store WHERE user_id = $1 GROUP BY user_id, host, tag ORDER BY pg_catalog.uuid_send(host), tag COLLATE pg_catalog.\"C\" LIMIT $2";
 
-fn snapshot_prefix()->Vec<u8> {
+fn snapshot_prefix()->Vec<u8> { snapshot_setup(false) }
+
+fn snapshot_setup(scoped:bool)->Vec<u8> {
     let mut bytes=Vec::new();
     command(&mut bytes,b"BEGIN\0",b'T');
-    command(&mut bytes,b"SET\0",b'T');
-    command(&mut bytes,b"SET\0",b'T');
-    command(&mut bytes,b"SET\0",b'T');
+    if !scoped {
+        for _ in 0..3 { command(&mut bytes,b"SET\0",b'T'); }
+    }
     frame(&mut bytes,b'1',b"");
     frame(&mut bytes,b'2',b"");
     let mut cols=Vec::new();
@@ -543,6 +545,9 @@ fn explicit_page_requires_exact_begin_and_rollback_acknowledgment() {
 // The existing fixed PostgreSQL wire peer drives the new real trait-bound
 // operations. No mock SessionOperations implementation can bypass the
 // driver's strict-command or pool retirement behavior.
+const SCOPED_READ:&[u8]=b"BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY";
+const SCOPED_SETTINGS:&[u8]=b"SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.set_config('search_path','pg_catalog',true) AS current_setting, pg_catalog.set_config('row_security','off',true) AS current_setting";
+
 fn scoped_timeout()->ScopedReadTimeout {
     ScopedReadTimeout::from_millis(5000).unwrap()
 }
@@ -573,19 +578,20 @@ fn scoped_strict_admission_precedes_sql_and_requires_nodata() {
         } else {
             command(&mut bytes,b"SELECT 0\0",b'T');
         }
-        let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN"]);
+        let (mut db,completed)=observed_peer(bytes,vec![SCOPED_READ]);
         assert_eq!(series_tails_scoped(&mut db,scope,timeout).err(),Some(Error::Finish));
         assert_eq!(db.transaction_status(),None);
         assert!(completed.load(Ordering::Acquire));
     }
 
-    // Strict SET cannot accept an unrelated completion/Idle response.
+    // The combined settings statement must return the exact settings row.
     let mut bytes=Vec::new();
     command(&mut bytes,b"BEGIN\0",b'T');
     command(&mut bytes,b"SELECT 0\0",b'T');
-    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT]);
+    command(&mut bytes,b"ROLLBACK\0",b'I');
+    let (mut db,completed)=observed_peer(bytes,vec![SCOPED_READ,SCOPED_SETTINGS,b"ROLLBACK"]);
     assert_eq!(series_tails_scoped(&mut db,scope,timeout).err(),Some(Error::Finish));
-    assert_eq!(db.transaction_status(),None);
+    assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
     assert!(completed.load(Ordering::Acquire));
 
     // A caller-owned pre-existing transaction is not ours to roll back.
@@ -612,21 +618,21 @@ fn scoped_metadata_refusal_and_synchronized_error_never_fetch_payload() {
         (metadata(1,0,false,true),Error::RowShape),
         (metadata(1,0,true,false),Error::RowShape),
     ] {
-        let mut bytes=snapshot_prefix();
+        let mut bytes=snapshot_setup(true);
         binary_result(&mut bytes,summary);
         command(&mut bytes,b"ROLLBACK\0",b'I');
-        let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,
-            SELECT_SETTINGS,page::PREFLIGHT_SQL.as_bytes(),b"ROLLBACK"]);
+        let (mut db,completed)=observed_peer(bytes,vec![SCOPED_READ,
+            SCOPED_SETTINGS,page::PREFLIGHT_SQL.as_bytes(),b"ROLLBACK"]);
         assert_eq!(next_records_json_scoped(&mut db,scope,&identity(9),b"history",None,100,profile,timeout).err(),
             Some(JsonPageError::Read(expected)));
         assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
         assert!(completed.load(Ordering::Acquire));
     }
-    let mut bytes=snapshot_prefix();
+    let mut bytes=snapshot_setup(true);
     sql_error(&mut bytes,b'E');
     command(&mut bytes,b"ROLLBACK\0",b'I');
-    let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,
-        SELECT_SETTINGS,STATUS_QUERY,b"ROLLBACK"]);
+    let (mut db,completed)=observed_peer(bytes,vec![SCOPED_READ,
+        SCOPED_SETTINGS,STATUS_QUERY,b"ROLLBACK"]);
     assert_eq!(series_tails_scoped(&mut db,scope,timeout).err(),Some(Error::Backend));
     assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
     assert!(completed.load(Ordering::Acquire));
@@ -639,12 +645,12 @@ fn scoped_page_owns_output_only_after_strict_rollback() {
     let profile=JsonPageProfile::new(100,65536).unwrap();
     let timeout=scoped_timeout();
     for wrong in [true,false] {
-        let mut bytes=snapshot_prefix();
+        let mut bytes=snapshot_setup(true);
         binary_result(&mut bytes,metadata(1,one_raw_size() as i64,true,true));
         binary_result(&mut bytes,complete_page_result(vec![row(11,1,9,0,b"history")]));
         command(&mut bytes,if wrong {b"COMMIT\0".as_slice()} else {b"ROLLBACK\0".as_slice()},b'I');
-        let (mut db,completed)=observed_peer(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,
-            SELECT_SETTINGS,page::PREFLIGHT_SQL.as_bytes(),NEXT_SQL.as_bytes(),b"ROLLBACK"]);
+        let (mut db,completed)=observed_peer(bytes,vec![SCOPED_READ,
+            SCOPED_SETTINGS,page::PREFLIGHT_SQL.as_bytes(),NEXT_SQL.as_bytes(),b"ROLLBACK"]);
         let result=next_records_json_scoped(&mut db,scope,&identity(9),b"history",None,100,profile,timeout);
         assert!(completed.load(Ordering::Acquire));
         if wrong {
@@ -673,14 +679,14 @@ fn scoped_lease_failed_cleanup_stays_charged_until_disposal() {
     let pool=SessionPool::with_connector(1,Duration::from_secs(5),move |_| {
         let index=observed.fetch_add(1,Ordering::AcqRel);
         assert!(index<2);
-        let mut bytes=snapshot_prefix();
+        let mut bytes=snapshot_setup(true);
         let mut result=tail_result(vec![point(11,9,b"history",7)]);
         result.command=b"SELECT 1".to_vec();
         binary_result(&mut bytes,result);
         command(&mut bytes,if index==0 {b"COMMIT\0".as_slice()} else {b"ROLLBACK\0".as_slice()},b'I');
         let completed=if index==0 {finished_first.clone()} else {finished_second.clone()};
-        Ok(peer_with_completion(bytes,vec![b"BEGIN",SET_SNAPSHOT,SET_PATH,SET_RLS,
-            SELECT_SETTINGS,STATUS_QUERY,b"ROLLBACK"],Some(completed)))
+        Ok(peer_with_completion(bytes,vec![SCOPED_READ,
+            SCOPED_SETTINGS,STATUS_QUERY,b"ROLLBACK"],Some(completed)))
     }).unwrap();
     let scope=ReadScope::from_trusted_user_id(11).unwrap();
     let mut bad=pool.checkout(Duration::from_secs(5)).unwrap();

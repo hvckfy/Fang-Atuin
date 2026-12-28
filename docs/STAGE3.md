@@ -57,3 +57,25 @@ process CPU, sampled RSS, generator CPU, placement and errors are retained.
 At 2048 requests per trial P99.9 is sensitive to individual outliers.
 Treat shared CPU placement, load generator saturation, database limits
 and incomplete pairs as limitations. Server CPU excludes PostgreSQL.
+
+## Sync optimization repeat
+
+For #67, compare the pinned original server with this candidate under the
+same manual compare_stage3 workflow and the unchanged load driver. Keep
+the original results above as a historical baseline, not a simultaneous
+third server. Compare paired ratios across runs to account for runner speed.
+
+The eight sync workers can each hold one of 100 leases while waiting for
+the account lock. Session validity is still checked in separate statements
+before and after the wait. The guard covers the operation through completion
+of database work and encoding, but not the final connection reset.
+Scoped transactions select their mode in BEGIN. One SELECT checks isolation
+and access mode and applies both local settings, checking the returned
+effective values before using the store. A successful single new record
+or page now takes eight explicit SQL commands including DISCARD ALL
+(previously twelve). This is a source count, not a packet measurement.
+
+The page encoder retains the metadata check, ordered selection in the same
+snapshot, exact rollback and final escaped size limit. Its fixed fields go
+into one buffer. Tests compare output against the former nested writer.
+Neither the per-record conflict handling nor the benchmark workload changes.
