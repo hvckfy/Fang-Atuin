@@ -4,6 +4,8 @@ rattle_library(
     name = "atuin_record_http_response",
     deps = [
         "@atuin_record_codec//:atuin_record_codec",
+        "@atuin_postgres_records//:atuin_postgres_records",
+        "@fang_postgres//:fang_postgres",
         "@fang//:fang",
         "@rattle//library/std",
     ],

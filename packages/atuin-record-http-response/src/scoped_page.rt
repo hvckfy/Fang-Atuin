@@ -1,0 +1,43 @@
+#![dialect(Rust)]
+
+//! Preserve the admitted, owned canonical page at the existing scoped
+//! PostgreSQL-to-HTTP boundary. No provider or route setup.
+
+use atuin_postgres_records::{next_records_json_scoped, JsonPageError, JsonPageProfile,
+    ReadScope, ScopedReadTimeout};
+use fang::{JsonError, JsonLimits, Response, Status};
+use fang_postgres::SessionOperations;
+
+#[derive(Debug)]
+pub enum ScopedPageResponseError {
+    Page(JsonPageError),
+    InvalidDocumentLimit,
+    Response(JsonError),
+}
+
+// The only production caller below invokes the fixed existing producer
+// directly. This crate-private boundary never accepts public raw JSON.
+pub(super) fn from_produced_page(produced: Result<Vec<u8>, JsonPageError>,
+    profile: JsonPageProfile) -> Result<Response, ScopedPageResponseError> {
+    let body = produced.map_err(ScopedPageResponseError::Page)?;
+    let limits = JsonLimits::new(profile.max_json_bytes())
+        .ok_or(ScopedPageResponseError::InvalidDocumentLimit)?;
+    Response::json_with_limits(Status::Ok, body, limits)
+        .map_err(ScopedPageResponseError::Response)
+}
+
+/// Compose the existing same-snapshot, ordered and bounded encoded page with
+/// a success response, after the producer completes its own rollback,
+/// row checks and encoding. The caller still owns the established scope,
+/// session or exclusive lease, operation and transport limits, error policy
+/// and response-body cap. No selection, retry, decode or re-encode here.
+/// Preserve Page(Read(Finish)) as an instruction to discard the owner;
+/// neither this result nor a successful response establishes authorization
+/// or safe pool reuse. No provider connection, lease or listener is created.
+pub fn scoped_page_response<S: SessionOperations>(db: &mut S, scope: ReadScope,
+    host: &[u8; 16], tag: &[u8], start: Option<i64>, count: usize,
+    profile: JsonPageProfile, timeout: ScopedReadTimeout)
+    -> Result<Response, ScopedPageResponseError> {
+    let produced = next_records_json_scoped(db, scope, host, tag, start, count, profile, timeout);
+    from_produced_page(produced, profile)
+}
