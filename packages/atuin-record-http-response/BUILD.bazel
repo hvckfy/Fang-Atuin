@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "atuin_record_http_response",
+    deps = [
+        "@atuin_record_codec//:atuin_record_codec",
+        "@fang//:fang",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+rattle_test(name = "response_test", crate = ":atuin_record_http_response", fallback = False)

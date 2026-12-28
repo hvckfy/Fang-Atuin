@@ -1,0 +1,43 @@
+#![dialect(Rust)]
+
+//! Provider-free success response construction for already selected typed
+//! records or status tails. No query, account, storage, route or authority.
+use atuin_record_codec::{encode_with_limit, encode_status, Error as RecordError,
+    Record, RecordDocumentLimit, StatusError, StatusTail, UuidCodec};
+use fang::{JsonError, JsonLimits, Response, Status};
+
+#[derive(Debug)]
+pub enum Error {
+    Page(RecordError),
+    Status(StatusError),
+    InvalidDocumentLimit,
+    Response(JsonError),
+}
+
+fn success(body: Vec<u8>, limit: RecordDocumentLimit) -> Result<Response, Error> {
+    let limits = JsonLimits::new(limit.max_bytes()).ok_or(Error::InvalidDocumentLimit)?;
+    // The pinned Fang default JSON constructor accepts only its ordinary
+    // profile. Preserve the same explicit codec ceiling when transferring
+    // the complete canonical bytes into the validated response.
+    Response::json_with_limits(Status::Ok, body, limits).map_err(Error::Response)
+}
+
+/// The caller must already have selected records under its own exact
+/// requested count and authorization/storage scope. Do not select, reorder,
+/// truncate, retry or reinterpret any record here. No HTTP error policy.
+pub fn page_response<C: UuidCodec>(records: &[Record], codec: &C,
+    limit: RecordDocumentLimit) -> Result<Response, Error> {
+    let body = encode_with_limit(records, codec, limit).map_err(Error::Page)?;
+    success(body, limit)
+}
+
+/// Tails already belong to the caller's selected scope. The existing codec
+/// retains its sorting, uniqueness, field and complete document checks.
+pub fn status_response(tails: &[StatusTail<'_>], limit: RecordDocumentLimit)
+    -> Result<Response, Error> {
+    let body = encode_status(tails, limit).map_err(Error::Status)?;
+    success(body, limit)
+}
+
+#[cfg(test)]
+mod tests;
