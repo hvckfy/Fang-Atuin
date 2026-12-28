@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: hvckfy/Rattle-Fang
-          ref: 220018c32e0375b8da0f5b1c89324dae63d64055
+          ref: e1edd7c45efb0979cbbcb20b659db88fbc29efbc
           path: fang-reference
           persist-credentials: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -75,8 +75,8 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(uname -m)" = x86_64
           test "$(git rev-parse HEAD)" = "$ATUIN_HEAD"
-          test "$(git -C fang-reference rev-parse HEAD)" = 220018c32e0375b8da0f5b1c89324dae63d64055
-          test "$(git -C fang-reference rev-parse HEAD^{tree})" = b8630c38e8306d5151e70466303a9e581f761f38
+          test "$(git -C fang-reference rev-parse HEAD)" = e1edd7c45efb0979cbbcb20b659db88fbc29efbc
+          test "$(git -C fang-reference rev-parse HEAD^{tree})" = aad95f9289a8ace96fbb95211003797b4a5e17c4
           test -z "$(git -C fang-reference diff --name-only HEAD --)"
           python3 -I -B packages/atuin-protected-record-owner/ci/source_identity.py \
             --workspace "$GITHUB_WORKSPACE" --verified-fang-source "$GITHUB_WORKSPACE/fang-reference"

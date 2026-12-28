@@ -1,8 +1,8 @@
 {
  "version": 1,
  "provider": {
-  "commit": "220018c32e0375b8da0f5b1c89324dae63d64055",
-  "tree": "b8630c38e8306d5151e70466303a9e581f761f38",
+  "commit": "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+  "tree": "aad95f9289a8ace96fbb95211003797b4a5e17c4",
   "files": [
    {
     "path": "packages/fang-api-auth/.bazelrc",
@@ -997,8 +997,8 @@
   ]
  },
  "codec_root": {
-  "commit": "220018c32e0375b8da0f5b1c89324dae63d64055",
-  "tree": "b8630c38e8306d5151e70466303a9e581f761f38",
+  "commit": "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",
+  "tree": "aad95f9289a8ace96fbb95211003797b4a5e17c4",
   "files": [
    {
     "path": ".bazelversion",
@@ -1480,7 +1480,7 @@
   {
    "path": "packages/atuin-auth-codec/MODULE.bazel",
    "mode": "100644",
-   "git_blob": "e275e2e75fd70c31a089d98f083faec27abb0a17",
+   "git_blob": "c5ac21c70519c572c74957080d1ce3f9c8bf4f5e",
    "bytes": 468
   },
   {

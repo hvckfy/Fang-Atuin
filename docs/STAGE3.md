@@ -98,8 +98,8 @@ One ordered materialized selection supplies both byte admission and payload. Inv
 
 Uploads draw independent UUID randomness together per bounded batch. Explicit transaction settings, collision checks, duplicate handling, cancellation and COMMIT are unchanged. No implicit batch commit. Compare paired runs and errors, not only raw RPS on different hosts. This experiment does not requalify the separately pinned optional A3 owner.
 
-### Fang 220018c3 repeat
+### Fang e1edd7c4 repeat
 
-All Git overrides for Fang, including PostgreSQL, secure transport, SQLx, auth and UUID, use [220018c3](https://github.com/hvckfy/Rattle-Fang/commit/220018c32e0375b8da0f5b1c89324dae63d64055). The unified service and standalone roots use Rattle 3237c149. CI checks the module, repository, revision and source prefix for each override. The pinned compiler toolchain and upstream reference are unchanged.
+All Git overrides for Fang, including PostgreSQL, secure transport, SQLx, auth and UUID, use [e1edd7c4](https://github.com/hvckfy/Rattle-Fang/commit/e1edd7c45efb0979cbbcb20b659db88fbc29efbc). The unified service and standalone roots use Rattle 3237c149. CI checks the module, repository, revision and source prefix for each override. The pinned compiler toolchain and upstream reference are unchanged.
 
 Use [run 52362139554](https://github.com/hvckfy/Fang-Atuin/actions/runs/52362139554) and [repeat 52365167320](https://github.com/hvckfy/Fang-Atuin/actions/runs/52365167320) as controls. The new secure driver enables TLS read-ahead by default. The application still uses strict reset for writes, the existing explicit transaction checks and the same page query. This measures the dependency change without opting into controlled inserts. Keep PostgreSQL 17.6, Atuin 18.29.0, four pairs and the same CPU allocation. Compare within-pair throughput and retain latency tails, CPU and RSS alongside the raw samples.

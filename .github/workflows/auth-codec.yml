@@ -59,7 +59,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$AUTH_PROOF_HEAD"
-          test "$(grep -Fc '    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",' MODULE.bazel)" = 1
+          test "$(grep -Fc '    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",' MODULE.bazel)" = 1
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(cat .bazelversion)" = 9.3.1
           test "$(bazel --version)" = "bazel 9.3.1"
@@ -118,7 +118,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$AUTH_PROOF_HEAD"
-          test "$(grep -Fc '    commit = "220018c32e0375b8da0f5b1c89324dae63d64055",' MODULE.bazel)" = 1
+          test "$(grep -Fc '    commit = "e1edd7c45efb0979cbbcb20b659db88fbc29efbc",' MODULE.bazel)" = 1
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(cat .bazelversion)" = 9.3.1
           test "$(bazel --version)" = "bazel 9.3.1"

@@ -62,7 +62,7 @@ The merged [explicit retained PostgreSQL service-role pool](../packages/atuin-se
 
 ## Stage 3 protected authentication boundary
 
-The [Fang revision update](STAGE3.md#fang-220018c3-repeat) retains the v18.29.0 wire contract, authorization checks and explicit write transactions.
+The [Fang revision update](STAGE3.md#fang-e1edd7c4-repeat) retains the v18.29.0 wire contract, authorization checks and explicit write transactions.
 
 The service caches up to six prepared statements per physical connection for four exact account lookups and two bounded sync reads. Each authorization executes against PostgreSQL again after taking the account lock. Session validity and credential data are never cached. The [controlled page reader](STAGE3.md#single-statement-sync-reads) checks metadata and payload in one statement snapshot. The transaction-based reader remains a reference for equivalence.
 
