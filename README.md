@@ -96,3 +96,7 @@ The optional [native A3 record-status owner](packages/atuin-protected-record-own
 ## License
 
 MIT. This independent project is informed by the protocol and source of upstream Atuin v18.29.0; upstream copyright and permission notice are retained in [LICENSE](LICENSE). Fang is an independently licensed Apache-2.0 dependency. No upstream Rust source is copied into this initial implementation.
+
+The [Stage 3 client assertions](fixtures/upstream-client-reference/candidate.py)
+are under development. They require a disposable candidate server and are
+not evidence of a passing end-to-end run. See [the plan](PLAN.md).

@@ -90,3 +90,12 @@ The merged [explicit retained PostgreSQL service-role pool](packages/atuin-secur
 - [#299](https://github.com/hvckfy/Rattle-Fang/issues/299) and [#297](https://github.com/hvckfy/Rattle-Fang/issues/297): suspended-handler CPU optimization for later performance comparison, and application policy verification. Neither establishes this application's functional readiness. A Fang release tag does not establish this application's readiness.
 
 Full server parity includes operational options, database upgrade compatibility and security behavior, not merely a route count. A PostgreSQL-only prototype can precede full three-dialect parity. The public complete showcase remains a post-Fang-1.0 goal.
+
+### Candidate client integration (#7, unverified)
+
+The candidate client fixture reuses the official v18.29.0 archive check,
+isolated profiles and page observer. The caller must own a fresh PostgreSQL
+fixture and the live candidate listener. The stock reference still checks
+token reuse. The candidate requires separate sessions, checks encrypted
+rows plus decrypted history, repeats uploads and reads across tenants.
+No hosted candidate result or benchmark is claimed.
