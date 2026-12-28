@@ -102,8 +102,8 @@ pub fn prepare_record_write<S:InternalUuidV7Source>(scope:WriteScope, records:Ve
 
 // No submitted value is interpolated into SQL. The existing PostgreSQL
 // driver binds bytea and converts via PostgreSQL's native UUID input.
-const COLLISION_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = $1) AS present";
-const INSERT_SQL:&str="INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING";
+pub const COLLISION_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = $1) AS present";
+pub const INSERT_SQL:&str="INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING";
 
 pub(super) fn query<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>],cancelled:&AtomicBool)->Result<QueryResult,WriteError> {
     check_cancelled(cancelled)?;
@@ -454,7 +454,10 @@ pub fn add_prepared_records_scoped<S:CountedSessionOperations>(db:&mut S,
 // if the caller's original row_security would silently filter the lookup.
 // Never register this statement as a controlled read. The lease stays strict.
 const FIRST_ID_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.set_config('search_path','pg_catalog',true) AS current_setting, pg_catalog.set_config('row_security','off',true) AS current_setting, CASE WHEN pg_catalog.row_security_active('public.store'::pg_catalog.regclass) THEN NULL ELSE EXISTS (SELECT 1 FROM public.store WHERE id OPERATOR(pg_catalog.=) $1) END AS present";
-const GROUP_IDS_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = ANY($1::pg_catalog.uuid[])) AS present";
+// Opt-in only for an isolated role with these defaults. This registered
+// statement cannot change session state, even outside a transaction.
+pub const SCOPED_FIRST_ID_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security'), CASE WHEN pg_catalog.row_security_active('public.store'::pg_catalog.regclass) THEN NULL ELSE EXISTS (SELECT 1 FROM public.store WHERE id OPERATOR(pg_catalog.=) $1) END AS present";
+pub const GROUP_IDS_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = ANY($1::pg_catalog.uuid[])) AS present";
 
 // Only generated UUIDs, as one bound parameter. No SQL or user text here.
 fn check_group<S:SessionOperations>(db:&mut S,ids:&[[u8;16]],timeout:ScopedWriteTimeout,
@@ -479,9 +482,9 @@ fn check_group<S:SessionOperations>(db:&mut S,ids:&[[u8;16]],timeout:ScopedWrite
     Ok(())
 }
 
-fn first_id<S:SessionOperations>(db:&mut S,id:[u8;16],timeout:ScopedWriteTimeout,
+fn first_id<S:SessionOperations>(db:&mut S,sql:&str,id:[u8;16],timeout:ScopedWriteTimeout,
     cancelled:&AtomicBool)->Result<(),WriteError> {
-    let mut result=query_scoped(db,FIRST_ID_SQL,&[Parameter::Uuid(id)],timeout,cancelled)?;
+    let mut result=query_scoped(db,sql,&[Parameter::Uuid(id)],timeout,cancelled)?;
     match result.columns.pop() {
         Some(column) if column.name.as_slice()==b"present" && column.oid==16=>(),
         _=>return Err(WriteError::UnexpectedResult),
@@ -496,10 +499,10 @@ fn first_id<S:SessionOperations>(db:&mut S,id:[u8;16],timeout:ScopedWriteTimeout
 }
 
 fn batch_inside<T:Transport+Send+'static,F:FnMut(&'static str)>(db:&mut SessionLease<'_,T>,
-    batch:&PreparedRecordWrite,timeout:ScopedWriteTimeout,cancelled:&AtomicBool,
+    first_sql:&str,batch:&PreparedRecordWrite,timeout:ScopedWriteTimeout,cancelled:&AtomicBool,
     stage:&mut F)->Result<WriteReport,WriteError> {
     let ids=&batch.ids;
-    first_id(db,ids[0],timeout,cancelled)?;
+    first_id(db,first_sql,ids[0],timeout,cancelled)?;
     stage("settings_first_id");
     if ids.len()==1 {
         let added=insert_checked(db,batch.scope,&ids[0],&batch.records[0],timeout,cancelled)?;
@@ -559,7 +562,22 @@ fn batch_inside<T:Transport+Send+'static,F:FnMut(&'static str)>(db:&mut SessionL
 /// The callback receives only static stage labels. Never replay CommitUnknown.
 pub fn add_prepared_records_leased<T:Transport+Send+'static,F:FnMut(&'static str)>(
     db:&mut SessionLease<'_,T>,batch:PreparedRecordWrite,timeout:ScopedWriteTimeout,
-    cancelled:&AtomicBool,mut stage:F)->Result<WriteReport,WriteError> {
+    cancelled:&AtomicBool,stage:F)->Result<WriteReport,WriteError> {
+    submit(db,batch,timeout,cancelled,stage,FIRST_ID_SQL)
+}
+
+/// Use only with a dedicated, audited scoped pool. Verify the same settings
+/// as the strict implementation before inserting. On failure roll back,
+/// never switch paths or replay the operation.
+pub fn add_prepared_records_cached<T:Transport+Send+'static,F:FnMut(&'static str)>(
+    db:&mut SessionLease<'_,T>,batch:PreparedRecordWrite,timeout:ScopedWriteTimeout,
+    cancelled:&AtomicBool,stage:F)->Result<WriteReport,WriteError> {
+    submit(db,batch,timeout,cancelled,stage,SCOPED_FIRST_ID_SQL)
+}
+
+fn submit<T:Transport+Send+'static,F:FnMut(&'static str)>(
+    db:&mut SessionLease<'_,T>,batch:PreparedRecordWrite,timeout:ScopedWriteTimeout,
+    cancelled:&AtomicBool,mut stage:F,first_sql:&str)->Result<WriteReport,WriteError> {
     if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
     check_cancelled(cancelled)?;
     if batch.ids.len()!=batch.records.len() || !policy::write_count(batch.records.len()) {
@@ -568,7 +586,7 @@ pub fn add_prepared_records_leased<T:Transport+Send+'static,F:FnMut(&'static str
     if batch.records.is_empty() {return Ok(WriteReport{inserted:0,duplicates:0});}
     begin_scoped(db,timeout)?;
     stage("begin");
-    match batch_inside(db,&batch,timeout,cancelled,&mut stage) {
+    match batch_inside(db,first_sql,&batch,timeout,cancelled,&mut stage) {
         Ok(report)=>{
             if check_cancelled(cancelled).is_err() {rollback_scoped(db,timeout)?;return Err(WriteError::Cancelled);}
             commit_scoped(db,timeout)?;

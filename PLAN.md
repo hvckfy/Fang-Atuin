@@ -125,3 +125,7 @@ Compare the application-only changes against 52381442475 and 52382969994.
 Require the real-client gate before timing. Retain the strict write reset
 and existing page query. Treat the combined worker, codec and transaction
 changes as one experiment. No new backend or Stage 4 compatibility claim.
+
+For #7, measure opt-in scoped uploads separately from the dependency-only
+control 9a19740. Require rejection of ordinary role defaults, real client
+sync and the existing lifecycle including store reset before comparison.

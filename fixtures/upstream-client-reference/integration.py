@@ -36,6 +36,16 @@ def install():
     COMMIT;
     """)
     ref.pg(CID, Path("docs/sync-role.sql").read_text())
+    # No scoped pool on an ordinary role. Check refusal before changing only
+    # the isolated fixture login. Both targets still use the same schema.
+    env = dict(database_env(), FANG_ATUIN_SCOPED_INSERTS="1", ATUIN_PORT=str(ref.choose_port()))
+    refusal = subprocess.run([str(CANDIDATE)], env=env, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, timeout=15)
+    need(refusal.returncode > 0, "unaudited writer defaults accepted")
+    ref.pg(CID, """
+    ALTER ROLE fang_sync SET search_path = pg_catalog;
+    ALTER ROLE fang_sync SET row_security = off;
+    """)
 
 
 @contextlib.contextmanager
@@ -54,7 +64,7 @@ def process(stock, port):
             '[metrics]\nenable = false\n')
         args = [str(ROOT / "atuin-server"), "start", "--host", ref.HOST, "--port", str(port)]
     else:
-        env.update(database_env(), ATUIN_PORT=str(port))
+        env.update(database_env(), ATUIN_PORT=str(port), FANG_ATUIN_SCOPED_INSERTS="1")
         if "--compare" not in sys.argv:
             env["FANG_ATUIN_TRACE_STAGES"] = "1"
         args = [str(CANDIDATE)]
@@ -148,7 +158,7 @@ def main():
         print("Original CLI completed sync and isolation checks", flush=True)
         lifecycle(port, source)
         result.update(head=os.environ["GITHUB_SHA"], server_sha256=ref.sha(CANDIDATE.read_bytes()),
-                      pool_limit=100, lifecycle=True)
+                      pool_limit=100, lifecycle=True, scoped_inserts=True)
     (EVIDENCE / "candidate.json").write_text(json.dumps(result))
     if sys.argv[1:] == ["--compare"]:
         import compare

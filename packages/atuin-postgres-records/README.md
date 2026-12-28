@@ -265,3 +265,10 @@ second collision check. Cancellation is cooperative between exchanges
 and before COMMIT. Use the existing scoped operation when per-row
 round trips are required. Discard on Finish or CommitUnknown, never
 retry automatically. Strict DISCARD ALL still applies after success.
+
+For the opt-in dedicated role only, add_prepared_records_cached uses
+SCOPED_FIRST_ID_SQL to verify preconfigured settings without mutating
+them. Register that probe, COLLISION_SQL and GROUP_IDS_SQL as reads,
+and INSERT_SQL as the only scoped insert. Keep the ordinary reset entry
+point on a strict lease. Both upload modes share the same batch,
+cancellation, conflict, rollback and unknown-commit handling.

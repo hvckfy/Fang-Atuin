@@ -93,3 +93,8 @@ the bounded writer. Both session lookups bracket the same account lock.
 An acknowledged upload is still an empty 200. No partial success or
 automatic replay is permitted. Grouped statements keep the original
 tuple conflict target and recheck internal IDs on skipped rows.
+
+The optional scoped upload profile changes only connection reuse.
+It verifies the same effective transaction settings on the dedicated role.
+It does not cache session decisions or skip either authorization check.
+Reset and credential changes retain the strict path.

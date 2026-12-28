@@ -49,8 +49,8 @@ fn id(result:QueryResult,missing:Reason)->Result<i64,Reason>{
 // Audited idle reads on the sync principal. The page template is defined
 // with its bounded decoder in the PostgreSQL record package.
 // Qualified tables, built-in comparisons, no locks, writes or setting changes.
-// Only the single sync principal uses this pool. BEGIN and every unlisted
-// operation force strict reset. Cache statements only, never the result.
+// Only the single sync principal uses this pool. Unlisted operations
+// force strict reset. Cache statements only, never the result.
 const LOOKUP:&str="SELECT id FROM public.users WHERE username::text=$1 LIMIT 2";
 const AUTHORIZE:&str="SELECT user_id FROM sync_private.sessions WHERE digest=$1
         AND issued_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP";
@@ -58,6 +58,35 @@ const VERIFIER:&str="SELECT password::text FROM public.users WHERE id=$1";
 const USERNAME:&str="SELECT username::text FROM public.users WHERE id=$1";
 pub(super) const READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
     atuin_postgres_records::CONTROLLED_PAGE_SQL,atuin_postgres_records::CONTROLLED_STATUS_SQL];
+
+// The exact read/write BEGIN is shared by uploads and store reset.
+// Start the latter with an unregistered authorization query so its DELETE
+// always gets a strict lease. The digest column is the primary key.
+const RESET_AUTH:&str="SELECT user_id FROM sync_private.sessions WHERE digest=$1
+        AND issued_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP LIMIT 2";
+pub(super) const SCOPED_READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
+    atuin_postgres_records::CONTROLLED_PAGE_SQL,atuin_postgres_records::CONTROLLED_STATUS_SQL,
+    atuin_postgres_records::SCOPED_FIRST_ID_SQL,atuin_postgres_records::COLLISION_SQL,
+    atuin_postgres_records::GROUP_IDS_SQL];
+pub(super) const INSERTS:&[&str]=&[atuin_postgres_records::INSERT_SQL];
+
+// The operator must also attest to the pinned migration set. Refuse common
+// sources of unreviewed side effects before allowing cached write leases.
+pub(super) fn check_writer(db:&mut Db<'_>)->Result<(),Reason>{
+    let probe=query(db,"SELECT 1::pg_catalog.int8 FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_roles r ON r.rolname=current_user
+        WHERE c.oid='public.store'::pg_catalog.regclass AND c.relkind='r'
+          AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity AND NOT c.relhasrules
+          AND NOT c.relhastriggers AND NOT c.relhassubclass AND c.relchecks=0
+          AND NOT r.rolsuper AND NOT r.rolbypassrls AND c.relowner<>r.oid
+          AND current_user='fang_sync'
+          AND pg_catalog.current_setting('search_path')='pg_catalog'
+          AND pg_catalog.current_setting('row_security')='off'
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid=c.oid
+                          AND (i.indexprs IS NOT NULL OR i.indpred IS NOT NULL))",&[])?;
+    if id(probe,Reason::DatabaseError)?!=1 {return Err(Reason::DatabaseError);}
+    Ok(())
+}
 
 fn lookup(db:&mut Db<'_>,name:&str)->Result<i64,Reason>{
     id(query(db,LOOKUP,
@@ -184,7 +213,9 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
     let mut db=service.lease()?;
     job.stages.mark("checkout");
     let before=if service.trace {db.stats()} else {None};
-    let user=authorize(&mut db,&job.digest.0)?;
+    let user=if service.scoped && matches!(job.route,Route::Reset){
+        id(query(&mut db,RESET_AUTH,&[P::Bytes(&job.digest.0)])?,Reason::SessionNotFound)?
+    } else {authorize(&mut db,&job.digest.0)?};
     job.stages.mark("authorize");
     let guard=service.locks[(user%64) as usize].lock().unwrap();
     job.stages.mark("stripe");
@@ -204,17 +235,17 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
                 &[P::Bytes(&job.digest.0)])?,Reason::SessionNotFound)?;
             b"{}".to_vec()
         }
-        _=>store::handle(&mut db,user,job)?,
+        _=>store::handle(&mut db,user,job,service.scoped)?,
     };
     drop(guard);
     job.stages.mark("operation");
-    if let Some(start)=before {
-        if let Some(end)=db.stats(){
-            println!("sync exchanges={} hits={} tls_reads={}",end.exchanges.saturating_sub(start.exchanges),
-                end.cache_hits.saturating_sub(start.cache_hits),end.tls_reads.saturating_sub(start.tls_reads));
-        }
+    let released=db.release_with_stats();
+    if let (Some(start),Ok(end))=(before,released) {
+        println!("sync exchanges={} hits={} tls_reads={} resets={} exchange_ns={}",
+            end.exchanges.saturating_sub(start.exchanges),end.cache_hits.saturating_sub(start.cache_hits),
+            end.tls_reads.saturating_sub(start.tls_reads),end.resets.saturating_sub(start.resets),
+            end.exchange_ns.saturating_sub(start.exchange_ns));
     }
-    let _=db.release();
     job.stages.mark("release");
     Ok(result)
 }

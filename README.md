@@ -130,3 +130,7 @@ require disposable accounts and PostgreSQL. See [the plan](PLAN.md).
 cover single-pass upload decoding, strict batched writes and page formatting
 on the existing Fang revision. The comparison remains manually gated on
 hosted stock-client acceptance.
+
+The [optional scoped upload experiment](docs/STAGE3.md#optional-scoped-upload-experiment)
+uses Fang's typed writer on a dedicated, preconfigured fixture role.
+Strict reset is still the service default.

@@ -19,7 +19,7 @@
   },
   "status_sql": {
     "path": "packages/atuin-postgres-records/src/lib.rt",
-    "blob": "383e45f3a8d1848ac6e0d84142ebfaad2db89f13",
+    "blob": "837501a247f9fd0ecb3a2fbe974a2325beb9d1ae",
     "literal": "SELECT user_id, pg_catalog.uuid_send(host) AS host, tag, MAX(idx) AS idx FROM public.store WHERE user_id = $1 GROUP BY user_id, host, tag ORDER BY pg_catalog.uuid_send(host), tag COLLATE pg_catalog.\"C\" LIMIT $2",
     "sha256": "ba7b06f634c10a06cb585d5aef95cbbf71288511cf247d8f5418fea1fb7ed90e",
     "git": "914453ad4be427acd96829624fc220c4dd77034c",

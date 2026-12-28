@@ -133,3 +133,34 @@ in runs 52393664600 and 52397292422. Keep the 100-slot pool, strict
 return after writes and worker defaults. This isolates the dependency
 update, including clock and row decoding changes. The new optional
 scoped-insert pool is a separate experiment, not enabled by a pin change.
+
+### Optional scoped upload experiment
+
+The default remains strict. To compare the new driver API on the same
+revision, use a fresh isolated database and the exact 22 migrations above.
+Only a dedicated non-owner fang_sync login is supported. After applying
+sync-role.sql, the disposable CI fixture sets its login defaults:
+
+```sql
+ALTER ROLE fang_sync SET search_path = pg_catalog;
+ALTER ROLE fang_sync SET row_security = off;
+```
+
+Set FANG_ATUIN_SCOPED_INSERTS=1 only for this audited layout. No role
+changes are performed by the application. Do not enable on an existing
+database, with custom defaults, functions, triggers, policies or indexes.
+Drain the pool before any schema or role change. Startup checks the
+principal and selected catalogue properties, not the entire migration
+history. The restricted login has neither superuser nor BYPASSRLS.
+The server rejects active row security rather than accepting a filtered
+collision result. Each upload verifies isolation, write permission and
+both effective settings before insertion. No setting-mutating statement
+is registered for reuse.
+
+The single pool still admits at most 100 physical connections. Only the
+audited INSERT is eligible for reuse after an exact transaction boundary.
+Store reset starts with an unregistered authorization query to require
+strict reset. Credential operations and logout also remain strict.
+Phase tracing now includes resets and driver elapsed nanoseconds through
+release. These diagnostics are disabled during the comparison. Compare
+against the strict control 9a19740 using the same paired workload.

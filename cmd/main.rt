@@ -130,6 +130,7 @@ struct Job {
     sender:CompletionSender,
 }
 struct Service{
+    scoped:bool,
     trace:bool,
     pool:Pool,
     key:LegacyCliTokenKey,
@@ -299,9 +300,17 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     let key=LegacyCliTokenKey::import(&secret(&format!("{}/session-key",dir),32)?.0).map_err(|_|invalid())?;
     let config=Config::new(pg,identity,&ca,"fang_sync",database,
         &secret(&format!("{}/sync-password",dir),64)?.0).map_err(|_|invalid())?;
+    let scoped=match std::env::var_bytes(b"FANG_ATUIN_SCOPED_INSERTS"){
+        None=>false,
+        Some(value) if value==b"1"=>true,
+        _=>return Err(invalid()),
+    };
+    let reads=if scoped {account::SCOPED_READS} else {account::READS};
     let pool=fang_postgres_secure::pool_extended(config,100,WAIT).map_err(|_|invalid())?
-        .with_controlled_reads(account::READS,account::READS.len()).map_err(|_|invalid())?;
+        .with_controlled_reads(reads,reads.len()).map_err(|_|invalid())?;
+    let pool=if scoped {pool.with_scoped_inserts(account::INSERTS).map_err(|_|invalid())?} else {pool};
     let mut db=pool.checkout(WAIT).map_err(|_|invalid())?;
+    if scoped {account::check_writer(&mut db).map_err(|_|invalid())?;}
     db.query("SELECT user_id FROM sync_private.sessions LIMIT 0",&[]).map_err(|_|invalid())?;
     db.release().map_err(|_|invalid())?;
     let mut locks=Vec::new();
@@ -311,7 +320,7 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     let handlers=worker_count(b"FANG_ATUIN_SYNC_WORKERS",8,8)?;
     let trace=std::env::var_bytes(b"FANG_ATUIN_TRACE_STAGES")==Some(b"1".as_slice());
     if trace {println!("sync cpus={} workers={} handlers={}",cpus,workers,handlers);}
-    let service=Arc::new(Service{pool,key,locks,trace,
+    let service=Arc::new(Service{pool,key,locks,trace,scoped,
         passwords:PasswordGate::new(8,8*fang_password::MEMORY_KIB).map_err(|_|invalid())?,
         queue:Mutex::new(VecDeque::new()),ready:Condvar::new()});
     let mut routes=RouterBuilder::new(&[]);
