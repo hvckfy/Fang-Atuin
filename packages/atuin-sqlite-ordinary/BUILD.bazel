@@ -1,12 +1,17 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
 # Standalone ordinary disposable fixture; not a server or public runtime API.
-# Exactly the existing reviewed Fang SQLite foreign-import boundary.
+# The existing reviewed SQLite imports and the accepted fixed-stock digest.
+# Both modes use this one optional fixture target; not a runtime dependency.
 rattle_binary(
     name = "ordinary_sqlite_fixture",
     root = "tests/native.rt",
     srcs = ["tests/native.rt"],
-    deps = ["@fang_sqlite//:fang_sqlite", "@rattle//library/std"],
+    deps = [
+        "@fang_sqlite//:fang_sqlite",
+        "@fang_sqlx_sqlite//:fang_sqlx_sqlite",
+        "@rattle//library/std",
+    ],
     cc_deps = [],
     axioms = [
         "fang_sqlite::ffi::fang_sqlite_open",
@@ -19,6 +24,7 @@ rattle_binary(
         "fang_sqlite::ffi::fang_sqlite_copy",
         "fang_sqlite::ffi::fang_sqlite_finish",
         "fang_sqlite::ffi::fang_sqlite_tx",
+        "fang_sha384::ffi::fang_sha384_digest",
     ],
     foreign_stack = 524288,
     fallback = False,

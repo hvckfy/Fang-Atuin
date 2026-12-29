@@ -44,7 +44,7 @@ production databases. See [protocol differences](docs/PROTOCOL.md).
 
 The service [checks the session inside each page, status and upload statement](docs/STAGE3.md#session-checks-inside-the-statements) and is a [release build](docs/STAGE3.md#release-build).
 
-The service, the independent packages and the legacy fixture use one [Fang revision](docs/STAGE3.md#fang-3ff181b7-repeat), 3ff181b7.
+The Stage 3 service, its independent packages and the legacy fixture use one [Fang revision](docs/STAGE3.md#fang-3ff181b7-repeat), 3ff181b7. The separate optional SQLite fixture has its own reviewed migration-adapter pin; the service's dependency selection is unchanged.
 
 [Hosted acceptance](https://github.com/hvckfy/Fang-Atuin/actions/runs/52232371509)
 passed with the official 18.29.0 client on revision 9710a5e. The
@@ -64,6 +64,18 @@ The [mount-prefix checks](tests/path-prefix/README.md#unified-command) exercise 
 - The [optional scoped upload experiment](docs/STAGE3.md#optional-scoped-upload-experiment) uses Fang's typed writer on a dedicated, preconfigured role. Strict reset is still the service default.
 
 The sections below record each stage at its own revision. Their statements about missing routes, dependency pins or a pending benchmark describe that revision, not the current server.
+
+## Stage 4 ordinary SQLite work
+
+The [ordinary selected-record witness](packages/atuin-sqlite-ordinary/README.md#exact-hosted-result)
+passed in #78 for its exact historical revision. Upstream Fang
+[#689](https://github.com/hvckfy/Rattle-Fang/pull/689) separately passed the
+[fixed stock SQLite migration job](https://github.com/hvckfy/Rattle-Fang/actions/runs/52521782396/job/162492757029).
+The proposed [migrated mode of the existing ordinary fixture](packages/atuin-sqlite-ordinary/README.md#proposed-fixed-migration-and-ordinary-record-composition)
+combines those slices without changing the existing PostgreSQL service,
+root dependencies or the original fixture receipt. Actual Fang-Atuin
+composition verification remains pending; no SQLite/MySQL runtime
+backend or full Stage 4 parity is claimed.
 
 ## Historical initial candidate
 

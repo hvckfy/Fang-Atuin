@@ -42,6 +42,45 @@ jobs:
           test "$(git -C stock hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
           git -C candidate diff --exit-code HEAD --
           git -C stock diff --exit-code HEAD --
+          # The migrated mode uses the original pinned full SQLx manifest.
+          # The original selected-span source checks below remain unchanged.
+          python3 -I - <<'PY'
+          from pathlib import Path
+          import hashlib
+
+          source = Path("stock/crates/atuin-server/src/db/sqlite/migrations")
+          files = (
+              ("20231203124112_create-store.sql", 969, "ca19ed62427708754cdee6882d230a9417ca6c7f",
+               "cd534700e55a75fd2f74284175b322727ea83acec3a32e3d03f7b2b77e946bcd6edc55b99b677edb37aa838e95004d96"),
+              ("20240108124830_create-history.sql", 623, "7bd653ba4156bc0ed413b27267b0be84a69fc43b",
+               "140b3cd8da7a67b7d254c2b04449008bd3355f172e60fe174fdd15d75ff06c213a7791ad71eca96838463c33e6b7db23"),
+              ("20240108124831_create-sessions.sql", 113, "3120c35d209ca0199a8d458b58017e9f711531c1",
+               "fa5c45dc2dc1ae87e2d4bcf50f60f0a94b879abe0064150398a83df8b5f79819208aa13aef3e807e71cb1e1df8f74a5c"),
+              ("20240621110730_create-users.sql", 577, "852c159d852a517cc6088b7e3019e8a39fe93192",
+               "3f3ea96c5559887e5df87d749e689674fdcfdeb03e96c8990a1530926ccbcd730820786d228e8802fa3a9bb684b4d9ac"),
+              ("20240621110731_create-user-verification-token.sql", 183, "36eb14dea14fe87633daf385c859ba5892cd7811",
+               "0403e9a48bc7a44baed23866749739bd4d324dd167240b56e479bdb2b124e3bd7c31b5c196b9ec5520672fe829b62a8a"),
+              ("20240702094825_create-store-idx-cache.sql", 213, "cd54cb18920bf37fed2bf06ec04a20a95c76151c",
+               "99ac2c25f3bbfa92695f415279c881675aab01630452b5f45824afd4f8eee14b0e020637657f31354b1a779db02b1581"),
+              ("20260127000000_remove-email-verification.sql", 89, "0bde89d7849a85a9c8cdfd5f220d4761518a8c1b",
+               "2fd0e046eabcd3d16dff0692a282300670668b2ff697e48f90371c1e7b1b665ac468db7a916f87ddaf87ac09d01003b8"),
+              ("20260827000000_drop-store-idx-cache.sql", 38, "b0ddaca4e1b20a3b81708457f0bf38d989c21908",
+               "dd1111eec82d30239c2b6698e75d8abdc75db0ad8c03b364da22a03cd26bc74635c7f35d83eb756c22e0910934f4b834"),
+              ("20260828000000_purge-orphaned-store.sql", 181, "f7df015f8b57f84f26b546b469d755668df76bbd",
+               "799618041672b0b706d48abffed003fd2bb9cb0844cae6b0b705d2497cd3c7afbfc77051d9e1fefc5172b29211925e76"),
+          )
+          if tuple(sorted(p.name for p in source.iterdir() if p.suffix == ".sql")) != tuple(f[0] for f in files):
+              raise SystemExit("unexpected stock SQLite migration inventory")
+          for name, size, git_blob, sha384 in files:
+              path = source / name
+              if not path.is_file() or path.is_symlink():
+                  raise SystemExit("unexpected stock migration kind")
+              data = path.read_bytes()
+              actual_git = hashlib.sha1(f"blob {len(data)}\0".encode("ascii") + data).hexdigest()
+              if (len(data) != size or actual_git != git_blob
+                      or hashlib.sha384(data).hexdigest() != sha384):
+                  raise SystemExit("stock SQLite migration source mismatch")
+          PY
           echo "Candidate $EXPECTED_HEAD; stock $(git -C stock rev-parse HEAD)"
           fixtures=candidate/packages/atuin-sqlite-ordinary/fixtures
           source=stock/crates/atuin-server/src/db/sqlite/migrations
@@ -66,7 +105,7 @@ jobs:
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(cat .bazelversion)" = 9.3.1
           test "$(bazel --version)" = "bazel 9.3.1"
-          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --jobs=2 //:ordinary_sqlite_fixture
+          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --@fang_openssl_backend//:mode=isolated --sandbox_default_allow_network=false --jobs=2 //:ordinary_sqlite_fixture
           test -x bazel-bin/ordinary_sqlite_fixture
       - name: Build the reference with the locked stock workspace
         working-directory: stock
@@ -81,7 +120,7 @@ jobs:
           test "$(git hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
           git diff --exit-code HEAD --
           test -x "$CARGO_TARGET_DIR/debug/fang_sqlite_ordinary_reference"
-      - name: Run both owned ordinary database fixtures and compare exact results
+      - name: Run the original and migrated owned SQLite modes and compare exact results
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |

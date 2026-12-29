@@ -1,8 +1,8 @@
-"""Compare only bounded ordinary synthetic selected-result receipts.
+"""Compare only bounded original or migrated ordinary synthetic receipts.
 
-The future reviewed hosted runner must separately prove build/source identity,
-successful bounded execution and disposal of both owned databases. This does
-not execute either fixture, accept partial output or infer full backend parity.
+The hosted runner must separately prove build/source identity, successful
+bounded execution and disposal of its owned databases. This does not execute
+either fixture, accept partial output or infer full backend parity.
 """
 from pathlib import Path
 import sys
@@ -19,14 +19,22 @@ def bounded(path):
 
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) == 3:
+        expected_name = "expected-receipt.txt"
+        native_path, reference_path = sys.argv[1:]
+        label = "Ordinary selected SQLite fixture receipts match."
+    elif len(sys.argv) == 4 and sys.argv[1] == "--migrated":
+        expected_name = "expected-migrated-receipt.txt"
+        native_path, reference_path = sys.argv[2:]
+        label = "Ordinary migrated SQLite fixture receipts match."
+    else:
         raise ValueError("expected native and reference receipt paths")
-    expected = bounded(Path(__file__).with_name("expected-receipt.txt"))
-    native = bounded(sys.argv[1])
-    reference = bounded(sys.argv[2])
+    expected = bounded(Path(__file__).with_name(expected_name))
+    native = bounded(native_path)
+    reference = bounded(reference_path)
     if native != expected or reference != expected or native != reference:
         raise ValueError("ordinary receipt mismatch")
-    print("Ordinary selected SQLite fixture receipts match.", flush=True)
+    print(label, flush=True)
 
 
 if __name__ == "__main__":
