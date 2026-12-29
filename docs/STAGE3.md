@@ -119,8 +119,8 @@ FANG_ATUIN_SYNC_WORKERS (1–8, default eight) allow separate comparisons.
 The queue still admits 32 jobs. The producer unlocks before waking a worker.
 
 FANG_ATUIN_TRACE_STAGES=1 enables opt-in microsecond intervals, including
-queue, checkout, upload phases and release. Requests that change an account
-also report authorization and stripe wait.
+queue, checkout, upload phases and release. `/api/v0/me`,
+logout, uploads and store reset also report authorization and stripe wait.
 The last operation interval excludes any separately reported upload phases.
 Counters cover the lease up to release, so they exclude its strict reset.
 Tracing affects timings and must remain off for the paired comparison.
