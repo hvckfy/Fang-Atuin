@@ -1,0 +1,22 @@
+{
+  "openapi": "3.2.0",
+  "info": {
+    "title": "Atuin health response scalar model",
+    "version": "1"
+  },
+  "paths": {},
+  "components": {
+    "schemas": {
+      "Health": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": ["status"],
+        "additionalProperties": false
+      }
+    }
+  }
+}

@@ -1,0 +1,93 @@
+#![dialect(Rust)]
+
+// Independent fixture for the actual scalar codec to be generated later.
+// This source is intentionally not an active build target until that
+// generated source has been produced and verified.
+use fang::{JsonError, JsonLimits};
+use fang_atuin_core::HEALTH_BODY;
+use openapi_health_model::{Model_Health, OpenApiCodecError};
+use std::io::{self, Write};
+
+const DOCUMENT_BYTES: usize = 65_536;
+const EXPECTED: &[u8] = b"{\"status\":\"healthy\"}";
+
+fn positive() -> Vec<u8> {
+    // Match the existing application constant and independent exact wire
+    // fixture. No HTTP route or method is generated or invoked here.
+    assert_eq!(HEALTH_BODY, EXPECTED);
+    assert_eq!(EXPECTED.len(), 20);
+    let response = Model_Health { f_status: "healthy".to_string() };
+    let encoded = response.to_json().unwrap();
+    assert_eq!(encoded.as_slice(), EXPECTED);
+    let decoded = Model_Health::from_json(HEALTH_BODY).unwrap();
+    assert_eq!(decoded.f_status.as_str(), "healthy");
+
+    let escaped = Model_Health::from_json(b" { \"\\u0073tatus\" : \"he\\u0061lthy\" } ").unwrap();
+    assert_eq!(escaped.f_status.as_str(), "healthy");
+    assert_eq!(escaped.to_json().unwrap().as_slice(), EXPECTED);
+
+    // The generator validates the string shape, not application meaning.
+    let other = Model_Health::from_json(b"{\"status\":\"degraded\"}").unwrap();
+    assert_eq!(other.f_status.as_str(), "degraded");
+    assert_eq!(other.to_json().unwrap().as_slice(), b"{\"status\":\"degraded\"}");
+    assert!(Model_Health::from_json(b"{\"status\":\"\"}").is_ok());
+    encoded
+}
+
+fn refusals() {
+    let bad: &[&[u8]] = &[
+        b"{}",
+        b"[]",
+        b"null",
+        b"{\"status\":null}",
+        b"{\"status\":true}",
+        b"{\"status\":17}",
+        b"{\"status\":[]}",
+        b"{\"status\":{}}",
+        b"{\"status\":\"healthy\",\"extra\":1}",
+        b"{\"status\":\"healthy\",\"status\":\"degraded\"}",
+        b"{\"status\":\"healthy\",\"\\u0073tatus\":\"healthy\"}",
+        b"{\"status\":\"healthy\"}{}",
+        b"{\"status\":\"healthy\"",
+    ];
+    for &document in bad {
+        assert!(Model_Health::from_json(document).is_err());
+    }
+}
+
+fn bounds() {
+    assert_eq!(JsonLimits::standard().max_bytes(), DOCUMENT_BYTES);
+
+    let mut padded = EXPECTED.to_vec();
+    padded.resize(DOCUMENT_BYTES, b' ');
+    let model = Model_Health::from_json(&padded).unwrap();
+    assert_eq!(model.to_json().unwrap().as_slice(), EXPECTED);
+    padded.push(b' ');
+    assert!(matches!(Model_Health::from_json(&padded),
+        Err(OpenApiCodecError::Document(JsonError::TooLarge))));
+
+    let empty_object_bytes = b"{\"status\":\"\"}".len();
+    assert_eq!(empty_object_bytes, 13);
+    let text_bytes = DOCUMENT_BYTES - empty_object_bytes;
+    let model = Model_Health {
+        f_status: String::from_utf8(vec![b'x'; text_bytes]).unwrap(),
+    };
+    let encoded = model.to_json().unwrap();
+    assert_eq!(encoded.len(), DOCUMENT_BYTES);
+    let decoded = Model_Health::from_json(&encoded).unwrap();
+    assert_eq!(decoded.f_status.as_bytes(), model.f_status.as_bytes());
+
+    let too_large = Model_Health {
+        f_status: String::from_utf8(vec![b'x'; text_bytes + 1]).unwrap(),
+    };
+    assert!(matches!(too_large.to_json(),
+        Err(OpenApiCodecError::Encode(JsonError::TooLarge))));
+}
+
+fn main() -> io::Result<()> {
+    let output = positive();
+    refusals();
+    bounds();
+    // Exactly the independent expected-health.json bytes, without newline.
+    io::stdout().write_all(&output)
+}
