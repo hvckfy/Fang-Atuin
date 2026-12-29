@@ -11,6 +11,9 @@ mod http_response_tests;
 mod listener_config;
 #[cfg(test)]
 mod listener_config_tests;
+pub mod cli_presentation;
+#[cfg(test)]
+mod cli_presentation_tests;
 
 use fang::{App, ApplicationError, Response, Routes, Status};
 use std::io;

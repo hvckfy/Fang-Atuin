@@ -26,6 +26,19 @@ fn positive_number(value: &[u8], maximum: u32, invalid: &'static str,
 }
 
 fn main() -> io::Result<()> {
+    // Only the four exact singleton presentation flags return before the
+    // existing entry point. Do not interpret or reject any other argument.
+    {
+        let mut args = std::env::args();
+        let _ = args.next_bytes();
+        if let Some(flag) = args.next_bytes() {
+            if args.next_bytes().is_none() {
+                if let Some(output) = fang_atuin_core::cli_presentation::render_args(&[flag]) {
+                    return io::write_all(1, &output);
+                }
+            }
+        }
+    }
     // The service remains loopback only. These are small
     // non-secret environment subsets of the upstream host/port settings, not
     // general server.toml, CLI, TLS, or database configuration.
