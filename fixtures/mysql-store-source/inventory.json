@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "upstream": {
+    "repository": "atuinsh/atuin",
+    "revision": "d57805f70157da858c3d7fb6644315cc7720f1dc",
+    "release": "v18.29.0",
+    "directory": "crates/atuin-server/src/db/mysql/migrations",
+    "gitTree": "e20d739bd3098f70ca6af6afac884381b7258560",
+    "licenseGit": "d3c903dd6dd194bee0250fad5272c4651659e15f",
+    "sqlxVersion": "0.9.1",
+    "sqlxRevision": "30f4eae0793ecaafbf6808623c84ff57e8001222",
+    "sqlxMigrationChecksumSourceGit": "878139fc6d9a5315c82352bd3697d3f713d3ecf3"
+  },
+  "files": [
+    {
+      "name": "20231203124112_create-store.sql",
+      "mode": "100644",
+      "git": "c3f220f6914314c458bfbd2c75744f33799555f4",
+      "bytes": 1045,
+      "scope": "selected",
+      "sha384": "753217e96444f9134c977b993a8d0a369fcde62ee6e48f1c60b8e754421d01a48ff6d190ba4b1703517c6d933a246e3e",
+      "spans": [
+        {
+          "label": "create_store_table",
+          "start": 0,
+          "end": 975,
+          "sha384": "62a4729b76f92e5c8909d9ed910b1146e9ff5e9b69bad68a7906549d6e3717f2ef79e886253d54f460ae7596c44f1997"
+        },
+        {
+          "label": "create_record_index",
+          "start": 977,
+          "end": 1043,
+          "sha384": "06fa0ca6dfc2c5d8d776ff8d66be88922058b2068eb98689e4c5c494a6b14bcd1f05750cec095d57f8f70ba91ae0cbdb"
+        }
+      ]
+    },
+    {
+      "name": "20240108124830_create-history.sql",
+      "mode": "100644",
+      "git": "a59065ba08075ea0d3827a3c1057e065376b794c",
+      "bytes": 652,
+      "scope": "metadata-only"
+    },
+    {
+      "name": "20240108124831_create-sessions.sql",
+      "mode": "100644",
+      "git": "4f90b1d9c3e80254d6cad1cd3547564356d09d13",
+      "bytes": 121,
+      "scope": "metadata-only"
+    },
+    {
+      "name": "20240621110730_create-users.sql",
+      "mode": "100644",
+      "git": "3b2e839775b4a76c084aadc390353ea9e6b219bf",
+      "bytes": 501,
+      "scope": "metadata-only"
+    },
+    {
+      "name": "20240702094825_create-store-idx-cache.sql",
+      "mode": "100644",
+      "git": "52ef71019c9458bdf9038d5a211226bebf4b8609",
+      "bytes": 268,
+      "scope": "selected",
+      "sha384": "88c7cd4911cbed0526603aa1d935c8f4494973711e8b4663e116731765a2f1904c76f47294aba19234f250c6a859ec2d",
+      "spans": [
+        {
+          "label": "create_cache_table",
+          "start": 0,
+          "end": 185,
+          "sha384": "414a312d2f4325496dcfca0c479905827b93bfc9f7786ca4058613502bc94c1eb9def7a2756cae618a2b5462568cbbb9"
+        },
+        {
+          "label": "create_cache_index",
+          "start": 187,
+          "end": 267,
+          "sha384": "4396d86ddf769b8912da448993441c2e6913c31fea36962170a3e268a1858c9267e8c7a232650d4b9898e64777ae02c3"
+        }
+      ]
+    },
+    {
+      "name": "20260827000000_drop-store-idx-cache.sql",
+      "mode": "100644",
+      "git": "b0ddaca4e1b20a3b81708457f0bf38d989c21908",
+      "bytes": 38,
+      "scope": "selected",
+      "sha384": "dd1111eec82d30239c2b6698e75d8abdc75db0ad8c03b364da22a03cd26bc74635c7f35d83eb756c22e0910934f4b834",
+      "spans": [
+        {
+          "label": "drop_cache_table",
+          "start": 0,
+          "end": 37,
+          "sha384": "ca17855cb8a20d3cf63238a66bd172c625c9a3550f5be4a2c5e2f9ed2ab4789b0efdac2a0e73fabeb666b4964eaedafa"
+        }
+      ]
+    }
+  ]
+}
