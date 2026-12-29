@@ -104,8 +104,39 @@ def call(port, method, path, status, token=None, data=None):
         return json.loads(payload) if payload else None
 
 
+def backends():
+    rows = ref.pg(CID, "SELECT pid FROM pg_catalog.pg_stat_activity WHERE usename='fang_sync' ORDER BY pid;")
+    return set(rows.split())
+
+
+def interrupt(port, user):
+    # A session that failed is not reused: each one fails a single request.
+    broken = backends()
+    ref.pg(CID, "SELECT pg_terminate_backend(pid,5000) FROM pg_catalog.pg_stat_activity WHERE usename='fang_sync';")
+    for _ in broken:
+        call(port, "GET", "/user/" + user, 500)
+    call(port, "GET", "/user/" + user, 200)
+    need(len(backends()) == 1 and not broken & backends(), "a failed database session stayed in the pool")
+
+
+def lost_settings(port, source):
+    # The scoped writer refuses a session without the role settings. The
+    # service must not keep it once the settings are back.
+    account = dict(username="settings", password=secrets.token_hex(24))
+    live = call(port, "POST", "/register", 200, data=dict(account, email="s@example.invalid"))["session"]
+    before = ref.pg_state(CID)
+    ref.pg(CID, "ALTER ROLE fang_sync RESET ALL;")
+    interrupt(port, account["username"])
+    call(port, "POST", "/api/v0/record", 500, live, source[:1])
+    need(ref.pg_state(CID) == before, "a refused writer changed the store")
+    scoped_role()
+    call(port, "POST", "/api/v0/record", 200, live, source[:1])
+    call(port, "DELETE", "/account", 200, live, dict(password=account["password"]))
+
+
 def lifecycle(port, source):
     user = "lifecycle"
+    taken = ref.pg(CID, "SELECT min(username) FROM public.users;").decode().strip()
     password = secrets.token_hex(24)
     new = secrets.token_hex(24)
     credentials = dict(username=user, password=password)
@@ -113,12 +144,19 @@ def lifecycle(port, source):
         return call(port, "POST", "/login", 200, data=credentials)["session"]
     page = f"/api/v0/record/next?host={source[0]['host']['id']}&tag=history&start=0&count=100"
     def refused(token):
-        before = ref.pg_state(CID)
+        before, sessions = ref.pg_state(CID), backends()
         for method, path, data in (("GET", "/api/v0/me", None), ("GET", "/api/v0/record", None),
                                    ("GET", page, None), ("POST", "/api/v0/record", source[:1]),
                                    ("POST", "/api/v0/record", [])):
             call(port, method, path, 403, token, data)
+        # Refusals before and after a statement, the last one in a transaction.
+        call(port, "GET", "/user/missing", 404)
+        call(port, "POST", "/login", 500, data=dict(credentials, username="a\0b"))
+        call(port, "POST", "/login", 404, data=dict(credentials, username="missing"))
+        call(port, "DELETE", "/account", 403, token, dict(password=password))
+        call(port, "POST", "/register", 400, data=dict(credentials, username=taken, email="t@example.invalid"))
         need(ref.pg_state(CID) == before, "a refused session changed the store")
+        need(sessions and backends() == sessions, "a refusal replaced a healthy database session")
     a = call(port, "POST", "/register", 200, data=dict(credentials, email="d@example.invalid"))["session"]
     b = login()
     need(a != b, "login reused a token")
@@ -152,6 +190,7 @@ def lifecycle(port, source):
     refused(live)
     need(ref.pg_state(CID) == original and ref.pg_counts(CID)["users"] == 2, "lifecycle crossed accounts")
     need(ref.pg_counts(CID)["sessions"] == 0, "raw stock sessions present")
+    interrupt(port, taken)
 
 
 def main():
@@ -172,6 +211,7 @@ def main():
         result = candidate.check_candidate(ROOT / "client.tar.gz", ROOT, server, port, CID, source)
         print("Original CLI completed sync and isolation checks", flush=True)
         lifecycle(port, source)
+        lost_settings(port, source)
         result.update(head=os.environ["GITHUB_SHA"], server_sha256=ref.sha(CANDIDATE.read_bytes()),
                       pool_limit=100, lifecycle=True, scoped_inserts=True)
     # The default writer must work without the role settings of the scoped one.
