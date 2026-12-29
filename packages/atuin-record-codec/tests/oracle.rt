@@ -19,6 +19,7 @@ fn large_page()->io::Result<()> {
 }
 
 fn main()->io::Result<()> {
+    mysql_projection_checks::check();
     let args:Vec<String>=std::env::args().collect();
     if args.len()==2 && args[1].as_str()=="page100" {return large_page();}
     assert_eq!(args.len(),1);

@@ -1,0 +1,8 @@
+#![dialect(Rust)]
+
+use mysql_projection_checks::check;
+
+fn main() {
+    check();
+    println!("Synthetic MySQL projection fixture passed");
+}
