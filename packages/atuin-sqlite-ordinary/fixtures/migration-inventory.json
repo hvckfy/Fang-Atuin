@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "scope": "Only three selected ordinary store migrations. Full stock SQLite schema, SQLx migration ledger, final cleanup/authority and application readiness are deliberately outside this fixture.",
+  "upstream": {
+    "repository": "atuinsh/atuin",
+    "revision": "d57805f70157da858c3d7fb6644315cc7720f1dc",
+    "tag": "v18.29.0",
+    "licenseGit": "d3c903dd6dd194bee0250fad5272c4651659e15f",
+    "sqlx": "0.9.1",
+    "lockGit": "7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c",
+    "querySource": {
+      "path": "crates/atuin-server/src/db/mod.rs",
+      "git": "c29f034b780a831019d83cb47a980c10fc7bf4f1",
+      "constantLines": [
+        [
+          200,
+          202
+        ],
+        [
+          203,
+          205
+        ],
+        [
+          206,
+          207
+        ]
+      ],
+      "typedOrdinaryLines": [
+        [
+          409,
+          431
+        ],
+        [
+          437,
+          455
+        ],
+        [
+          461,
+          462
+        ]
+      ]
+    }
+  },
+  "files": [
+    {
+      "upstreamPath": "crates/atuin-server/src/db/sqlite/migrations/20231203124112_create-store.sql",
+      "localPath": "fixtures/migrations/20231203124112_create-store.sql",
+      "git": "ca19ed62427708754cdee6882d230a9417ca6c7f",
+      "bytes": 969,
+      "sha256": "544b975a3159a84ae5ea99e6bdc1c35c0e830eca83baf47445a4029bbc7fa0db",
+      "spans": [
+        {
+          "start": 0,
+          "end": 899,
+          "sha256": "9f1429cb74487bdc22d34d6cc66750222fead46a5ab6f1c32d4ae7494ec1cfe4",
+          "nativeConstant": "STORE_TABLE"
+        },
+        {
+          "start": 901,
+          "end": 967,
+          "sha256": "686ee81d16be3547b0d23f7ed308c48bc0ca6ee481de8386a9bd5894381c6b37",
+          "nativeConstant": "STORE_INDEX"
+        }
+      ]
+    },
+    {
+      "upstreamPath": "crates/atuin-server/src/db/sqlite/migrations/20240702094825_create-store-idx-cache.sql",
+      "localPath": "fixtures/migrations/20240702094825_create-store-idx-cache.sql",
+      "git": "cd54cb18920bf37fed2bf06ec04a20a95c76151c",
+      "bytes": 213,
+      "sha256": "12d242494a04895b3fd4ae659d5da09b1aa1d5176eba9d2a568c9522d169c867",
+      "spans": [
+        {
+          "start": 0,
+          "end": 130,
+          "sha256": "04c885ef04d5e6dbfb5eb8b008b01582ce22fe195b35d478013d7f56a3afd653",
+          "nativeConstant": "CACHE_TABLE"
+        },
+        {
+          "start": 132,
+          "end": 212,
+          "sha256": "45dfda7b1b0085353658b17bbf51c9c62b724cfbd7e79e81ab770227ef29c39b",
+          "nativeConstant": "CACHE_INDEX"
+        }
+      ]
+    },
+    {
+      "upstreamPath": "crates/atuin-server/src/db/sqlite/migrations/20260827000000_drop-store-idx-cache.sql",
+      "localPath": "fixtures/migrations/20260827000000_drop-store-idx-cache.sql",
+      "git": "b0ddaca4e1b20a3b81708457f0bf38d989c21908",
+      "bytes": 38,
+      "sha256": "bd87d3fd9ce5e9f1e544afa9fd1ccfdb8019aa851fe078230651d3396e53dac0",
+      "spans": [
+        {
+          "start": 0,
+          "end": 37,
+          "sha256": "36c865913249893a116797a5ac0314e2a7565fa51094facdeee7d62a608311cb",
+          "nativeConstant": "DROP_CACHE"
+        }
+      ]
+    }
+  ],
+  "limitations": "Spans are exact raw byte offsets, start inclusive and end exclusive; remaining bytes whitespace. Git blob and SHA-256 are provenance identities, not SQLx SHA-384 ledger entries. No migration ledger is created and no generic splitter is present."
+}

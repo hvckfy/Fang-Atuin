@@ -1,0 +1,243 @@
+#![dialect(Rust)]
+
+// Ordinary disposable SQLite fixture only; no service, authentication or
+// production database. The selected SQL literals reproduce exact pinned Atuin
+// v18.29.0 migration byte spans; see fixtures/migration-inventory.json
+// and LICENSE-ATUIN-MIGRATIONS. No dynamic SQL or generic migration splitter.
+
+use fang_sqlite::{Connection, Transaction, Value};
+use std::fs::File;
+
+const STORE_TABLE: &str = "create table store (\n\tid text primary key,            -- remember to use uuidv7 for happy indices <3\n  client_id text not null,        -- I am too uncomfortable with the idea of a client-generated primary key, even though it's fine mathematically\n\thost text not null,             -- a unique identifier for the host\n\tidx bigint not null,       -- the index of the record in this store, identified by (host, tag)\n\ttimestamp bigint not null,      -- not a timestamp type, as those do not have nanosecond precision\n\tversion text not null,\n\ttag text not null,              -- what is this? history, kv, whatever. Remember clients get a log per tag per host\n\tdata text not null,            -- store the actual history data, encrypted. I don't wanna know!\n\tcek text not null,            \n\n\tuser_id bigint not null,        -- allow multiple users\n\tcreated_at timestamp not null default current_timestamp\n);";
+const STORE_INDEX: &str = "create unique index record_uniq ON store(user_id, host, tag, idx);";
+const CACHE_TABLE: &str = "create table store_idx_cache(\n  id integer primary key autoincrement, \n  user_id bigint,\n\n  host uuid,\n  tag text,\n  idx bigint\n);";
+const CACHE_INDEX: &str = "create unique index store_idx_cache_uniq on store_idx_cache(user_id, host, tag);";
+const DROP_CACHE: &str = "drop table if exists store_idx_cache;";
+
+const INSERT: &str = "INSERT INTO store (id, client_id, host, idx, timestamp, version, tag, data, cek, user_id)\n        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
+const NEXT: &str = "SELECT client_id, host, idx, timestamp, version, tag, data, cek FROM store\n        WHERE user_id = ? AND tag = ? AND host = ? AND idx >= ? ORDER BY idx ASC LIMIT ?";
+const STATUS: &str = "SELECT host, tag, MAX(idx) AS idx FROM store WHERE user_id = ? GROUP BY host, tag";
+const SNAPSHOT: &str = "SELECT id, client_id, host, idx, timestamp, version, tag, data, cek, user_id, CAST(created_at AS TEXT), typeof(id), length(id), typeof(client_id), length(client_id), typeof(host), length(host) FROM store ORDER BY host, tag, idx";
+const CATALOG: &str = "SELECT COUNT(*) FROM sqlite_master WHERE type = ? AND name = ?";
+
+const FIXTURE_ID: i64 = 7;
+
+struct Sample {
+    server: u8,
+    client: u8,
+    host: u8,
+    idx: i64,
+    timestamp: i64,
+    tag: &'static str,
+    data: &'static str,
+    cek: &'static str,
+}
+
+fn sample(server: u8, client: u8, host: u8, idx: i64,
+    tag: &'static str, data: &'static str, cek: &'static str) -> Sample {
+    Sample { server, client, host, idx, timestamp: 9007199254740993 + idx,
+        tag, data, cek }
+}
+
+// Fixed synthetic UUID-shaped bytes. This fixture does not test UUID generation.
+fn uuid_bytes(marker: u8) -> Vec<u8> {
+    let mut bytes=vec![0u8;16];
+    bytes[6]=0x70;
+    bytes[8]=0x80;
+    bytes[15]=marker;
+    bytes
+}
+fn uuid(marker: u8) -> Value { Value::Blob(uuid_bytes(marker)) }
+fn text(value: &str) -> Value { Value::Text(String::from(value)) }
+
+fn integer(value: &Value) -> i64 {
+    match value {
+        Value::Integer(n) => *n,
+        _ => panic!("wrong ordinary integer"),
+    }
+}
+fn string(value: &Value) -> &str {
+    match value {
+        Value::Text(s) => s.as_str(),
+        _ => panic!("wrong ordinary text"),
+    }
+}
+fn bytes(value: &Value) -> &[u8] {
+    match value {
+        Value::Blob(b) => b.as_slice(),
+        _ => panic!("wrong ordinary UUID storage"),
+    }
+}
+
+fn insert_values(s: &Sample) -> Vec<Value> {
+    vec![uuid(s.server), uuid(s.client), uuid(s.host), Value::Integer(s.idx),
+        Value::Integer(s.timestamp), text("v1"), text(s.tag), text(s.data),
+        text(s.cek), Value::Integer(FIXTURE_ID)]
+}
+fn page_values(s: &Sample) -> Vec<Value> {
+    vec![uuid(s.client), uuid(s.host), Value::Integer(s.idx),
+        Value::Integer(s.timestamp), text("v1"), text(s.tag), text(s.data), text(s.cek)]
+}
+fn insert(tx: &mut Transaction<'_>, s: &Sample) {
+    let values=insert_values(s);
+    tx.execute(INSERT, &values).unwrap();
+}
+
+fn apply(db: &mut Connection, statements: &[&str]) {
+    let mut tx=db.transaction().unwrap();
+    for sql in statements { tx.execute(*sql, &[]).unwrap(); }
+    tx.commit().unwrap();
+}
+
+fn catalogue_count(db: &mut Connection, kind: &str, name: &str) -> i64 {
+    let rows=db.query(CATALOG, &[text(kind), text(name)]).unwrap();
+    assert_eq!(rows.len(),1);
+    assert_eq!(rows[0].len(),1);
+    integer(&rows[0][0])
+}
+
+fn snapshot(db: &mut Connection, samples: &[Sample]) -> Vec<Vec<Value>> {
+    let rows=db.query(SNAPSHOT, &[]).unwrap();
+    assert_eq!(rows.len(),samples.len());
+    for i in 0..rows.len() {
+        let row=&rows[i];
+        assert_eq!(row.len(),17);
+        let expected=insert_values(&samples[i]);
+        for j in 0..10 { assert_eq!(row[j],expected[j]); }
+        // The database default is observed, not compared to the other arm's clock.
+        assert!(!string(&row[10]).is_empty());
+        for j in [11usize,13,15] {
+            assert_eq!(row[j],text("blob"));
+            assert_eq!(row[j+1],Value::Integer(16));
+        }
+    }
+    rows
+}
+
+fn emit_record(label: &str, row: &[Value]) {
+    let client=bytes(&row[0]);
+    let host=bytes(&row[1]);
+    assert_eq!(client.len(),16);
+    assert_eq!(host.len(),16);
+    println!("ROW {} {} {} {} {} {} {} {} {}", label, client[15], host[15],
+        integer(&row[2]), integer(&row[3]), string(&row[4]), string(&row[5]),
+        string(&row[6]), string(&row[7]));
+}
+fn page(db: &mut Connection, samples: &[Sample], label: &str, host: u8,
+    tag: &str, start: i64, limit: i64, indices: &[usize]) {
+    let rows=db.query(NEXT, &[Value::Integer(FIXTURE_ID), text(tag), uuid(host),
+        Value::Integer(start), Value::Integer(limit)]).unwrap();
+    assert_eq!(rows.len(),indices.len());
+    println!("PAGE {} {}",label,rows.len());
+    for i in 0..rows.len() {
+        assert_eq!(rows[i],page_values(&samples[indices[i]]));
+        emit_record(label,&rows[i]);
+    }
+}
+fn status_point(rows: &[Vec<Value>], host: u8, tag: &str, maximum: i64) {
+    let expected=vec![uuid(host),text(tag),Value::Integer(maximum)];
+    let mut found=false;
+    for row in rows {
+        if row == &expected {
+            assert!(!found);
+            found=true;
+            let stored_host=bytes(&row[0]);
+            assert_eq!(stored_host.len(),16);
+            println!("SERIES {} {} {}",stored_host[15],string(&row[1]),integer(&row[2]));
+        }
+    }
+    assert!(found);
+}
+
+fn main() {
+    // The future hosted caller must create and own a disposable private directory.
+    // Exclusively create a previously absent file; never open a supplied database.
+    let mut args=std::env::args();
+    let _program=args.next().unwrap();
+    let path=args.next().unwrap();
+    assert!(args.next().is_none());
+    drop(File::create_new(path.as_str()).unwrap());
+    let mut db=Connection::file(path.as_str(),20).unwrap();
+    // Read the actual engine through this fixture's own connection.
+    let engine=db.query("SELECT sqlite_version(), sqlite_source_id()", &[]).unwrap();
+    assert_eq!(engine.len(),1);
+    assert_eq!(engine[0].len(),2);
+    println!("SQLITE_ENGINE {}|{}",string(&engine[0][0]),string(&engine[0][1]));
+    let samples=vec![
+        sample(1,11,21,0,"alpha","d0","k0"),
+        sample(2,12,21,2,"alpha","d2","k2"),
+        sample(3,13,21,4,"alpha","d4","k4"),
+        sample(4,14,21,1,"beta","b1","kb1"),
+        sample(5,15,22,3,"alpha","c3","kc3"),
+    ];
+
+    println!("ORDINARY_SQLITE_V1");
+    apply(&mut db,&[STORE_TABLE,STORE_INDEX]);
+    let store=catalogue_count(&mut db,"table","store");
+    let index=catalogue_count(&mut db,"index","record_uniq");
+    assert_eq!(store,1);
+    assert_eq!(index,1);
+    println!("SCHEMA initial {} {}",store,index);
+    {
+        let mut tx=db.transaction().unwrap();
+        for s in &samples { insert(&mut tx,s); }
+        tx.commit().unwrap();
+    }
+    let before=snapshot(&mut db,&samples);
+
+    // All values are valid ordinary synthetic records. The stock targetless
+    // conflict no-op retains the first row for either unique-key conflict.
+    {
+        let mut tx=db.transaction().unwrap();
+        insert(&mut tx,&sample(6,16,21,2,"alpha","other","other"));
+        insert(&mut tx,&sample(1,17,22,8,"beta","other","other"));
+        tx.commit().unwrap();
+    }
+    assert_eq!(snapshot(&mut db,&samples),before);
+    {
+        let mut tx=db.transaction().unwrap();
+        insert(&mut tx,&sample(7,18,21,9,"beta","rollback","rollback"));
+        tx.rollback().unwrap();
+    }
+    assert_eq!(snapshot(&mut db,&samples),before);
+
+    // Separate selected ordinary historical cache transition; this is not a
+    // complete stock migration history, and no SQLx ledger is created.
+    apply(&mut db,&[CACHE_TABLE,CACHE_INDEX]);
+    let cache=catalogue_count(&mut db,"table","store_idx_cache");
+    let cache_index=catalogue_count(&mut db,"index","store_idx_cache_uniq");
+    assert_eq!(cache,1);
+    assert_eq!(cache_index,1);
+    println!("SCHEMA cache {} {}",cache,cache_index);
+    assert_eq!(snapshot(&mut db,&samples),before);
+    apply(&mut db,&[DROP_CACHE]);
+    let removed=catalogue_count(&mut db,"table","store_idx_cache");
+    let removed_index=catalogue_count(&mut db,"index","store_idx_cache_uniq");
+    assert_eq!(removed,0);
+    assert_eq!(removed_index,0);
+    println!("SCHEMA dropped {} {}",removed,removed_index);
+    assert_eq!(snapshot(&mut db,&samples),before);
+
+    drop(db);
+    let mut reopened=Connection::file(path.as_str(),20).unwrap();
+    let after=snapshot(&mut reopened,&samples);
+    assert_eq!(after,before);
+    assert_eq!(catalogue_count(&mut reopened,"table","store"),1);
+    assert_eq!(catalogue_count(&mut reopened,"index","record_uniq"),1);
+    assert_eq!(catalogue_count(&mut reopened,"table","store_idx_cache"),0);
+    println!("STORAGE {} {}",after.len(),after.len()*3);
+    page(&mut reopened,&samples,"inclusive",21,"alpha",2,2,&[1,2]);
+    page(&mut reopened,&samples,"limit",21,"alpha",0,1,&[0]);
+    page(&mut reopened,&samples,"beta",21,"beta",0,2,&[3]);
+    page(&mut reopened,&samples,"other",22,"alpha",0,2,&[4]);
+    page(&mut reopened,&samples,"empty",21,"alpha",5,2,&[]);
+    let status=reopened.query(STATUS,&[Value::Integer(FIXTURE_ID)]).unwrap();
+    assert_eq!(status.len(),3);
+    println!("STATUS {}",status.len());
+    status_point(&status,21,"alpha",4);
+    status_point(&status,21,"beta",1);
+    status_point(&status,22,"alpha",3);
+    println!("REOPEN {} 1",after.len());
+    drop(reopened);
+    println!("ORDINARY_SQLITE_COMPLETE");
+}
