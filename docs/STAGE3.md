@@ -221,3 +221,31 @@ and both affect this service:
   records cost about 400 clock system calls in the PostgreSQL driver.
 
 The page encoder now also scans each text field once instead of twice.
+
+### Refused requests keep their session
+
+A refusal, such as an unknown token or name, used to drop the leased
+PostgreSQL session. The next request then paid for a new TLS connection and
+a SCRAM login, and a client without an account could cause that every time.
+The service now returns the session whatever the answer is, and rolls back
+an open transaction first.
+
+The state of the session decides, not the answer. The driver closes a
+session after a transport, protocol, prepared read or commit failure, and
+the pool takes back only an idle one. A failed session therefore still fails
+one request and is never reused. Operations on the strict path reset the
+session before its reuse, as before.
+
+On a separate Linux x86_64 machine, one client sent 400 requests with an
+unknown token over one connection, three times for each server. Every
+request got the same 403. Medians of the three repetitions, not a hosted
+result:
+
+| Server | New PostgreSQL sessions | P50 ms | Service CPU µs/request | PostgreSQL CPU µs/request |
+|---|---:|---:|---:|---:|
+| 3c6649d | 399 | 6.60 | 1800 | 6636 |
+| This change | 0 | 0.29 | 100 | 55 |
+
+The [client fixture](../fixtures/upstream-client-reference/integration.py)
+compares the PostgreSQL sessions before and after refusals with both
+writers, and terminates sessions to show that none of them is reused.

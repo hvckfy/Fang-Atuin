@@ -66,6 +66,8 @@ The [Fang revision update](STAGE3.md#fang-3ff181b7-repeat) retains the v18.29.0 
 
 The service caches one prepared statement per registered read on each physical connection: four exact account lookups, two bounded sync reads and their two confirmations of an empty result. Session validity and credential data are never cached. A page or status request [checks the session in the statement that reads the records](STAGE3.md#session-checks-inside-the-statements). Every other account request checks it again in PostgreSQL after taking the account lock, and a scoped upload does so inside its transaction. The transaction-based reader remains a reference for equivalence.
 
+A refused request [returns its PostgreSQL session to the pool](STAGE3.md#refused-requests-keep-their-session). It does not change a status code or skip a check.
+
 The [mounted health checks](../tests/path-prefix/README.md#unified-command) run without a sync directory. They cover health and fallback responses only. Client authentication and sync use the separate [PostgreSQL integration fixture](../fixtures/upstream-client-reference/integration.py).
 
 The [optimized sync path](STAGE3.md#session-checks-inside-the-statements) retains the session check of every request, the same status codes, the complete-page limit and the same duplicate policy.
