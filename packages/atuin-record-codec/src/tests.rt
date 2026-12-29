@@ -363,4 +363,104 @@ fn page_matches_nested_writer_including_exact_escaped_limit() {
                 b"v1".to_vec(),b"history".to_vec(),data,b"key".to_vec()).unwrap());
         }
     }
+    page_matches_json_buffer_profiles();
+}
+
+// Test-only actual typed application alternative; no handwritten JSON
+// fragments and no production replacement. Match the owned PageWriter's
+// record admission, UUID conversion and complete document capacity hint.
+fn buffer_reference_encode<C: UuidCodec>(records: &[Record], codec: &C,
+    limit: RecordDocumentLimit) -> Result<Vec<u8>, Error> {
+    if !policy::record_count(records.len()) { return Err(Error::BatchLimit); }
+    let limits = limit.fang_limits()?;
+    let mut estimate = 2usize;
+    for row in records {
+        estimate += 256 + row.version().len() + row.tag().len()
+            + row.ciphertext().len() + row.content_key().len();
+    }
+    let mut out = fang::JsonBuffer::with_capacity(limits, estimate.min(limits.max_bytes()))
+        .array(None).map_err(|_| Error::OutputLimit)?;
+    for row in records {
+        let id = codec.encode(row.id()).ok_or(Error::UuidAdapter)?;
+        let host = codec.encode(row.host()).ok_or(Error::UuidAdapter)?;
+        out = out.object(None).map_err(|_| Error::OutputLimit)?;
+        out = out.string(Some("id"), &id).map_err(|_| Error::OutputLimit)?;
+        out = out.integer(Some("idx"), row.idx()).map_err(|_| Error::OutputLimit)?;
+        out = out.object(Some("host")).map_err(|_| Error::OutputLimit)?;
+        out = out.string(Some("id"), &host).map_err(|_| Error::OutputLimit)?;
+        out = out.string(Some("name"), b"").map_err(|_| Error::OutputLimit)?;
+        out = out.end().map_err(|_| Error::OutputLimit)?;
+        out = out.integer(Some("timestamp"), row.timestamp()).map_err(|_| Error::OutputLimit)?;
+        out = out.string(Some("version"), row.version()).map_err(|_| Error::OutputLimit)?;
+        out = out.string(Some("tag"), row.tag()).map_err(|_| Error::OutputLimit)?;
+        out = out.object(Some("data")).map_err(|_| Error::OutputLimit)?;
+        out = out.string(Some("data"), row.ciphertext()).map_err(|_| Error::OutputLimit)?;
+        out = out.string(Some("content_encryption_key"), row.content_key())
+            .map_err(|_| Error::OutputLimit)?;
+        out = out.end().map_err(|_| Error::OutputLimit)?;
+        out = out.end().map_err(|_| Error::OutputLimit)?;
+    }
+    out.end().map_err(|_| Error::OutputLimit)?.finish().map_err(|_| Error::OutputLimit)
+}
+
+fn buffer_profile_records(count: usize, escaped: bool) -> Vec<Record> {
+    let mut rows = Vec::new();
+    for i in 0..count {
+        // Equal pre-escape byte lengths across the two profiles. All
+        // values are synthetic, already admitted by the actual Record.
+        let mut data = if escaped { b"\\\"\n\t\x01\x7f\xc3\xa9".to_vec() }
+            else { b"abcdefgh".to_vec() };
+        data.resize(750, b'x');
+        data[749] = b'a' + (i % 26) as u8;
+        let version = if escaped { b"v\"\xc3\xa9".to_vec() } else { b"v123".to_vec() };
+        let tag = if escaped { b"t\\\t".to_vec() } else { b"tag".to_vec() };
+        let envelope = if i % 2 == 0 { Vec::new() } else { b"fixture".to_vec() };
+        rows.push(Record::from_parts(identity((i + 1) as u8),
+            if i == 0 { i64::MAX } else { i as i64 },
+            identity(200), if i == 0 { 0 } else { i64::MAX },
+            version, tag, data, envelope).unwrap());
+    }
+    rows
+}
+
+fn page_matches_json_buffer_profiles() {
+    let codec = FangUuidCodec;
+    let large = RecordDocumentLimit::new(MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+    let standard = RecordDocumentLimit::new(MAX_DOCUMENT_BYTES).unwrap();
+    let empty = RecordDocumentLimit::new(2).unwrap();
+
+    // Independent literal byte control for one record whose text fields
+    // are empty. No value or expected spelling comes from the writers.
+    let tiny = [Record::from_parts(identity(1), 0, identity(2), i64::MAX,
+        Vec::new(), Vec::new(), Vec::new(), Vec::new()).unwrap()];
+    let expected = b"[{\"id\":\"00000000-0000-0000-0000-000000000001\",\"idx\":0,\"host\":{\"id\":\"00000000-0000-0000-0000-000000000002\",\"name\":\"\"},\"timestamp\":9223372036854775807,\"version\":\"\",\"tag\":\"\",\"data\":{\"data\":\"\",\"content_encryption_key\":\"\"}}]";
+    assert_eq!(buffer_reference_encode(&tiny, &codec, standard).unwrap().as_slice(), expected);
+    assert_eq!(encode_with_limit(&tiny, &codec, standard).unwrap().as_slice(), expected);
+    assert_eq!(buffer_reference_encode(&[], &codec, empty).unwrap().as_slice(), b"[]");
+    assert_eq!(encode_with_limit(&[], &codec, empty).unwrap().as_slice(), b"[]");
+
+    // Four nonempty cells: 1 and 100 actual typed records, each with
+    // plain or escaped UTF-8 fields. The zero control is shared.
+    for escaped in [false, true] {
+        for count in [1usize, 100] {
+            let rows = buffer_profile_records(count, escaped);
+            let expected = reference_encode(&rows, &codec, large.fang_limits().unwrap()).unwrap();
+            let exact = RecordDocumentLimit::new(expected.len()).unwrap();
+            let short = RecordDocumentLimit::new(expected.len() - 1).unwrap();
+            assert_eq!(encode_with_limit(&rows, &codec, large).unwrap(), expected);
+            assert_eq!(buffer_reference_encode(&rows, &codec, large).unwrap(), expected);
+            assert_eq!(encode_with_limit(&rows, &codec, exact).unwrap(), expected);
+            assert_eq!(buffer_reference_encode(&rows, &codec, exact).unwrap(), expected);
+            assert_eq!(encode_with_limit(&rows, &codec, short), Err(Error::OutputLimit));
+            assert_eq!(buffer_reference_encode(&rows, &codec, short), Err(Error::OutputLimit));
+            if count == 1 {
+                assert_eq!(encode_with_limit(&rows, &codec, standard).unwrap(), expected);
+                assert_eq!(buffer_reference_encode(&rows, &codec, standard).unwrap(), expected);
+            } else {
+                assert!(expected.len() > MAX_DOCUMENT_BYTES);
+                assert_eq!(encode_with_limit(&rows, &codec, standard), Err(Error::OutputLimit));
+                assert_eq!(buffer_reference_encode(&rows, &codec, standard), Err(Error::OutputLimit));
+            }
+        }
+    }
 }
