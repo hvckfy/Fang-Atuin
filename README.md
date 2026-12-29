@@ -2,21 +2,35 @@
 
 An experimental, independent implementation of the Atuin sync server using the [Fang](https://github.com/hvckfy/Rattle-Fang) HTTP framework and Rattle.
 
-The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0), exact [source commit d57805f](https://github.com/atuinsh/atuin/commit/d57805f70157da858c3d7fb6644315cc7720f1dc). The goal is to preserve the unchanged upstream client protocol and existing database semantics, then measure comparable server workloads. The project is not yet a replacement for Atuin and is not affiliated with upstream.
+The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0), exact [source commit d57805f](https://github.com/atuinsh/atuin/commit/d57805f70157da858c3d7fb6644315cc7720f1dc). The goal is to preserve the unchanged upstream client protocol and existing database semantics.
+
+**Not production ready.** Fang-Atuin synchronizes the unmodified official client through PostgreSQL, but does not implement every feature of the original server. It is not yet a replacement for Atuin and is not affiliated with upstream.
+
+## Comparison with Atuin 18.29.0
+
+On one separate Linux machine, Fang-Atuin serves downloads with about 1.5 times the throughput of the original server and a lower P99. Upload throughput and P99 are equal. The server uses less CPU and memory on all three workloads. Mixed load depends on the writer: the opt-in scoped writer is faster than the original server by an amount that varies between runs, and the default writer is about 10% slower.
+
+| Load | RPS | P99 ms | Server CPU µs/op | Peak RSS MiB | RPS change, scoped writer | RPS change, default writer |
+|---|---:|---:|---:|---:|---:|---:|
+| Download, 100 records | 2398 → 3737 | 2.61 → 1.87 | 728 → 432 | 37.9 → 14.0 | +54.6%, +50.9% | +54.8% |
+| Mixed | 1252 → 1437 | 8.13 → 7.65 | 612 → 394 | 37.8 → 14.1 | +13.8%, +4.5% | **−9.6%** |
+| Upload, 1 record | 719 → 728 | 9.58 → 9.57 | 537 → 411 | 36.5 → 12.3 | no clear difference | no clear difference |
+
+Cells show Atuin → Fang-Atuin, the medians of six paired trials with the scoped writer. The last two columns are mean paired changes. The scoped writer has two values because a second run of four pairs repeated it next to the default writer. The difference in mixed P99 is not clear in either run.
+
+- **Conditions.** Release builds of both servers, PostgreSQL 17.6 over TLS, four clients, two virtual CPUs for the server, no errors. These are not hosted results: the [hosted comparison](https://github.com/hvckfy/Fang-Atuin/actions/runs/52423002735) is pending.
+- **Writer.** The scoped writer needs `FANG_ATUIN_SCOPED_INSERTS=1` and a [dedicated database role](docs/STAGE3.md#optional-scoped-upload-experiment). Without the setting, PostgreSQL uses about 50% more CPU on uploads and 35% more on mixed load than with the original server. [Both writers](benchmarks/atuin-18.29.0-separate-machine/README.md#writers) are compared in detail.
+- **Scope.** This compares two servers, not two frameworks. Part of the download gain comes from fewer SQL statements.
+
+[Method, intervals and limits](benchmarks/atuin-18.29.0-separate-machine/README.md) | [trials](benchmarks/atuin-18.29.0-separate-machine/trials.csv) | [writer trials](benchmarks/atuin-18.29.0-separate-machine/write-mode-trials.csv) | [latency samples](benchmarks/atuin-18.29.0-separate-machine/latency-samples.zip) | [environment](benchmarks/atuin-18.29.0-separate-machine/environment.json)
+
+## Documentation
+
+[Plan](PLAN.md) | [Engineering rules](AGENTS.md) | [Contributing](CONTRIBUTING.md) | [Protocol inventory](docs/PROTOCOL.md) | [Compatibility contract and fixture design](docs/COMPATIBILITY.md) | [PostgreSQL setup](docs/STAGE3.md) | [Benchmarks](benchmarks/README.md)
+
+The five implementation stages are tracked in the plan. Benchmarks are deliberately milestone-only: stage 1 health calibration, stage 3 real PostgreSQL sync, and stage 5 final parity. Routine CI verifies changed behavior without benchmark runs.
 
 ## Stage 3 PostgreSQL sync
-
-The service [checks the session inside each page, status and upload statement](docs/STAGE3.md#session-checks-inside-the-statements) and is a [release build](docs/STAGE3.md#release-build).
-
-The service, the independent packages and the legacy fixture use one [Fang revision](docs/STAGE3.md#fang-3ff181b7-repeat). It follows the [64b34403 repeat](docs/STAGE3.md#fang-64b34403-repeat).
-
-The [single-statement read candidate](docs/STAGE3.md#single-statement-sync-reads) targets page and index costs on the same Fang revision as the previous repeat.
-
-The [PostgreSQL optimization experiment](docs/STAGE3.md#postgresql-driver-comparison) keeps the client, database, transaction checks and workload fixed.
-
-The [mount-prefix checks](tests/path-prefix/README.md#unified-command) exercise the same binary in health mode. Only the server links the existing TLS and password imports.
-
-[Sync optimization and repeat methodology](docs/STAGE3.md#sync-optimization-repeat) tracks the follow-up to the original run.
 
 One executable, `//:fang_atuin`, supports the original health entry point and
 a loopback sync profile selected by `FANG_ATUIN_SYNC_DIR`. See [the fresh PostgreSQL 17.6 setup](docs/STAGE3.md) and
@@ -25,10 +39,29 @@ It uses a private session digest table, 30-day expiry, a 64-session account
 limit, and single-instance serialization of credential changes and sync.
 It does not implement the complete A3 administrative schema or support
 production databases. See [protocol differences](docs/PROTOCOL.md).
+
+The service [checks the session inside each page, status and upload statement](docs/STAGE3.md#session-checks-inside-the-statements) and is a [release build](docs/STAGE3.md#release-build).
+
+The service, the independent packages and the legacy fixture use one [Fang revision](docs/STAGE3.md#fang-3ff181b7-repeat), 3ff181b7.
+
 [Hosted acceptance](https://github.com/hvckfy/Fang-Atuin/actions/runs/52232371509)
-passed with the official 18.29.0 client. The
-[first measured comparison](benchmarks/stage3-52232371509/README.md)
-showed lower throughput and higher server CPU and RSS than upstream.
+passed with the official 18.29.0 client on revision 9710a5e. The
+[Stage 3 client assertions](fixtures/upstream-client-reference/candidate.py)
+require disposable accounts and PostgreSQL.
+
+The [mount-prefix checks](tests/path-prefix/README.md#unified-command) exercise the same binary in health mode. Only the server links the existing TLS and password imports.
+
+### Earlier measurements and experiments
+
+- The [first hosted comparison](benchmarks/stage3-52232371509/README.md) measured a development build of 9710a5e. That build had lower throughput and higher server CPU and RSS than upstream.
+- [Sync optimization and repeat methodology](docs/STAGE3.md#sync-optimization-repeat) tracks the follow-up to that run.
+- The [PostgreSQL optimization experiment](docs/STAGE3.md#postgresql-driver-comparison) keeps the client, database, transaction checks and workload fixed.
+- The [single-statement read experiment](docs/STAGE3.md#single-statement-sync-reads) targets page and index costs. The session checks inside the statements replace its queries.
+- [Sync tuning and diagnostics](docs/STAGE3.md#application-only-sync-experiment) cover single-pass upload decoding, strict batched writes and page formatting.
+- The [64b34403 repeat](docs/STAGE3.md#fang-64b34403-repeat) isolates a dependency update.
+- The [optional scoped upload experiment](docs/STAGE3.md#optional-scoped-upload-experiment) uses Fang's typed writer on a dedicated, preconfigured role. Strict reset is still the service default.
+
+The sections below record each stage at its own revision. Their statements about missing routes, dependency pins or a pending benchmark describe that revision, not the current server.
 
 ## Historical initial candidate
 
@@ -52,10 +85,6 @@ The [ordinary raw-wire witness inventory](tests/path-prefix/README.md) records t
 The merged [outer HTTP response envelope](src/http_response.rt) moves the existing fixed public version and X-Clacks fields into Fang's actual matched-route post layer and separate path-miss, method-miss and callback-error policies. A valid unmatched path returns the stock-shaped 404 body `404 not found` and `text/plain; charset=utf-8`; a method miss returns an empty 405 body and preserves Fang's own `Allow: GET, HEAD` (stock spelling `GET,HEAD`). GET health remains unchanged and HEAD still omits Content-Length on the pinned Fang transport. The fixed callback-error status and body are not replaced with fictional Atuin error JSON. Neither request values nor error labels are read or logged. A metadata collision discards or declines the draft instead of accepting duplicate/partial fields. Parser/transport rejects, CORS or module-specific replacement policies are outside this explicit profile. The optional authenticated startup executable uses this same root `application()` after the existing TLS/SCRAM PostgreSQL admission; it remains unprefixed and adds no data routes. Both existing provider-mode fixtures verify the shared health and 404/405 envelope with no pool, one lazy idle session and the 100-retained-session witness, including unchanged owner retirement, pool IDs, state and cooperative shutdown. Merged [#36](https://github.com/hvckfy/Fang-Atuin/pull/36), exact `0fcf3452d68751015d5b95a0c9255eb1ea72015c` at merge `858051f494ab42de558bf4601abce6a79f6289dc`, passed the [hosted root/prefix/command gate](https://github.com/hvckfy/Fang-Atuin/actions/runs/51709523160), [ordinary CI](https://github.com/hvckfy/Fang-Atuin/actions/runs/51709523202) and [both provider-mode authenticated PostgreSQL startup witness](https://github.com/hvckfy/Fang-Atuin/actions/runs/51709523226). These retain five prefix scalar contracts, eight dual-owner theorem defects and equivalent/restored native tests, plus native root/nested/miss/early/error/collision and command exchanges. Both listeners still register only GET/HEAD health. No second matcher, new capability/metric/auth/DB behavior, dependency/FFI or benchmark. This is finite historical HTTP evidence, not a separate formal proof of response framing or full stock compatibility.
 
 The example requires an existing compiler/source checkout at the pinned revision; the [hosted workflow](.github/workflows/ci.yml) is the authoritative reproducible setup. No production data, credentials or encryption keys should be supplied. Client-side encryption remains the responsibility of the upstream client.
-
-[Plan](PLAN.md) | [Engineering rules](AGENTS.md) | [Contributing](CONTRIBUTING.md) | [Protocol inventory](docs/PROTOCOL.md) | [Compatibility contract and fixture design](docs/COMPATIBILITY.md) | [Benchmark methodology](benchmarks/README.md)
-
-The five implementation stages are tracked in the plan. Benchmarks are deliberately milestone-only: stage 1 health calibration, stage 3 real PostgreSQL sync, and stage 5 final parity. Routine CI verifies changed behavior without benchmark runs.
 
 ## Stage 2: optional PostgreSQL schema snapshot
 
@@ -122,17 +151,3 @@ The optional [native A3 record-status owner](packages/atuin-protected-record-own
 ## License
 
 MIT. This independent project is informed by the protocol and source of upstream Atuin v18.29.0; upstream copyright and permission notice are retained in [LICENSE](LICENSE). Fang is an independently licensed Apache-2.0 dependency. No upstream Rust source is copied into this initial implementation.
-
-The [Stage 3 client assertions](fixtures/upstream-client-reference/candidate.py)
-require disposable accounts and PostgreSQL. See [the plan](PLAN.md).
-
-### Stage 3 application performance repeat
-
-[Sync tuning and diagnostics](docs/STAGE3.md#application-only-sync-experiment)
-cover single-pass upload decoding, strict batched writes and page formatting
-on the existing Fang revision. The comparison remains manually gated on
-hosted stock-client acceptance.
-
-The [optional scoped upload experiment](docs/STAGE3.md#optional-scoped-upload-experiment)
-uses Fang's typed writer on a dedicated, preconfigured fixture role.
-Strict reset is still the service default.

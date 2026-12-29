@@ -1,6 +1,16 @@
-# Health benchmark calibration
+# Benchmarks
 
-Only `GET /healthz` is comparable at the initial stage. Both processes return identical JSON/media type and Atuin protocol headers over HTTP/1.1. The original Atuin server must initialize a disposable SQLite database, whereas the candidate does not yet have a database. Health requests themselves do not access the database. Therefore process RSS includes different initialized functionality; it is **not** a production application or sync benchmark and must not be used to claim lower complete-service memory.
+| Measurement | Environment | Result |
+|---|---|---|
+| [Comparison with Atuin 18.29.0](atuin-18.29.0-separate-machine/README.md) | Separate Linux machine, release builds, not hosted | Faster downloads, equal upload throughput and P99, less server CPU and memory. Mixed load is faster with the scoped writer and slower with the default writer |
+| [Hosted comparison of the same revision](https://github.com/hvckfy/Fang-Atuin/actions/runs/52423002735) | GitHub-hosted runner | Pending |
+| [First hosted comparison](stage3-52232371509/README.md) | GitHub-hosted runner, development build of 9710a5e | Lower throughput than Atuin on every load |
+
+The sync comparisons use the [workload and method of stage 3](../docs/STAGE3.md#stage-3-measurement).
+
+## Health benchmark calibration
+
+Only `GET /healthz` is comparable at the initial stage. Both processes return identical JSON/media type and Atuin protocol headers over HTTP/1.1. The original Atuin server must initialize a disposable SQLite database, whereas the health-only mode of the candidate opens no database. Health requests themselves do not access the database. Therefore process RSS includes different initialized functionality; it is **not** a production application or sync benchmark and must not be used to claim lower complete-service memory.
 
 The [milestone-only workflow](../.github/workflows/health-benchmark.yml) runs only on explicit dispatch or when the maintainer deliberately adds the dedicated stage-1 label to the trusted #9 project branch. Ordinary opened/synchronized PRs and pushes never start it. Ordinary PR and push CI run proof/tests without benchmarking. It pins the official upstream Linux AMD64 v18.29.0 server archive and verifies its SHA-256; it is an approved CI-only comparison artifact. The [Fang benchmark client at the exact dependency revision](https://github.com/hvckfy/Rattle-Fang/blob/c5d498fbbc7fc35e201fe0165bd4201da0b2f571/benchmarks/client/main.go), distributed under its [Apache-2.0 license](https://github.com/hvckfy/Rattle-Fang/blob/c5d498fbbc7fc35e201fe0165bd4201da0b2f571/LICENSE), is adapted mechanically at reviewed source anchors to use the actual health endpoint, validate its media/body/protocol headers, and retain client CPU reporting for closed-loop runs. No load-generator retry, reused_connection mismatch or partial response is accepted. No original server or Go dependency enters the normal Fang-Atuin build.
 
@@ -8,4 +18,4 @@ Two server and two client vCPUs are pinned for both processes; Tokio worker coun
 
 Raw per-request latency, CPU, errors, connection counts and fixed-rate blocked/late/dial metrics are saved as JSON, together with a summary containing exact runner metadata and process memory. CPU uses Linux process ticks; it is coarse on short samples. Peak RSS is process high-water mark since startup; report separately from warm/after RSS. Invalid/rejected/missing requests, unequal queues, or probable load-generator saturation (>=90% client CPU or late P99 beyond one offered-rate interval) cannot be used for a comparative ranking. Fixed-rate cells require full latency, blocked, late and dial arrays, attained rate within +/-5% of the target and blocked P99 no larger than one offered interval; otherwise flag overload/noncomparable. Preserve partial attempts, subprocess timeout, stdout/stderr and parseable JSON, including observed (not rankable) throughput and latency when available. The client signal is a conservative warning, not proof it is never bottlenecked. Ordinary CI also runs small synthetic accounting controls and source-anchor checks without starting either server.
 
-The baseline binary is never downloaded/run on local machines or required by ordinary CI. Future sync workloads must reproduce the real database work and client semantics first.
+The baseline binary is never downloaded/run on local machines or required by ordinary CI. Sync workloads must reproduce the real database work and client semantics first.

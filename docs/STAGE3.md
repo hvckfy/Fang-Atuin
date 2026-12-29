@@ -1,6 +1,10 @@
 # PostgreSQL sync profile
 
-[Hosted client and benchmark results](../benchmarks/stage3-52232371509/README.md)
+[Comparison with Atuin 18.29.0](../benchmarks/atuin-18.29.0-separate-machine/README.md)
+on a separate machine, for the release build and both writers
+
+[First hosted client and benchmark results](../benchmarks/stage3-52232371509/README.md),
+for a development build of an earlier revision
 
 Use a fresh isolated PostgreSQL 17.6 instance. Do not point this build at
 a live server or existing account database. Run one loopback instance only.
@@ -171,6 +175,12 @@ Phase tracing now includes resets and driver elapsed nanoseconds through
 release. These diagnostics are disabled during the comparison. Compare
 against the strict control 9a19740 using the same paired workload.
 
+[Both writers](../benchmarks/atuin-18.29.0-separate-machine/README.md#writers)
+are measured against Atuin 18.29.0 on a separate machine. With the strict
+default, mixed throughput is about 10% lower than that of Atuin, and
+PostgreSQL uses about 50% more CPU on uploads. The scoped writer avoids
+both costs. Downloads do not depend on the setting.
+
 ### Session checks inside the statements
 
 A page request sent three statements: the session check, the same check
@@ -221,6 +231,11 @@ and both affect this service:
   records cost about 400 clock system calls in the PostgreSQL driver.
 
 The page encoder now also scans each text field once instead of twice.
+
+The [comparison with Atuin 18.29.0](../benchmarks/atuin-18.29.0-separate-machine/README.md)
+measures this revision on a separate machine. The
+[hosted comparison](https://github.com/hvckfy/Fang-Atuin/actions/runs/52423002735)
+of the same revision is pending.
 
 ### Refused requests keep their session
 
