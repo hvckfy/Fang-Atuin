@@ -118,6 +118,11 @@ remain separate work under [#5](https://github.com/hvckfy/Fang-Atuin/issues/5).
 Backend migration/SQLite/MySQL parity remains under
 [#6](https://github.com/hvckfy/Fang-Atuin/issues/6).
 
+The [ordinary HTTP metrics compatibility profile](../fixtures/http-metrics-profile/README.md)
+freezes the pinned stock metric families, matched-path label schema and
+synthetic cumulative-bucket expectations. This is source-only preparation;
+no recorder, exporter or listener is implemented, and no hosted observation result exists.
+
 The pinned Fang revision provides [cooperative wakeable shutdown](https://github.com/hvckfy/Rattle-Fang/blob/3ff181b7f5d45a7ae5ef292235bf886aa212ddbc/docs/DESIGN.md#wakeable-shutdown)
 and a public [dispatch-log hook](https://github.com/hvckfy/Rattle-Fang/blob/3ff181b7f5d45a7ae5ef292235bf886aa212ddbc/docs/DESIGN.md#structured-dispatch-logging).
 The former does not install a process signal handler or guarantee a hard
