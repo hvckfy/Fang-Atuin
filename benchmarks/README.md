@@ -3,7 +3,7 @@
 | Measurement | Environment | Result |
 |---|---|---|
 | [Comparison with Atuin 18.29.0](atuin-18.29.0-separate-machine/README.md) | Separate Linux machine, release builds, not hosted | Faster downloads, equal upload throughput and P99, less server CPU and memory. Mixed load is faster with the scoped writer and slower with the default writer |
-| [Hosted comparison of the same revision](https://github.com/hvckfy/Fang-Atuin/actions/runs/52423002735) | GitHub-hosted runner | Pending |
+| [Hosted release repeat](stage3-52423002735/README.md) | GitHub-hosted runner, release build of `8175d6b8`, four pairs | Download RPS +75.3%, mixed +19.1%, upload −8.9%; lower median server CPU/op and peak RSS on all three workloads |
 | [First hosted comparison](stage3-52232371509/README.md) | GitHub-hosted runner, development build of 9710a5e | Lower throughput than Atuin on every load |
 
 The sync comparisons use the [workload and method of stage 3](../docs/STAGE3.md#stage-3-measurement).

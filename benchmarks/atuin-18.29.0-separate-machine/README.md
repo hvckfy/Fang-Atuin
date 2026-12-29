@@ -2,7 +2,7 @@
 
 On one separate Linux x86_64 virtual machine, Fang-Atuin serves downloads faster than the original server and matches its upload throughput and P99. It uses less server CPU and memory on all three workloads. Mixed load depends on the [writer](#writers): with the opt-in scoped writer its throughput is higher, by an amount that varies between runs, and with the default writer it is about 10% lower.
 
-These are not GitHub-hosted results. The hosted comparison of the same revision, [run 52423002735](https://github.com/hvckfy/Fang-Atuin/actions/runs/52423002735), is pending. Do not mix values from the two environments.
+These are not GitHub-hosted results. The [hosted release repeat](../stage3-52423002735/README.md) at `8175d6b8` completed in [run 52423002735](https://github.com/hvckfy/Fang-Atuin/actions/runs/52423002735). Do not mix values from the two environments.
 
 ## Runs
 

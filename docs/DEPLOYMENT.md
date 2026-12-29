@@ -24,6 +24,24 @@ Current valid no-argument health invocations use the existing environment
 configuration; an operating-system bind failure is still possible. The
 health endpoint is not a database readiness probe.
 
+### Local health smoke test
+
+With Bazel 9.3.1 and `RATTLE_WORKSPACE` pointing to the Rattle sources at
+`3237c1496bb7566637d2bacf51c67d8c984d4e56`, run from the repository root in
+a fresh shell without sync-profile or listener environment overrides:
+
+```sh
+bazel build --override_module="rattle=$RATTLE_WORKSPACE" //:fang_atuin
+./bazel-bin/fang_atuin
+# In another terminal:
+curl --fail http://127.0.0.1:8888/healthz
+```
+
+This is a loopback health smoke test, not a PostgreSQL sync or database
+readiness check. The explicit `start` argument syntax below is not yet a
+live command. For the disposable PostgreSQL sync exercise, see
+[Stage 3](STAGE3.md).
+
 ## Test-only listener parser prerequisite
 
 The [upstream server CLI](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/bin/main.rs)
@@ -58,10 +76,12 @@ subset rather than complete upstream CLI parity.
 The [standalone native fixture](../src/listener_config_tests.rt) exercises
 defaults, boundaries, valid precedence, invalid environment despite an
 override, missing/duplicate/unknown command arguments, malformed input bytes
-and fixed diagnostics through the existing `//:health_test` target. This
-is source-only and has no current hosted acceptance evidence. It does not
-exercise the actual process argument adapter, listener address, HTTP response
-or sync dispatch.
+and fixed diagnostics through the existing `//:health_test` target. The
+[ordinary hosted health job](https://github.com/hvckfy/Fang-Atuin/actions/runs/52435080706/job/162204026455)
+completed successfully at exact candidate revision `f048b9ed`. Its green
+result does not identify each of the six test functions or 54 source cases
+separately. This remains a test-only prerequisite; it does not exercise the
+actual process argument adapter, listener address, HTTP response or sync dispatch.
 
 A separate reviewed integration must use the pinned byte-preserving
 [Rattle argument API](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/std/src/env.rt),
