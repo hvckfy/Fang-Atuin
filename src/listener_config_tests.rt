@@ -1,0 +1,78 @@
+#![dialect(Rust)]
+
+use super::listener_config::{selected_port, ListenerConfigError};
+
+fn refused(host: &[u8], port: &[u8], args: &[&[u8]], expected: ListenerConfigError) {
+    assert_eq!(selected_port(host, port, args), Err(expected));
+}
+
+#[test]
+fn existing_listener_environment_defaults_and_boundaries() {
+    assert_eq!(selected_port(b"", b"", &[]), Ok(8888));
+    assert_eq!(selected_port(b"127.0.0.1", b"", &[]), Ok(8888));
+    assert_eq!(selected_port(b"", b"18888", &[]), Ok(18888));
+    assert_eq!(selected_port(b"127.0.0.1", b"1", &[]), Ok(1));
+    assert_eq!(selected_port(b"127.0.0.1", b"65535", &[]), Ok(65535));
+}
+
+#[test]
+fn explicit_start_environment_and_port_precedence() {
+    assert_eq!(selected_port(b"", b"", &[b"start".as_slice()]), Ok(8888));
+    assert_eq!(selected_port(b"127.0.0.1", b"18888", &[b"start".as_slice()]), Ok(18888));
+    assert_eq!(selected_port(b"", b"18888", &[b"start".as_slice(), b"--host", b"127.0.0.1"]), Ok(18888));
+    assert_eq!(selected_port(b"", b"18888",
+        &[b"start".as_slice(), b"--host", b"127.0.0.1", b"--port", b"18889"]), Ok(18889));
+    assert_eq!(selected_port(b"127.0.0.1", b"18888",
+        &[b"start".as_slice(), b"-p", b"18889", b"--host", b"127.0.0.1"]), Ok(18889));
+    assert_eq!(selected_port(b"", b"", &[b"start".as_slice(), b"--port", b"1"]), Ok(1));
+    assert_eq!(selected_port(b"", b"", &[b"start".as_slice(), b"-p", b"65535"]), Ok(65535));
+}
+
+#[test]
+fn malformed_environment_is_not_hidden_by_valid_cli() {
+    for host in [b"0.0.0.0".as_slice(), b"localhost", b"127.0.0.2", b"127.0.0.1 ", b"\xff"] {
+        refused(host, b"18888", &[b"start".as_slice(), b"--host", b"127.0.0.1"], ListenerConfigError::UnsupportedHost);
+    }
+    for port in [b"08888".as_slice(), b"+8888", b"8888 ", b"999999", b"tcp://127.0.0.1:8888", b"\xff"] {
+        refused(b"", port, &[b"start".as_slice(), b"-p", b"18889"], ListenerConfigError::InvalidPort);
+    }
+    for port in [b"0".as_slice(), b"65536", b"99999"] {
+        refused(b"", port, &[b"start".as_slice(), b"--port", b"18889"], ListenerConfigError::PortOutOfRange);
+    }
+}
+
+#[test]
+fn explicit_start_refuses_missing_duplicate_or_unknown_arguments() {
+    refused(b"", b"", &[b"synthetic-command".as_slice()], ListenerConfigError::InvalidCommand);
+    refused(b"", b"", &[b"start".as_slice(), b"--unknown"], ListenerConfigError::InvalidCommand);
+    refused(b"", b"", &[b"start".as_slice(), b"--port"], ListenerConfigError::InvalidCommand);
+    refused(b"", b"", &[b"start".as_slice(), b"-p"], ListenerConfigError::InvalidCommand);
+    refused(b"", b"", &[b"start".as_slice(), b"--host"], ListenerConfigError::InvalidCommand);
+    refused(b"", b"", &[b"start".as_slice(), b"--port=18889"], ListenerConfigError::InvalidCommand);
+    refused(b"", b"", &[b"start".as_slice(), b"--host=127.0.0.1"], ListenerConfigError::InvalidCommand);
+    refused(b"", b"", &[b"start".as_slice(), b"--port", b"18889", b"-p", b"18889"], ListenerConfigError::InvalidCommand);
+    refused(b"", b"", &[b"start".as_slice(), b"--host", b"127.0.0.1", b"--host", b"127.0.0.1"], ListenerConfigError::InvalidCommand);
+    refused(b"", b"", &[b"start".as_slice(), b"-p", b"18889", b"--host", b"127.0.0.1", b"--port", b"18889"],
+        ListenerConfigError::InvalidCommand);
+}
+
+#[test]
+fn explicit_start_refuses_invalid_host_and_port_bytes() {
+    for host in [b"".as_slice(), b"0.0.0.0", b"127.0.0.2", b"localhost", b"\xff"] {
+        refused(b"", b"", &[b"start".as_slice(), b"--host", host], ListenerConfigError::UnsupportedHost);
+    }
+    for port in [b"".as_slice(), b"08888", b"+8888", b"8888 ", b"999999", b"\xff"] {
+        refused(b"", b"", &[b"start".as_slice(), b"--port", port], ListenerConfigError::InvalidPort);
+    }
+    for port in [b"0".as_slice(), b"65536", b"99999"] {
+        refused(b"", b"", &[b"start".as_slice(), b"-p", port], ListenerConfigError::PortOutOfRange);
+    }
+}
+
+#[test]
+fn listener_configuration_diagnostic_categories_are_fixed() {
+    assert_eq!(ListenerConfigError::UnsupportedHost.message(), "unsupported listen host");
+    assert_eq!(ListenerConfigError::InvalidPort.message(), "invalid listen port");
+    assert_eq!(ListenerConfigError::PortOutOfRange.message(), "listen port out of range");
+    assert_eq!(ListenerConfigError::InvalidCommand.message(), "invalid listener command");
+}
