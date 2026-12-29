@@ -1,0 +1,45 @@
+#![dialect(Rust)]
+
+use super::cli_presentation::{render_args, select, Presentation};
+
+#[test]
+fn exact_top_level_presentation_flags() {
+    assert_eq!(select(&[b"--help".as_slice()]), Some(Presentation::Help));
+    assert_eq!(select(&[b"-h".as_slice()]), Some(Presentation::Help));
+    assert_eq!(select(&[b"--version".as_slice()]), Some(Presentation::Version));
+    assert_eq!(select(&[b"-V".as_slice()]), Some(Presentation::Version));
+}
+
+#[test]
+fn unrelated_or_combined_arguments_remain_outside_the_subset() {
+    assert_eq!(select(&[]), None);
+    for flag in [b"".as_slice(), b"help", b"version", b"start", b"-v",
+                 b"--Help", b"--Version", b"--help=x", b"--version=x",
+                 b"--help ", b"--version\0", b"\xff", b"synthetic-command"] {
+        assert_eq!(select(&[flag]), None);
+    }
+    assert_eq!(select(&[b"--help".as_slice(), b"--version"]), None);
+    assert_eq!(select(&[b"--version".as_slice(), b"--version"]), None);
+    assert_eq!(select(&[b"start".as_slice(), b"--help"]), None);
+    assert_eq!(select(&[b"--help".as_slice(), b"start"]), None);
+    assert_eq!(select(&[b"--".as_slice(), b"--help"]), None);
+    assert_eq!(select(&[b"-V".as_slice(), b"\xff"]), None);
+}
+
+#[test]
+fn presentation_bytes_are_fixed_and_identify_the_reference() {
+    // Independent exact output fixtures, not a second call to the renderer.
+    let help = b"Fang-Atuin\nAtuin server compatibility project\n\nUsage: fang_atuin [--help | --version]\n\n  -h, --help     Print help\n  -V, --version  Print reference version\n\nWithout arguments: use the existing server entry point.\n";
+    let version = b"fang_atuin (Atuin reference 18.29.0)\n";
+    assert_eq!(Presentation::Help.render().as_slice(), help);
+    assert_eq!(Presentation::Version.render().as_slice(), version);
+    assert_eq!(render_args(&[b"-h".as_slice()]).unwrap().as_slice(), help);
+    assert_eq!(render_args(&[b"--help".as_slice()]).unwrap().as_slice(), help);
+    assert_eq!(render_args(&[b"-V".as_slice()]).unwrap().as_slice(), version);
+    assert_eq!(render_args(&[b"--version".as_slice()]).unwrap().as_slice(), version);
+    assert!(render_args(&[]).is_none());
+    assert!(render_args(&[b"start".as_slice()]).is_none());
+    assert!(render_args(&[b"--help".as_slice(), b"extra"]).is_none());
+    assert!(render_args(&[b"-V".as_slice(), b"\xff"]).is_none());
+    assert!(render_args(&[b"--help\0".as_slice()]).is_none());
+}

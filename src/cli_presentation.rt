@@ -1,0 +1,49 @@
+#![dialect(Rust)]
+
+//! Pure presentation for the two ordinary top-level CLI flags.
+//! This module takes borrowed argument bytes and does not perform I/O or service setup.
+use super::REFERENCE_VERSION;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Presentation {
+    Help,
+    Version,
+}
+
+/// Recognize only one exact byte-preserving presentation argument.
+/// None means outside this presentation subset, not permission to serve.
+pub(super) fn select(args: &[&[u8]]) -> Option<Presentation> {
+    if args.len() != 1 { return None; }
+    let flag = args[0];
+    if flag == b"--help" || flag == b"-h" {
+        return Some(Presentation::Help);
+    }
+    if flag == b"--version" || flag == b"-V" {
+        return Some(Presentation::Version);
+    }
+    None
+}
+
+impl Presentation {
+    /// Complete proposed stdout bytes. No external state or argument text.
+    pub(super) fn render(self) -> Vec<u8> {
+        match self {
+            Self::Help => b"Fang-Atuin\nAtuin server compatibility project\n\nUsage: fang_atuin [--help | --version]\n\n  -h, --help     Print help\n  -V, --version  Print reference version\n\nWithout arguments: use the existing server entry point.\n".to_vec(),
+            Self::Version => {
+                let mut out = b"fang_atuin (Atuin reference ".to_vec();
+                out.extend_from_slice(REFERENCE_VERSION);
+                out.extend_from_slice(b")\n");
+                out
+            }
+        }
+    }
+}
+
+/// Return the complete presentation bytes for one exact recognized flag.
+/// An absent presentation leaves the caller's existing behavior unchanged.
+pub fn render_args(args: &[&[u8]]) -> Option<Vec<u8>> {
+    match select(args) {
+        Some(presentation) => Some(presentation.render()),
+        None => None,
+    }
+}

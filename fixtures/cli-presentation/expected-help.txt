@@ -1,0 +1,9 @@
+Fang-Atuin
+Atuin server compatibility project
+
+Usage: fang_atuin [--help | --version]
+
+  -h, --help     Print help
+  -V, --version  Print reference version
+
+Without arguments: use the existing server entry point.

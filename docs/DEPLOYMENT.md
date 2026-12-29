@@ -108,6 +108,57 @@ actual loopback precedence and refusal, exact status/health body and headers,
 and retain the existing PostgreSQL and original-client regressions.
 No live CLI behavior or compatibility is claimed before that integration.
 
+## Ordinary top-level help and reference version
+
+The [pinned upstream server command](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/bin/main.rs#L15-L39)
+declares Clap help and version behavior for `atuin-server`. Parsing occurs
+before settings loading ([entry point](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/bin/main.rs#L48-L51)).
+Its [package manifest](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/Cargo.toml)
+inherits [workspace version 18.29.0](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/Cargo.toml).
+Replicating every upstream command or the complete generated help text is
+outside this slice.
+
+The [pure presentation helper](../src/cli_presentation.rt) accepts one
+borrowed argument (excluding the executable name), choosing help for
+`-h` or `--help` and reference-version presentation for `-V` or
+`--version`. It returns complete stdout bytes without reading process
+state, performing I/O or echoing argument text. The version uses the
+existing public reference-version constant; it identifies Fang-Atuin,
+not a released original Atuin binary:
+
+```text
+fang_atuin (Atuin reference 18.29.0)
+```
+
+The narrow [entry-point integration](../cmd/main.rt) uses pinned Rattle's
+[byte-preserving argument API](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/std/src/env.rt).
+It skips the executable name, examines at most two subsequent arguments
+and returns with a complete stdout write only for an exact recognized
+singleton. It does not interpret UTF-8 or collect the argument list.
+All other argument rosters, including no arguments, preserve the
+previous entry-point path. The earlier listener parser and live serving
+configuration are untouched; this is not general command dispatch.
+
+The help text lists only these top-level flags and the existing
+no-argument entry point, not unavailable subcommands. The
+[ordinary test fixture](../src/cli_presentation_tests.rt) checks the
+short and long flags, intentionally unrecognized argument rosters,
+and independent literal output bytes. The
+[help](../fixtures/cli-presentation/expected-help.txt) and
+[version](../fixtures/cli-presentation/expected-version.txt) files
+provide complete independent expected stdout for a later ordinary
+process comparison. Each of the four singleton commands must exit
+successfully with exactly those bytes and no stderr on a successful
+write; none should reach service setup. Invalid or combined forms are
+outside this narrow presentation profile and are not given new
+semantics here.
+
+The pure tests are included by the existing health test target. No
+workflow, wire test or serving branch is changed. Fresh hosted native
+build and actual process stdout, stderr and exit-status evidence are
+pending for this source candidate; the exact process behavior is not
+claimed as verified.
+
 ## Remaining Stage 4 configuration and observability
 
 General server.toml parsing, stock environment-source/CLI parity (including
