@@ -34,6 +34,10 @@ FLOW_REQUIRED = "//:legacy_auth_fixture.crate"
 FLOW_OWNERS = {FLOW_REQUIRED,"//:legacy_auth_fixture.tests"}
 FLOW_END = "ERROR: Build did NOT complete successfully"
 FLOW_SUCCESS = re.compile(r"INFO: Build completed successfully, \d+ total actions?")
+# Bazel can print up to two empty INFO lines after the footer of a passing
+# build. It prints none after the footer of a failing build.
+FLOW_EMPTY_INFO = "INFO: "
+FLOW_EMPTY_INFO_LIMIT = 2
 FLOW_ACTION = re.compile(
     r"ERROR: \S+/BUILD\.bazel:[1-9]\d*:[1-9]\d*: Checking the theorem of "
     r"(//:legacy_auth_fixture(?:\.crate|\.tests)) failed: \(Exit 1\): rattle failed: "
@@ -468,13 +472,15 @@ def footer_diagnostic_controls():
     from types import SimpleNamespace
     marker="PRIVATE_SYNTHETIC_FOOTER_CANARY_NEVERSHARE"
     footer="INFO: Build completed successfully, 1 total action"
-    # Preserve the old positive and the old refusal predicate exactly.
-    require_success(SimpleNamespace(returncode=0,stdout=footer+"\n\n"),"equivalent")
+    accepted=("\n\n","\nINFO: \n","\nINFO: \nINFO: \n")
+    for ending in accepted:
+        require_success(SimpleNamespace(returncode=0,stdout=footer+ending),"equivalent")
     cases=(
-        (footer+"\nINFO: \n","1","0","after-last-exact","1","info-empty-exact:1"),
+        (footer+"\nINFO: \nINFO: \nINFO: \n","1","0","after-last-exact","3","info-empty-exact:3"),
+        (footer+"\nINFO: \nINFO: Found 1 target.\n","1","0","after-last-exact","2","info-empty-exact:1,info-found:1"),
+        (footer+"\nINFO: \nERROR: "+marker+"\n","1","0","after-last-exact","2","error:1,info-empty-exact:1"),
         (footer+"\nINFO:\n","1","0","after-last-exact","1","info-empty-no-space:1"),
         (footer+"\nINFO:  \n","1","0","after-last-exact","1","info-empty-other:1"),
-        (footer+"\nINFO: \nINFO: \n","1","0","after-last-exact","2","info-empty-exact:2"),
         (footer+"\n"+footer+"\n","2+","0","after-last-exact","0","none"),
         (footer+" \n","0","1","last-eight","1","success-prefix-noncanonical:1"),
         ("opaque:"+marker+"\n","0","0","last-eight","1","unknown:1"),
@@ -501,7 +507,7 @@ def footer_diagnostic_controls():
         if str(failure)!=expected or marker in str(failure):
             raise AssertionError("positive footer diagnostic bound control refused") from None
     else:raise AssertionError("oversized positive footer suffix accepted")
-    return len(cases)+1
+    return len(accepted),len(cases)+1
 
 
 def require_success(run, name, work=None):
@@ -509,7 +515,9 @@ def require_success(run, name, work=None):
         raise SystemExit("positive fixture theorem failed: "+name)
     lines=run.stdout.splitlines()
     terminals=[i for i,line in enumerate(lines) if FLOW_SUCCESS.fullmatch(line)]
-    if len(terminals)!=1 or any(rest.strip() for rest in lines[terminals[0]+1:]):
+    tail=[rest for rest in lines[terminals[0]+1:] if rest.strip()] if len(terminals)==1 else []
+    if (len(terminals)!=1 or len(tail)>FLOW_EMPTY_INFO_LIMIT
+            or any(rest!=FLOW_EMPTY_INFO for rest in tail)):
         raise SystemExit(positive_footer_refusal(name,lines,terminals))
     rejected=[(i,line) for i,line in enumerate(lines) if i!=terminals[0] and not flow_ordinary(line)]
     if rejected:
@@ -742,8 +750,9 @@ def raw_controls(source):
     print("Fixture theorem log controls: three positive patterns, sixteen negative-log corruptions and five positive-log corruptions",flush=True)
     diagnostics=diagnostic_controls()
     print("Positive theorem log diagnostics: "+str(diagnostics)+" exact privacy/shape controls passed",flush=True)
-    footers=footer_diagnostic_controls()
-    print("Positive theorem footer diagnostics: "+str(footers)+" exact privacy/shape controls passed; no acceptance change",flush=True)
+    endings,footers=footer_diagnostic_controls()
+    print("Positive theorem footer diagnostics: "+str(endings)+" accepted endings and "+str(footers)
+          +" exact privacy/shape controls passed",flush=True)
     transcript=source_transcript_controls(rows,name,source)
     metadata=source_metadata_controls()
     file_controls=source_file_controls()
