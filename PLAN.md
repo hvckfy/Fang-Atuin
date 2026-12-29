@@ -1,12 +1,12 @@
 # Implementation plan
 
-Compatibility baseline: [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0), source commit `d57805f70157da858c3d7fb6644315cc7720f1dc`, unchanged client and existing database behavior. Pinned standalone HTTP and secure startup Fang checkout `c5d498fbbc7fc35e201fe0165bd4201da0b2f571` (root module version 0.2.0); the separately expanded record-codec and record-reader consumers select `ce02a2768a4b208c9d12cc2560d5de4d9c35401e` for the merged explicit JSON limits; independently pinned optional `fang_postgres` module version 0.1.0 at `0fbff190e7d5467b26b9a2769f5cf5106a9a9961`; optional `fang_uuid` module version 0.1.0 separately pinned at `e2577c1e10220dd829b68f4d5c889ea4f6fe5eea`; Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56`, Bazel 9.3.1.
+Compatibility baseline: [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0), source commit `d57805f70157da858c3d7fb6644315cc7720f1dc`, unchanged client and existing database behavior. Every module root that uses Fang pins `3ff181b7f5d45a7ae5ef292235bf886aa212ddbc` for the core and its packages; Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56`, Bazel 9.3.1.
 
 | Stage | Acceptance | Tracking | Benchmark gate |
 |---|---|---|---|
 | 1. Foundation and HTTP contract | Health-only executable, proof-enabled build, socket witness; inventory and reproduce stable methods/status/headers, capability negotiation and errors incrementally. | #1, #2, #9 | Matched upstream GET health calibration only. No database or sync performance claim. |
 | 2. PostgreSQL data layer | Preserve existing DB history, schema migrations, typed UUID/i64, encrypted record payloads, ordered queries and transaction semantics; authenticated transport and real disposable PostgreSQL backend. | #3 | Ordinary proof, integration and failure tests only. |
-| 3. Authentication and actual sync ([passed](benchmarks/stage3-52232371509/README.md)) | Compatible PHC Argon2id, token/session and account lifecycle; complete record sync with the unchanged original client against PostgreSQL. Verify multi-device, duplicate, malformed and authorization cases. | #4, #7, [#67 repeat](docs/STAGE3.md#sync-optimization-repeat) | First complete PostgreSQL sync benchmark with original upstream server, matched schema/data/API and CPU/pool limits. |
+| 3. Authentication and actual sync ([passed](benchmarks/stage3-52232371509/README.md)) | Compatible PHC Argon2id, token/session and account lifecycle; complete record sync with the unchanged original client against PostgreSQL. Verify multi-device, duplicate, malformed and authorization cases. | #4, #7, [#67 repeat](docs/STAGE3.md#sync-optimization-repeat) | First complete PostgreSQL sync benchmark with original upstream server, matched schema/data/API and CPU/pool limits. [Release build measured on a separate machine](benchmarks/atuin-18.29.0-separate-machine/README.md); [hosted repeat](https://github.com/hvckfy/Fang-Atuin/actions/runs/52423002735) pending. |
 | 4. Backend and operational parity | SQLite/MySQL migrations, conflict and transaction semantics; TOML/environment/CLI, secrets, proxy policy, logging/metrics, graceful stop, optional real webhook. | #5, #6 | Ordinary proof, real-backend and compatibility tests; benchmark only if an explicit request or meaningful performance regression requires it. |
 | 5. Final verification and comparison | Full unchanged-client parity across supported backends and deployment options; security and release review, document unsupported behavior. Public showcase remains a post-Fang-1.0 goal. | #7 | Final matched real-service comparison, with independent workload reproduction and raw evidence. |
 
@@ -21,6 +21,8 @@ The merged [outer HTTP response envelope](src/http_response.rt) moves the existi
 The [standalone listener environment subset](cmd/main.rt) is a source candidate for [#5](https://github.com/hvckfy/Fang-Atuin/issues/5): preserve the default IPv4 loopback health endpoint, allow only a bounded numeric stock-named `ATUIN_PORT`, refuse non-loopback `ATUIN_HOST` and malformed values, and retain the benchmark backlog range without a non-UTF-8 fallback. It uses the existing ordinary [health command fixture](tests/health.sh), not a new check family. No production listener, secret, TOML file, proxy, metric, webhook or database configuration is introduced. Upstream service-link and full deployment compatibility remain unimplemented; fresh hosted evidence is pending and #5 remains open.
 
 ## Stage 2 progress
+
+Apart from the current #7 status below, the entries of the stage 2 and stage 3 progress sections keep the status, pins and open gates of their own revision.
 
 The [optional read-only PostgreSQL schema snapshot](packages/atuin-postgres-schema/README.md) is the first slice of #3: exact SQLx migration ledger checksums, finite ledger length and a selected catalog witness. Ordinary CI runs the production scalar proof, negative proof mutations, unit/wire-state tests and independently seeded disposable PostgreSQL 17.6 drift controls. The [hosted proof, mutation and real-backend run](https://github.com/hvckfy/Fang-Atuin/actions/runs/51480383193/job/159091231278) passed on initial exact head `005695d0`, including both planted proof defects and all 17 backend fixture invocations; subsequent head checks remain mandatory. The legacy schema fixture, complete constraint/index/default verification, explicit authentic transport, migration execution and upgrade-path evidence, typed encrypted record storage, user-scoped transaction semantics and unchanged-client integration remain open; the [compatibility contract](docs/COMPATIBILITY.md) and its inert fixture corpus still govern the eventual full acceptance. This package is not a readiness hook and does not change benchmark gates.
 
@@ -56,9 +58,14 @@ The [explicit store-reset interface](packages/atuin-postgres-records/README.md#e
 
 ## Stage 3 progress
 
-Repeat #7 on [Fang 3ff181b7](docs/STAGE3.md#fang-3ff181b7-repeat) with the paired workload of the [64b34403 repeat](docs/STAGE3.md#fang-64b34403-repeat). Keep any explicit writer API migration separate.
+The current #7 result is the [comparison with Atuin 18.29.0](benchmarks/atuin-18.29.0-separate-machine/README.md) on a separate machine. It covers [Fang 3ff181b7](docs/STAGE3.md#fang-3ff181b7-repeat), the [session checks inside the read and upload statements](docs/STAGE3.md#session-checks-inside-the-statements) and the [release build](docs/STAGE3.md#release-build), merged in [#70](https://github.com/hvckfy/Fang-Atuin/pull/70). Downloads are faster than stock Atuin, upload throughput and P99 are equal, and server CPU and memory are lower.
 
-The next #7 step [checks sessions inside the read and upload statements](docs/STAGE3.md#session-checks-inside-the-statements) and measures a [release build](docs/STAGE3.md#release-build) against stock Atuin on upload, download and mixed load.
+Open steps for #7:
+
+- The [hosted comparison](https://github.com/hvckfy/Fang-Atuin/actions/runs/52423002735) of the same revision is pending.
+- The [default writer](benchmarks/atuin-18.29.0-separate-machine/README.md#writers) has about 10% lower mixed throughput than stock Atuin and costs PostgreSQL more CPU. Only the [opt-in scoped writer](docs/STAGE3.md#optional-scoped-upload-experiment) avoids this.
+
+The earlier [64b34403 repeat](docs/STAGE3.md#fang-64b34403-repeat) uses the same paired workload.
 
 For the [controlled read repeat](docs/STAGE3.md#single-statement-sync-reads), compare pages and indexes against the transaction-based readers on PostgreSQL, then compare the unified executable against stock Atuin after client acceptance.
 
@@ -119,7 +126,7 @@ candidate has a separate session table and is not an A3 migration.
 [Unified candidate and Stage 3 measurement](docs/STAGE3.md): explicit
 empty-database initialization now runs through the same executable.
 An optional manual comparison depends on hosted success, validates the
-receipt SHA-256, and performs alternating trials. The first comparison completed with 24 valid trials and zero request errors.
+receipt SHA-256, and performs alternating trials. The first comparison, of a development build, completed with 24 valid trials and zero request errors.
 
 ### Stage 3 application repeat (issue #7)
 

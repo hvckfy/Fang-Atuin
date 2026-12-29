@@ -1,5 +1,9 @@
 # Stage 3 results on PostgreSQL 17.6
 
+These historical results measured a development build of an earlier revision.
+The [comparison with Atuin 18.29.0](../atuin-18.29.0-separate-machine/README.md)
+covers a later release build on other hardware.
+
 [GitHub Actions 52232371509](https://github.com/hvckfy/Fang-Atuin/actions/runs/52232371509)
 passed all four jobs at [9710a5e](https://github.com/hvckfy/Fang-Atuin/commit/9710a5e8a4d4096a8361fbc3e6ad4a1c24e49f4a).
 The [client receipt](candidate.json) and [environment](environment.json) identify the
