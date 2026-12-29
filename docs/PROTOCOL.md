@@ -64,7 +64,7 @@ The merged [explicit retained PostgreSQL service-role pool](../packages/atuin-se
 
 The [Fang revision update](STAGE3.md#fang-64b34403-repeat) retains the v18.29.0 wire contract, authorization checks and explicit write transactions.
 
-The service caches up to six prepared statements per physical connection for four exact account lookups and two bounded sync reads. Each authorization executes against PostgreSQL again after taking the account lock. Session validity and credential data are never cached. The [controlled page reader](STAGE3.md#single-statement-sync-reads) checks metadata and payload in one statement snapshot. The transaction-based reader remains a reference for equivalence.
+The service caches one prepared statement per registered read on each physical connection: four exact account lookups, two bounded sync reads and the session check of an empty read. Session validity and credential data are never cached. A page or status request [checks the session in the statement that reads the records](STAGE3.md#session-checks-inside-the-statements). Every other account request checks it again in PostgreSQL after taking the account lock, and a scoped upload does so inside its transaction. The transaction-based reader remains a reference for equivalence.
 
 The [mounted health checks](../tests/path-prefix/README.md#unified-command) run without a sync directory. They cover health and fallback responses only. Client authentication and sync use the separate [PostgreSQL integration fixture](../fixtures/upstream-client-reference/integration.py).
 
