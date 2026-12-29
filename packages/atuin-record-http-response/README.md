@@ -119,16 +119,10 @@ count error. No partial result, truncation or arbitrary body reformatting
 occurs. This is not a stock error-status/precedence or unrestricted stock
 record-size profile.
 
-Fang supplies the actual buffered request media and document validation
-through its borrowed `json_with_limits` API, including refusal of missing,
-duplicate or unsupported media values. The public typed codec accepts raw
-bytes, not a pre-indexed JsonTree. Consequently the helper performs one
-borrowed validation pass and one actual typed decode/index operation on
-the same original bytes under the same complete byte ceiling. It does not
-create a second owned syntax tree, duplicate the media grammar or encode the
-records again. The extra validation is deliberate correctness work, not
-measured throughput evidence. Fang's media profile is deliberately narrower
-than all upstream JSON spellings.
+The upload path uses Fang's buffered `json_tree_with_limits` and passes
+the admitted index to `decode_tree`. Only rejected input uses the borrowed
+validator again to preserve media, syntax and index error categories.
+The byte ceiling and the accepted media spellings are unchanged.
 
 Five additional synthetic native witnesses use the existing ordinary target:
 exact empty, one and 100 record documents; selected count refusal at 101,

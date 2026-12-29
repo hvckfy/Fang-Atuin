@@ -35,8 +35,9 @@ FANG_ATUIN_INIT_EMPTY=1 FANG_ATUIN_PG_SCHEMA_OWNER=atuin_owner ./fang_atuin
 Clients use legacy CLI sync, with unique sessions per login. Password
 change revokes all sessions. POST /logout revokes the presented token.
 The private table holds keyed digests, with a 30-day lifetime and up to
-64 live sessions per user. Authorization is checked again inside each
-account's process-local critical section. No multi-instance coordination,
+64 live sessions per user. A page or status request reads the session and
+the records in one statement. Every other request checks the session again
+inside its account's process-local critical section. No multi-instance coordination,
 full A3 clock-floor guarantees, or raw session migration is claimed.
 Uploads and pages are limited to 100 records and 1 MiB. The status profile
 admits at most 128 series. CI verifies the client against the actual PID.
@@ -65,6 +66,10 @@ same manual compare_stage3 workflow and the unchanged load driver. Keep
 the original results above as a historical baseline, not a simultaneous
 third server. Compare paired ratios across runs to account for runner speed.
 
+This section describes the implementation that the repeat measured.
+[Session checks inside the statements](#session-checks-inside-the-statements)
+replaces the separate checks and the metadata check of reads.
+
 The eight sync workers can each hold one of 100 leases while waiting for
 the account lock. Session validity is still checked in separate statements
 before and after the wait. The guard covers the operation through completion
@@ -79,3 +84,140 @@ The page encoder retains the metadata check, ordered selection in the same
 snapshot, exact rollback and final escaped size limit. Its fixed fields go
 into one buffer. Tests compare output against the former nested writer.
 Neither the per-record conflict handling nor the benchmark workload changes.
+
+## PostgreSQL driver comparison
+
+Compare the dependency-only control `b606415` with the explicit PostgreSQL changes on Fang `a1ada7c2`. Use the same manual comparison, original client, driver limits and PostgreSQL fixture. At this step the single-principal pool permitted controlled reuse only for account ID, session, password hash and username lookups against the pinned tables. These queries use built-in comparisons and no session-changing functions. Reassess the list if the schema, role or functions change. Any transaction or unregistered query still forces a strict reset. The two authorization queries share the lease and execute independently.
+
+UUIDs use the binary driver type. Downloaded pages consume borrowed rows and retain validated typed records until rollback. Uploads kept explicit BEGIN, scoped settings, per-row collision checks, exact DML counts, cancellation and COMMIT handling at this step. The [upload changes](#application-only-sync-experiment) later batched the inserts inside the same transaction with `execute_many_in_transaction`.
+
+### Repeat with Fang cc2e5c4f
+
+Use the [previous optimized run](https://github.com/hvckfy/Fang-Atuin/actions/runs/52264105742) on `31c729d` as the reference. The [Fang changes](https://github.com/hvckfy/Rattle-Fang/compare/a1ada7c2...cc2e5c4f) affect profiling tools, documentation and CI. The server sources, PostgreSQL options, client, fixtures and measurement code are unchanged. Compare executable hashes and within-run ratios before interpreting changes in absolute throughput.
+
+### Single-statement sync reads
+
+[Session checks inside the statements](#session-checks-inside-the-statements) replaces both SELECTs of this experiment. Repeat [the cc2e5c4f run](https://github.com/hvckfy/Fang-Atuin/actions/runs/52348003339) without changing Fang, the driver, fixture, runner configuration or upstream. The dedicated service pool adds two exact, schema-qualified SELECTs. Each runs in an idle lease after **both** session checks. The account lock still spans the second authorization and the store operation. No account data, authorization result or page is cached.
+
+One ordered materialized selection supplies both byte admission and payload. Invalid or empty selections transmit only metadata plus nulls. Active row security fails closed, including for empty results. Rows feed the bounded canonical encoder without retaining borrowed fields. No bytes are published before checking the entire result and idle state. Successful pages and indexes transfer their buffers to the completion when capacity allows. The old repeatable-read paths remain the PostgreSQL fixture oracle.
+
+Uploads draw independent UUID randomness together per bounded batch. Explicit transaction settings, collision checks, duplicate handling, cancellation and COMMIT are unchanged. No implicit batch commit. Compare paired runs and errors, not only raw RPS on different hosts. This experiment does not requalify the separately pinned optional A3 owner.
+
+### Fang e1edd7c4 repeat
+
+For this repeat, all Git overrides for Fang, including PostgreSQL, secure transport, SQLx, auth and UUID, used [e1edd7c4](https://github.com/hvckfy/Rattle-Fang/commit/e1edd7c45efb0979cbbcb20b659db88fbc29efbc). The unified service and standalone roots use Rattle 3237c149. CI checks the module, repository, revision and source prefix for each override. The pinned compiler toolchain and upstream reference are unchanged.
+
+Use [run 52362139554](https://github.com/hvckfy/Fang-Atuin/actions/runs/52362139554) and [repeat 52365167320](https://github.com/hvckfy/Fang-Atuin/actions/runs/52365167320) as controls. The new secure driver enables TLS read-ahead by default. The application still uses strict reset for writes, the existing explicit transaction checks and the same page query. This measures the dependency change without opting into controlled inserts. Keep PostgreSQL 17.6, Atuin 18.29.0, four pairs and the same CPU allocation. Compare within-pair throughput and retain latency tails, CPU and RSS alongside the raw samples.
+
+### Application-only sync experiment
+
+The repeat uses the same e1edd7c4 drivers, unmodified client, generator,
+pool limit and server CPU placement as run 52382969994. HTTP workers
+default to the available parallelism capped at four (fallback four).
+The optional decimal FANG_ATUIN_HTTP_WORKERS (1–4) and
+FANG_ATUIN_SYNC_WORKERS (1–8, default eight) allow separate comparisons.
+The queue still admits 32 jobs. The producer unlocks before waking a worker.
+
+FANG_ATUIN_TRACE_STAGES=1 enables opt-in microsecond intervals, including
+queue, checkout, upload phases and release. `/api/v0/me`,
+logout, uploads and store reset also report authorization and stripe wait.
+The last operation interval excludes any separately reported upload phases.
+Counters cover the lease up to release, so they exclude its strict reset.
+Tracing affects timings and must remain off for the paired comparison.
+
+A normal one-row insert folds the ID check into transaction setup.
+Larger uploads check remaining IDs in one bound query, batch the inserts
+and recheck skipped IDs. The 100-row fixture seed is outside the timer.
+The comparison times single-record uploads. Do not extrapolate one to the
+other or attribute a combined result to an individual change.
+
+### Fang 64b34403 repeat
+
+Use [64b34403](https://github.com/hvckfy/Rattle-Fang/commit/64b344032e96686cedd2f38d7e6056feeba48cab)
+for the core and all Fang packages. Compare against the same application
+in runs 52393664600 and 52397292422. Keep the 100-slot pool, strict
+return after writes and worker defaults. This isolates the dependency
+update, including clock and row decoding changes. The new optional
+scoped-insert pool is a separate experiment, not enabled by a pin change.
+
+### Optional scoped upload experiment
+
+The default remains strict. To compare the new driver API on the same
+revision, use a fresh isolated database and the exact 22 migrations above.
+Only a dedicated non-owner fang_sync login is supported. After applying
+sync-role.sql, the disposable CI fixture sets its login defaults:
+
+```sql
+ALTER ROLE fang_sync SET search_path = pg_catalog;
+ALTER ROLE fang_sync SET row_security = off;
+```
+
+Set FANG_ATUIN_SCOPED_INSERTS=1 only for this audited layout. No role
+changes are performed by the application. Do not enable on an existing
+database, with custom defaults, functions, triggers, policies or indexes.
+Drain the pool before any schema or role change. Startup checks the
+principal and selected catalogue properties, not the entire migration
+history. The restricted login has neither superuser nor BYPASSRLS.
+The server rejects active row security rather than accepting a filtered
+collision result. Each upload verifies isolation, write permission and
+both effective settings before insertion. No setting-mutating statement
+is registered for reuse.
+
+The single pool still admits at most 100 physical connections. Only the
+audited INSERT is eligible for reuse after an exact transaction boundary.
+Store reset starts with an unregistered authorization query to require
+strict reset. Credential operations and logout also remain strict.
+Phase tracing now includes resets and driver elapsed nanoseconds through
+release. These diagnostics are disabled during the comparison. Compare
+against the strict control 9a19740 using the same paired workload.
+
+### Session checks inside the statements
+
+A page request sent three statements: the session check, the same check
+again under the account lock, and the page. The page statement now selects
+the account from `sync_private.sessions` itself. PostgreSQL evaluates both
+parts in one snapshot, so a logout, a password change or an expiry either
+precedes the whole read or follows it. The request takes no account lock and
+sends one statement. Status requests work the same way.
+
+Both statements require UTF8 on both sides and inactive row security. The
+page statement also compares the bytes of the tag, limits every field and
+returns rows in strict `idx` order. It never skips one: an oversized field
+arrives as NULL and refuses the page. The encoder applies the 1 MiB document
+limit while rows arrive. It replaces the size check inside the former
+statement, so PostgreSQL can now send an oversized page of up to 100 bounded
+rows before the service refuses it.
+
+An empty result does not say why it is empty. Only then a second statement
+distinguishes, in a snapshot of its own, a live session without matching
+rows (`[]`), a missing session (403) and unreadable rows (500). If it finds
+matching rows, for example from a concurrent upload, the service reads again
+and answers 500 after three attempts.
+
+An upload with FANG_ATUIN_SCOPED_INSERTS=1 repeats the session check in the
+first statement of its transaction, next to the settings and record ID
+checks. It compares the account with the one it locked and rolls back on a
+difference. The strict default still sends a separate statement.
+
+### Release build
+
+`//:fang_atuin` sets `o3 = True`. The [Rattle reference](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/REFERENCE.md)
+calls a binary without it a development build. Earlier runs on this page
+measured development builds of the candidate against the release build of
+the original server. Do not compare their absolute values with later runs.
+The proofs, axioms and `fallback = False` are the same for both.
+
+### Fang 3ff181b7 repeat
+
+Use [3ff181b7](https://github.com/hvckfy/Rattle-Fang/commit/3ff181b7f5d45a7ae5ef292235bf886aa212ddbc)
+for the core and all Fang packages. It contains two changes after 64b34403,
+and both affect this service:
+
+- [#664](https://github.com/hvckfy/Rattle-Fang/pull/664) returns the memory of
+  a password hash to the system. Before, each thread that had hashed a
+  password kept its 19 MiB work area.
+- [#665](https://github.com/hvckfy/Rattle-Fang/pull/665) reads the clock only
+  where a read can wait and lets OpenSSL read ahead. Before, a page of 100
+  records cost about 400 clock system calls in the PostgreSQL driver.
+
+The page encoder now also scans each text field once instead of twice.

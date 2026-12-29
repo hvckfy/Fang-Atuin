@@ -50,16 +50,16 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: hvckfy/Rattle-Fang
-          ref: 40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7
+          ref: 3ff181b7f5d45a7ae5ef292235bf886aa212ddbc
           path: fang-native-reference
           persist-credentials: false
       - name: Verify exact merged Fang dependency provenance
         run: |
           set -euo pipefail
-          test "$(git -C fang-native-reference rev-parse HEAD)" = 40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7
-          test "$(git -C fang-native-reference rev-parse HEAD^{tree})" = a8b186d3c99d0a3793769f4119cf51c17eb6a4d8
-          test "$(git -C fang-native-reference ls-tree -r --name-only HEAD -- packages/fang-postgres packages/fang-sqlx-profile packages/fang-sqlx-postgres | wc -l)" = 52
-          test "$(grep -Fc '    commit = "40b3dc234e6b1da6b24fc6a1c27a42d4406fa8f7",' packages/atuin-native-migrations/MODULE.bazel)" = 3
+          test "$(git -C fang-native-reference rev-parse HEAD)" = 3ff181b7f5d45a7ae5ef292235bf886aa212ddbc
+          test "$(git -C fang-native-reference rev-parse HEAD^{tree})" = abfab52eed3bc1febd205cfd424d3c7712115675
+          test "$(git -C fang-native-reference ls-tree -r --name-only HEAD -- packages/fang-postgres packages/fang-sqlx-profile packages/fang-sqlx-postgres | wc -l)" = 61
+          test "$(grep -Fc '    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",' packages/atuin-native-migrations/MODULE.bazel)" = 3
           test "$(grep -Fc '    remote = "https://github.com/hvckfy/Rattle-Fang.git",' packages/atuin-native-migrations/MODULE.bazel)" = 3
       - name: Verify exact application, reference lockfile and 22 source files
         env:

@@ -6,6 +6,14 @@ The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh
 
 ## Stage 3 PostgreSQL sync
 
+The service [checks the session inside each page, status and upload statement](docs/STAGE3.md#session-checks-inside-the-statements) and is a [release build](docs/STAGE3.md#release-build).
+
+The service, the independent packages and the legacy fixture use one [Fang revision](docs/STAGE3.md#fang-3ff181b7-repeat). It follows the [64b34403 repeat](docs/STAGE3.md#fang-64b34403-repeat).
+
+The [single-statement read candidate](docs/STAGE3.md#single-statement-sync-reads) targets page and index costs on the same Fang revision as the previous repeat.
+
+The [PostgreSQL optimization experiment](docs/STAGE3.md#postgresql-driver-comparison) keeps the client, database, transaction checks and workload fixed.
+
 The [mount-prefix checks](tests/path-prefix/README.md#unified-command) exercise the same binary in health mode. Only the server links the existing TLS and password imports.
 
 [Sync optimization and repeat methodology](docs/STAGE3.md#sync-optimization-repeat) tracks the follow-up to the original run.
@@ -117,3 +125,14 @@ MIT. This independent project is informed by the protocol and source of upstream
 
 The [Stage 3 client assertions](fixtures/upstream-client-reference/candidate.py)
 require disposable accounts and PostgreSQL. See [the plan](PLAN.md).
+
+### Stage 3 application performance repeat
+
+[Sync tuning and diagnostics](docs/STAGE3.md#application-only-sync-experiment)
+cover single-pass upload decoding, strict batched writes and page formatting
+on the existing Fang revision. The comparison remains manually gated on
+hosted stock-client acceptance.
+
+The [optional scoped upload experiment](docs/STAGE3.md#optional-scoped-upload-experiment)
+uses Fang's typed writer on a dedicated, preconfigured fixture role.
+Strict reset is still the service default.

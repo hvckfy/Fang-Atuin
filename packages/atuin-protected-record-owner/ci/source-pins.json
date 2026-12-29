@@ -1,8 +1,8 @@
 {
-  "scope": "stage3-sync-68-v1",
-  "base": "98907f614c67c7db50c19d461abf613fb7a22013",
-  "codec_tree": "f2812442cb2ce291c8aa19ce1589d325b22970a8",
-  "fang": "1d9f740dca1430ea5ce5086a0c7fe2598274ce6e",
+  "scope": "stage3-fang-3ff181b7-v1",
+  "base": "7cff203ec98ef5c6627e60f16e53ca06e64a5491",
+  "codec_tree": "a3804d52ed8d1469e9b000249f0f62cf8ba2adac",
+  "fang": "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",
   "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
   "bazel": "9.3.1",
   "catalogue": {
@@ -19,11 +19,12 @@
   },
   "status_sql": {
     "path": "packages/atuin-postgres-records/src/lib.rt",
-    "blob": "ad2e0a378142f9fe5083abd6da9f334eb34c96a3",
+    "blob": "21f4cb307560967dbaeacc31e28063ccc5107154",
     "literal": "SELECT user_id, pg_catalog.uuid_send(host) AS host, tag, MAX(idx) AS idx FROM public.store WHERE user_id = $1 GROUP BY user_id, host, tag ORDER BY pg_catalog.uuid_send(host), tag COLLATE pg_catalog.\"C\" LIMIT $2",
     "sha256": "ba7b06f634c10a06cb585d5aef95cbbf71288511cf247d8f5418fea1fb7ed90e",
     "git": "914453ad4be427acd96829624fc220c4dd77034c",
-    "len": 210
+    "len": 210,
+    "native_sha256": "250ef24c3547bff73f648d2bb088acb3fc8e346a7326612b24595716de220d22"
   },
   "identity_sql": {
     "repo": "hvckfy/Rattle-Fang",
@@ -79,15 +80,15 @@
     },
     {
       "path": "A:packages/atuin-postgres-records/MODULE.bazel",
-      "blob": "1d107eca46f2bce318090cbd9f17a480fd2608a4"
+      "blob": "3563be212cab8ee72e26e095c7d748affe2369b9"
     },
     {
       "path": "A:packages/atuin-record-codec/MODULE.bazel",
-      "blob": "7b09c45a4d797e74fa321286641b4a83639ebf19"
+      "blob": "ccd3219dea961cdf49ba847620edb460e906a8fc"
     },
     {
       "path": "A:packages/atuin-secure-startup/MODULE.bazel",
-      "blob": "5e9c1fcc2c5875fa12af23d10813cd6ac6925970"
+      "blob": "a45c59e539d40707fb28c21f47a2ffd75ec7582b"
     },
     {
       "path": "A:packages/atuin-protected-auth-flow/MODULE.bazel",

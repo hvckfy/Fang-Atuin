@@ -36,10 +36,24 @@ def install():
     COMMIT;
     """)
     ref.pg(CID, Path("docs/sync-role.sql").read_text())
+    # No scoped pool on an ordinary role. Check refusal before changing only
+    # the isolated fixture login. Both targets still use the same schema.
+    env = dict(database_env(), FANG_ATUIN_SCOPED_INSERTS="1", ATUIN_PORT=str(ref.choose_port()))
+    refusal = subprocess.run([str(CANDIDATE)], env=env, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, timeout=15)
+    need(refusal.returncode > 0, "unaudited writer defaults accepted")
+    scoped_role()
+
+
+def scoped_role():
+    ref.pg(CID, """
+    ALTER ROLE fang_sync SET search_path = pg_catalog;
+    ALTER ROLE fang_sync SET row_security = off;
+    """)
 
 
 @contextlib.contextmanager
-def process(stock, port):
+def process(stock, port, scoped=True):
     home = ROOT / ("stock" if stock else "candidate")
     home.mkdir(mode=0o700, exist_ok=True)
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
@@ -55,6 +69,8 @@ def process(stock, port):
         args = [str(ROOT / "atuin-server"), "start", "--host", ref.HOST, "--port", str(port)]
     else:
         env.update(database_env(), ATUIN_PORT=str(port))
+        if scoped:
+            env["FANG_ATUIN_SCOPED_INSERTS"] = "1"
         if "--compare" not in sys.argv:
             env["FANG_ATUIN_TRACE_STAGES"] = "1"
         args = [str(CANDIDATE)]
@@ -95,6 +111,14 @@ def lifecycle(port, source):
     credentials = dict(username=user, password=password)
     def login():
         return call(port, "POST", "/login", 200, data=credentials)["session"]
+    page = f"/api/v0/record/next?host={source[0]['host']['id']}&tag=history&start=0&count=100"
+    def refused(token):
+        before = ref.pg_state(CID)
+        for method, path, data in (("GET", "/api/v0/me", None), ("GET", "/api/v0/record", None),
+                                   ("GET", page, None), ("POST", "/api/v0/record", source[:1]),
+                                   ("POST", "/api/v0/record", [])):
+            call(port, method, path, 403, token, data)
+        need(ref.pg_state(CID) == before, "a refused session changed the store")
     a = call(port, "POST", "/register", 200, data=dict(credentials, email="d@example.invalid"))["session"]
     b = login()
     need(a != b, "login reused a token")
@@ -102,17 +126,17 @@ def lifecycle(port, source):
     call(port, "GET", "/api/v0/me", 400)
     call(port, "GET", "/api/v0/me", 200, a)
     call(port, "POST", "/logout", 200, a)
-    call(port, "GET", "/api/v0/me", 403, a)
+    refused(a)
     c = login()
     call(port, "PATCH", "/account/password", 200, b, dict(current_password=password, new_password=new))
     for old in (b, c):
-        call(port, "GET", "/api/v0/me", 403, old)
+        refused(old)
     call(port, "POST", "/login", 401, data=credentials)
     credentials["password"] = new
     d = login()
     ref.pg(CID, "UPDATE sync_private.sessions SET expires_at=now() WHERE user_id="
                 "(SELECT id FROM public.users WHERE username='lifecycle');")
-    call(port, "GET", "/api/v0/me", 403, d)
+    refused(d)
     live = login()
     original = ref.pg_state(CID)
     call(port, "POST", "/api/v0/record", 400, live, [source[0], {}])
@@ -120,11 +144,12 @@ def lifecycle(port, source):
     call(port, "POST", "/api/v0/record", 200, live, source)
     need(ref.pg_counts(CID)["store"] == 301, "separate account write was lost")
     need(call(port, "GET", "/api/v0/record", 200, live)["hosts"], "missing per-user index")
+    need(len(call(port, "GET", page, 200, live)) == 100, "incomplete page")
     call(port, "DELETE", "/api/v0/store", 200, live)
     need(ref.pg_state(CID) == original, "reset changed another account")
     call(port, "POST", "/api/v0/record", 200, live, source[:1])
     call(port, "DELETE", "/account", 200, live, {"password": new})
-    call(port, "GET", "/api/v0/me", 403, live)
+    refused(live)
     need(ref.pg_state(CID) == original and ref.pg_counts(CID)["users"] == 2, "lifecycle crossed accounts")
     need(ref.pg_counts(CID)["sessions"] == 0, "raw stock sessions present")
 
@@ -148,7 +173,15 @@ def main():
         print("Original CLI completed sync and isolation checks", flush=True)
         lifecycle(port, source)
         result.update(head=os.environ["GITHUB_SHA"], server_sha256=ref.sha(CANDIDATE.read_bytes()),
-                      pool_limit=100, lifecycle=True)
+                      pool_limit=100, lifecycle=True, scoped_inserts=True)
+    # The default writer must work without the role settings of the scoped one.
+    ref.pg(CID, "ALTER ROLE fang_sync RESET ALL;")
+    port = ref.choose_port()
+    with process(False, port, scoped=False):
+        lifecycle(port, source)
+        print("Default writer completed the account lifecycle", flush=True)
+    result["strict_default"] = True
+    scoped_role()
     (EVIDENCE / "candidate.json").write_text(json.dumps(result))
     if sys.argv[1:] == ["--compare"]:
         import compare

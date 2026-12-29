@@ -13,6 +13,7 @@ rattle_binary(
     root = "cmd/main.rt",
     srcs = ["cmd/main.rt", "cmd/account.rt", "cmd/store.rt"],
     const_eval = True,
+    o3 = True,
     deps = [
         ":fang_atuin_core",
         "@atuin_native_migrations//:atuin_native_migrations",

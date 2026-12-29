@@ -73,24 +73,15 @@ pub fn encode_status(rows: &[StatusTail<'_>], limit: RecordDocumentLimit)
         }
     }
 
-    // Sort only indices, not user strings. Selection is bounded by 128^2
-    // comparisons and the two finite scratch structures. The output is
-    // deterministic for every input permutation of distinct keys.
-    let mut used = [false; MAX_STATUS_SERIES];
-    let mut order: Vec<usize> = Vec::new();
-    for _ in 0..rows.len() {
-        let mut best: Option<usize> = None;
-        for i in 0..rows.len() {
-            if used[i] { continue; }
-            let take = match best {
-                Some(previous) => key_before(&rows[i], &rows[previous]),
-                None => true,
-            };
-            if take { best = Some(i); }
-        }
-        let index = best.ok_or(StatusError::Invariant)?;
-        used[index] = true;
-        order.push(index);
+    // PostgreSQL already returns this order. Sort only indices when a
+    // different caller supplies a permutation. Duplicate checks stay separate.
+    let mut order:Vec<usize>=(0..rows.len()).collect();
+    if (1..rows.len()).any(|i|key_before(&rows[i],&rows[i-1])) {
+        order.sort_unstable_by(|&a,&b| {
+            if key_before(&rows[a],&rows[b]) {std::cmp::Ordering::Less}
+            else if key_before(&rows[b],&rows[a]) {std::cmp::Ordering::Greater}
+            else {std::cmp::Ordering::Equal}
+        });
     }
 
     let limits = limit.fang_limits().map_err(|_| StatusError::OutputLimit)?;

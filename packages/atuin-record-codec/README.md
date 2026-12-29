@@ -66,3 +66,14 @@ The candidate CI requires the exact 21 actual native names, the materialized tes
 ## Verification
 
 The production-linked scalar contracts prove the document, batch and per-field comparison predicates, not the whole JSON codec, UUID implementation, encryption or data-store semantics. Proposed ordinary [hosted workflow](../../.github/workflows/record-codec.yml) builds this independent package and checks native unit controls: exact large integer and i64 boundary, alias/duplicate/malformed/missing/type errors, opaque UTF-8 strings, ignored name/unknown field behavior, complete-batch rejection, boundary limits and escaped-output overflow. All five earlier planted comparison mutations and three added explicit document-bound mutations must reject both actual named production/test theorem owners, with equivalent/restored positive controls and an exact no-fallback zero-axiom verdict for test and independent fixture. An independent standard-library JSON decoder checks the existing synthetic exact values and a complete 100-record expanded document with opaque escaped UTF-8 and ordering; native tests check 64/65/100 records, exact/one-short actual escaped output, standard-limit refusal, explicit 1 MiB input boundary and overlimit escaping. Fresh hosted evidence is pending. No new external runtime tooling or default Fang dependency, no backend access in this codec-only workflow, no benchmarks or local tests. The earlier fixture-only checks remain historical evidence; fresh hosted verification must exercise the actual FangUuidCodec for all four shapes, arbitrary/nil/max byte identity, canonical lowercase output, malformed wrappers/hex/NUL/non-ASCII, whole invalid batch rejection, and the independent synthetic JSON witness. These application fixtures do not replace the dependency proofs or demonstrate a full reference server or unchanged-client compatibility.
+
+### Borrowed page encoding
+
+`BorrowedPage` accepts one temporary record at a time, using the same field validation, UUID spelling, quoting and output bounds as the owned path. The caller gives the largest number of rows and compares the number it appended with its source. The document cap applies to every append. Each push consumes the prior state. Status encoding skips sorting already ordered keys while retaining duplicate rejection.
+
+### Indexed input
+
+decode_tree accepts a Fang tree whose admission limit was already
+selected by the caller. The byte-oriented APIs retain their existing
+document limits. The same record checks and complete batch ceiling
+apply. Decimal page fields are written directly into the bounded writer.

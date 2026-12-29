@@ -3,7 +3,7 @@
 //! Bounded atomic insert only. A caller supplies authorized scope and an
 //! independently reviewed UUIDv7 source; this is not auth or a generator.
 use atuin_record_codec::Record;
-use fang_postgres::{CountedSessionOperations, DmlPolicy, Field, Parameter, QueryResult, Session, SessionOperations, TransactionStatus, Transport};
+use fang_postgres::{CountedSessionOperations, DmlPolicy, Field, Parameter, QueryResult, Session, SessionLease, SessionOperations, TransactionStatus, Transport};
 use std::time::Duration;
 use super::policy;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +34,8 @@ impl WriteScope {
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
 pub enum WriteError {
     Scope,
+    /// The digest names no live session of the batch's account.
+    Session,
     BatchLimit,
     Cancelled,
     SessionState,
@@ -67,7 +69,7 @@ pub(super) fn check_cancelled(cancelled:&AtomicBool)->Result<(),WriteError> {
 pub(super) fn prepared_ids<S:InternalUuidV7Source>(source:&mut S,count:usize,cancelled:&AtomicBool)->Result<Vec<[u8;16]>,WriteError> {
     if !policy::write_count(count) {return Err(WriteError::BatchLimit);}
     check_cancelled(cancelled)?;
-    let mut ids:Vec<[u8;16]>=Vec::new();
+    let mut ids:Vec<[u8;16]>=Vec::with_capacity(count);
     for _ in 0..count {
         check_cancelled(cancelled)?;
         let id=source.next_id().ok_or(WriteError::IdSource)?;
@@ -100,10 +102,10 @@ pub fn prepare_record_write<S:InternalUuidV7Source>(scope:WriteScope, records:Ve
     Ok(PreparedRecordWrite{scope,records,ids})
 }
 
-// No submitted value is interpolated into SQL. The existing PostgreSQL
-// driver binds bytea and converts via PostgreSQL's native UUID input.
-const COLLISION_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = pg_catalog.encode($1,'hex')::pg_catalog.uuid) AS present";
-const INSERT_SQL:&str="INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES (pg_catalog.encode($1,'hex')::pg_catalog.uuid,pg_catalog.encode($2,'hex')::pg_catalog.uuid,pg_catalog.encode($3,'hex')::pg_catalog.uuid,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING";
+// No submitted value is interpolated into SQL. The driver binds identifiers
+// as binary UUIDs.
+pub const COLLISION_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = $1) AS present";
+pub const INSERT_SQL:&str="INSERT INTO public.store (id,client_id,host,idx,timestamp,version,tag,data,cek,user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,host,tag,idx) DO NOTHING";
 
 pub(super) fn query<T:Transport>(db:&mut Session<T>,sql:&str,params:&[Parameter<'_>],cancelled:&AtomicBool)->Result<QueryResult,WriteError> {
     check_cancelled(cancelled)?;
@@ -182,7 +184,7 @@ pub(super) fn configure<T:Transport>(db:&mut Session<T>,cancelled:&AtomicBool)->
 }
 
 fn collision<T:Transport>(db:&mut Session<T>,id:&[u8;16],cancelled:&AtomicBool)->Result<bool,WriteError> {
-    let result=query(db,COLLISION_SQL,&[Parameter::Bytes(id)],cancelled)?;
+    let result=query(db,COLLISION_SQL,&[Parameter::Uuid(*id)],cancelled)?;
     if result.columns.len()!=1 || result.columns[0].name.as_slice()!=b"present" || result.columns[0].oid!=16 {
         return Err(WriteError::UnexpectedResult);
     }
@@ -217,8 +219,8 @@ fn insert<T:Transport>(db:&mut Session<T>,scope:WriteScope,id:&[u8;16],record:&R
     let tag=text(record.tag())?;
     let data=text(record.ciphertext())?;
     let cek=text(record.content_key())?;
-    let result=query(db,INSERT_SQL,&[Parameter::Bytes(id),Parameter::Bytes(record.id()),
-        Parameter::Bytes(record.host()),Parameter::I64(record.idx()),Parameter::I64(record.timestamp()),
+    let result=query(db,INSERT_SQL,&[Parameter::Uuid(*id),Parameter::Uuid(*record.id()),
+        Parameter::Uuid(*record.host()),Parameter::I64(record.idx()),Parameter::I64(record.timestamp()),
         Parameter::Text(version),Parameter::Text(tag),Parameter::Text(data),Parameter::Text(cek),
         Parameter::I64(scope.user_id)],cancelled)?;
     let did_insert=inserted(&result)?;
@@ -338,6 +340,10 @@ fn query_scoped<S:SessionOperations>(db:&mut S,sql:&str,params:&[Parameter<'_>],
 pub(super) fn configure_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout,
     cancelled:&AtomicBool)->Result<(),WriteError> {
     let settings=query_scoped(db,super::snapshot::SCOPED_SETTINGS_SQL,&[],timeout,cancelled)?;
+    verify_settings(&settings)
+}
+
+fn verify_settings(settings:&QueryResult)->Result<(),WriteError> {
     if settings.command.as_slice()!=b"SELECT 1" || settings.columns.len()!=4
         || !settings.columns.iter().all(|c| c.name.as_slice()==b"current_setting" && c.oid==25) {
         return Err(WriteError::Finish);
@@ -355,7 +361,11 @@ pub(super) fn configure_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWrit
 
 fn collision_scoped<S:SessionOperations>(db:&mut S,id:&[u8;16],timeout:ScopedWriteTimeout,
     cancelled:&AtomicBool)->Result<bool,WriteError> {
-    let result=query_scoped(db,COLLISION_SQL,&[Parameter::Bytes(id)],timeout,cancelled)?;
+    let result=query_scoped(db,COLLISION_SQL,&[Parameter::Uuid(*id)],timeout,cancelled)?;
+    collision_result(&result)
+}
+
+fn collision_result(result:&QueryResult)->Result<bool,WriteError> {
     if result.command.as_slice()!=b"SELECT 1" || result.columns.len()!=1
         || result.columns[0].name.as_slice()!=b"present" || result.columns[0].oid!=16 {
         return Err(WriteError::UnexpectedResult);
@@ -369,18 +379,28 @@ fn collision_scoped<S:SessionOperations>(db:&mut S,id:&[u8;16],timeout:ScopedWri
     }
 }
 
-fn insert_scoped<S:CountedSessionOperations>(db:&mut S,scope:WriteScope,id:&[u8;16],
-    record:&Record,timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<bool,WriteError> {
-    if collision_scoped(db,id,timeout,cancelled)? {return Err(WriteError::IdCollision);}
+fn insert_params<'a>(scope:WriteScope,id:[u8;16],record:&'a Record)->Result<[Parameter<'a>;10],WriteError> {
     let version=text(record.version())?;
     let tag=text(record.tag())?;
     let data=text(record.ciphertext())?;
     let cek=text(record.content_key())?;
-    check_cancelled(cancelled)?;
-    let result=db.query_dml_with_timeout(INSERT_SQL,&[Parameter::Bytes(id),Parameter::Bytes(record.id()),
-        Parameter::Bytes(record.host()),Parameter::I64(record.idx()),Parameter::I64(record.timestamp()),
+    Ok([Parameter::Uuid(id),Parameter::Uuid(*record.id()),
+        Parameter::Uuid(*record.host()),Parameter::I64(record.idx()),Parameter::I64(record.timestamp()),
         Parameter::Text(version),Parameter::Text(tag),Parameter::Text(data),Parameter::Text(cek),
-        Parameter::I64(scope.user_id)],DmlPolicy::InsertOne,TransactionStatus::InTransaction,timeout.duration)
+        Parameter::I64(scope.user_id)])
+}
+
+fn insert_scoped<S:CountedSessionOperations>(db:&mut S,scope:WriteScope,id:&[u8;16],
+    record:&Record,timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<bool,WriteError> {
+    if collision_scoped(db,id,timeout,cancelled)? {return Err(WriteError::IdCollision);}
+    insert_checked(db,scope,id,record,timeout,cancelled)
+}
+
+fn insert_checked<S:CountedSessionOperations>(db:&mut S,scope:WriteScope,id:&[u8;16],
+    record:&Record,timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<bool,WriteError> {
+    let params=insert_params(scope,*id,record)?;
+    check_cancelled(cancelled)?;
+    let result=db.query_dml_with_timeout(INSERT_SQL,&params,DmlPolicy::InsertOne,TransactionStatus::InTransaction,timeout.duration)
         .map_err(|_| WriteError::Backend)?;
     if result.status!=TransactionStatus::InTransaction || db.transaction_status()!=Some(TransactionStatus::InTransaction) {
         return Err(WriteError::Finish);
@@ -428,5 +448,171 @@ pub fn add_prepared_records_scoped<S:CountedSessionOperations>(db:&mut S,
             Ok(report)
         },
         Err(error)=>{rollback_scoped(db,timeout)?;Err(error)},
+    }
+}
+
+// The first statement also checks the internal ID. Planning happens before
+// set_config, so qualify every object/operator and refuse active RLS even
+// if the caller's original row_security would silently filter the lookup.
+// Never register this statement as a controlled read. The lease stays strict.
+const FIRST_ID_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.set_config('search_path','pg_catalog',true) AS current_setting, pg_catalog.set_config('row_security','off',true) AS current_setting, CASE WHEN pg_catalog.row_security_active('public.store'::pg_catalog.regclass) THEN NULL ELSE EXISTS (SELECT 1 FROM public.store WHERE id OPERATOR(pg_catalog.=) $1) END AS present";
+// Opt-in only for an isolated role with these defaults. This registered
+// statement cannot change session state, even outside a transaction. It also
+// returns the account of the live session, or NULL without one.
+pub const SCOPED_FIRST_ID_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security'), CASE WHEN pg_catalog.row_security_active('public.store'::pg_catalog.regclass) THEN NULL ELSE EXISTS (SELECT 1 FROM public.store WHERE id OPERATOR(pg_catalog.=) $1) END AS present, (SELECT user_id FROM sync_private.sessions WHERE digest OPERATOR(pg_catalog.=) $2 AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP) AS session_user_id";
+pub const GROUP_IDS_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = ANY($1::pg_catalog.uuid[])) AS present";
+
+// Only generated UUIDs, as one bound parameter. No SQL or user text here.
+fn check_group<S:SessionOperations>(db:&mut S,ids:&[[u8;16]],timeout:ScopedWriteTimeout,
+    cancelled:&AtomicBool)->Result<(),WriteError> {
+    if ids.is_empty() {return Ok(());}
+    if ids.len()==1 {
+        return if collision_scoped(db,&ids[0],timeout,cancelled)? {Err(WriteError::IdCollision)} else {Ok(())};
+    }
+    let hex=b"0123456789abcdef";
+    let mut list=Vec::with_capacity(ids.len()*33+1);
+    list.push(b'{');
+    for id in ids {
+        if list.len()>1 {list.push(b',');}
+        for &byte in id {
+            list.push(hex[(byte>>4) as usize]);
+            list.push(hex[(byte&15) as usize]);
+        }
+    }
+    list.push(b'}');
+    let result=query_scoped(db,GROUP_IDS_SQL,&[Parameter::Text(text(&list)?)],timeout,cancelled)?;
+    if collision_result(&result)? {return Err(WriteError::IdCollision);}
+    Ok(())
+}
+
+fn first_id<S:SessionOperations>(db:&mut S,session:Option<&[u8]>,user:i64,id:[u8;16],
+    timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<(),WriteError> {
+    let mut result=match session {
+        Some(digest)=>query_scoped(db,SCOPED_FIRST_ID_SQL,&[Parameter::Uuid(id),Parameter::Bytes(digest)],timeout,cancelled)?,
+        None=>query_scoped(db,FIRST_ID_SQL,&[Parameter::Uuid(id)],timeout,cancelled)?,
+    };
+    if session.is_some() {
+        match result.columns.pop() {
+            Some(column) if column.name.as_slice()==b"session_user_id" && column.oid==20=>(),
+            _=>return Err(WriteError::UnexpectedResult),
+        }
+        match result.rows.first_mut().and_then(|row|row.pop()) {
+            Some(Field::I64(owner)) if owner==user=>(),
+            Some(Field::I64(_))|Some(Field::Null)=>return Err(WriteError::Session),
+            _=>return Err(WriteError::UnexpectedResult),
+        }
+    }
+    match result.columns.pop() {
+        Some(column) if column.name.as_slice()==b"present" && column.oid==16=>(),
+        _=>return Err(WriteError::UnexpectedResult),
+    }
+    let value=result.rows.first_mut().and_then(|row|row.pop());
+    verify_settings(&result)?;
+    match value {
+        Some(Field::Bool(false))=>Ok(()),
+        Some(Field::Bool(true))=>Err(WriteError::IdCollision),
+        _=>Err(WriteError::UnexpectedResult),
+    }
+}
+
+fn batch_inside<T:Transport+Send+'static,F:FnMut(&'static str)>(db:&mut SessionLease<'_,T>,
+    session:Option<&[u8]>,batch:&PreparedRecordWrite,timeout:ScopedWriteTimeout,cancelled:&AtomicBool,
+    stage:&mut F)->Result<WriteReport,WriteError> {
+    let ids=&batch.ids;
+    first_id(db,session,batch.scope.user_id,ids[0],timeout,cancelled)?;
+    stage("settings_first_id");
+    if ids.len()==1 {
+        let added=insert_checked(db,batch.scope,&ids[0],&batch.records[0],timeout,cancelled)?;
+        stage("insert");
+        let report=if added {WriteReport{inserted:1,duplicates:0}} else {WriteReport{inserted:0,duplicates:1}};
+        if !policy::write_partition(1,report.inserted,report.duplicates) {return Err(WriteError::UnexpectedResult);}
+        return Ok(report);
+    }
+    check_group(db,&ids[1..],timeout,cancelled)?;
+    stage("remaining_ids");
+    let mut skipped=Vec::new();
+    let mut inserted=0;
+    let mut start=0;
+    while start<ids.len() {
+        // Leave ample space for the Bind/Execute frames under the driver's
+        // 2 MiB request cap, including for non-HTTP callers with large rows.
+        let mut size=0;
+        let mut end=start;
+        while end<ids.len() && end-start<fang_postgres::MAX_BATCH {
+            let r=&batch.records[end];
+            size+=r.version().len()+r.tag().len()+r.ciphertext().len()+r.content_key().len();
+            if size>1048576 {break;}
+            end+=1;
+        }
+        if end==start {return Err(WriteError::BatchLimit);}
+        let mut params=Vec::with_capacity(end-start);
+        for i in start..end {
+            check_cancelled(cancelled)?;
+            params.push(insert_params(batch.scope,ids[i],&batch.records[i])?);
+        }
+        let mut rows=Vec::with_capacity(params.len());
+        for row in &params {rows.push(row.as_slice());}
+        check_cancelled(cancelled)?;
+        let counts=db.execute_many_in_transaction(INSERT_SQL,&rows,timeout.duration)
+            .map_err(|_|WriteError::Backend)?;
+        if db.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(WriteError::Finish);}
+        if counts.len()!=rows.len() {return Err(WriteError::UnexpectedResult);}
+        for (&count,&id) in counts.iter().zip(ids[start..end].iter()) {
+            match count {
+                1=>inserted+=1,
+                0=>skipped.push(id),
+                _=>return Err(WriteError::UnexpectedResult),
+            }
+        }
+        start=end;
+    }
+    stage("insert");
+    check_group(db,&skipped,timeout,cancelled)?;
+    if !policy::write_partition(ids.len(),inserted,skipped.len()) {return Err(WriteError::UnexpectedResult);}
+    check_cancelled(cancelled)?;
+    Ok(WriteReport{inserted,duplicates:skipped.len()})
+}
+
+/// Single-use sync upload for the pinned store schema. One explicit strict
+/// transaction. Cancellation between exchanges and before commit. Callers
+/// requiring per-row exchange boundaries use add_prepared_records_scoped.
+/// The callback receives only static stage labels. Never replay CommitUnknown.
+pub fn add_prepared_records_leased<T:Transport+Send+'static,F:FnMut(&'static str)>(
+    db:&mut SessionLease<'_,T>,batch:PreparedRecordWrite,timeout:ScopedWriteTimeout,
+    cancelled:&AtomicBool,stage:F)->Result<WriteReport,WriteError> {
+    submit(db,batch,timeout,cancelled,stage,None)
+}
+
+/// Use only with a dedicated, audited scoped pool. Verify the same settings
+/// as the strict implementation before inserting, and in the same statement
+/// that the digest still belongs to a live session of the batch's account.
+/// Otherwise return WriteError::Session and store nothing. An empty batch
+/// sends nothing and checks no session. On failure roll back, never switch
+/// paths or replay the operation.
+pub fn add_prepared_records_cached<T:Transport+Send+'static,F:FnMut(&'static str)>(
+    db:&mut SessionLease<'_,T>,batch:PreparedRecordWrite,digest:&[u8],timeout:ScopedWriteTimeout,
+    cancelled:&AtomicBool,stage:F)->Result<WriteReport,WriteError> {
+    submit(db,batch,timeout,cancelled,stage,Some(digest))
+}
+
+fn submit<T:Transport+Send+'static,F:FnMut(&'static str)>(
+    db:&mut SessionLease<'_,T>,batch:PreparedRecordWrite,timeout:ScopedWriteTimeout,
+    cancelled:&AtomicBool,mut stage:F,session:Option<&[u8]>)->Result<WriteReport,WriteError> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
+    check_cancelled(cancelled)?;
+    if batch.ids.len()!=batch.records.len() || !policy::write_count(batch.records.len()) {
+        return Err(WriteError::UnexpectedResult);
+    }
+    if batch.records.is_empty() {return Ok(WriteReport{inserted:0,duplicates:0});}
+    begin_scoped(db,timeout)?;
+    stage("begin");
+    match batch_inside(db,session,&batch,timeout,cancelled,&mut stage) {
+        Ok(report)=>{
+            if check_cancelled(cancelled).is_err() {rollback_scoped(db,timeout)?;return Err(WriteError::Cancelled);}
+            commit_scoped(db,timeout)?;
+            stage("commit");
+            Ok(report)
+        }
+        Err(error)=>{rollback_scoped(db,timeout)?;Err(error)}
     }
 }

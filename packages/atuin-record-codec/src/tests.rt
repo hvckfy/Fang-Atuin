@@ -275,8 +275,28 @@ fn explicit_document_profile_preserves_standard_and_all_64_65_100_records() {
         assert_eq!(decode(&wire,&codec).err(),Some(Error::DocumentLimit));
         let exact=RecordDocumentLimit::new(wire.len()).unwrap();
         let short=RecordDocumentLimit::new(wire.len()-1).unwrap();
+        let indexed=JsonTree::parse_with_limits(&wire,exact.fang_limits().unwrap()).unwrap();
+        assert!(decode_tree(&indexed,&codec).unwrap()==records);
         assert!(decode_with_limit(&wire,&codec,exact).unwrap()==records);
         assert_eq!(encode_with_limit(&records,&codec,exact).unwrap(),wire);
+        let mut borrowed=BorrowedPage::new(exact,count).unwrap();
+        for row in &records {
+            borrowed=borrowed.push(row.id(),row.idx(),row.host(),row.timestamp(),
+                row.version(),row.tag(),row.ciphertext(),row.content_key()).unwrap();
+        }
+        assert_eq!(borrowed.finish().unwrap(),wire);
+        assert_eq!(BorrowedPage::new(exact,count).unwrap().finish().unwrap().as_slice(),b"[]");
+        let mut partial=BorrowedPage::new(exact,count).unwrap();
+        for row in &records[..2] {
+            partial=partial.push(row.id(),row.idx(),row.host(),row.timestamp(),
+                row.version(),row.tag(),row.ciphertext(),row.content_key()).unwrap();
+        }
+        assert_eq!(partial.finish().unwrap(),encode_with_limit(&records[..2],&codec,exact).unwrap());
+        let tiny=RecordDocumentLimit::new(2).unwrap();
+        assert_eq!(BorrowedPage::new(exact,0).unwrap().push(&identity(1),0,&identity(2),0,
+            b"",b"",b"",b"").err(),Some(Error::BatchLimit));
+        assert_eq!(BorrowedPage::new(tiny,1).unwrap().push(&identity(1),0,&identity(2),0,
+            b"",b"",b"",b"").err(),Some(Error::OutputLimit));
         assert_eq!(encode_with_limit(&records,&codec,short).err(),Some(Error::OutputLimit));
         assert_eq!(decode_with_limit(&wire,&codec,short).err(),Some(Error::DocumentLimit));
     }

@@ -1,14 +1,14 @@
 #![dialect(Rust)]
 
 use atuin_record_codec::Record;
-use fang_postgres::{Column, Field, QueryResult};
+use fang_postgres::{Column, Field, FieldRef, QueryResult};
 use super::{checked_tag,policy,page::Witness,Error,SeriesTail};
 
 const PAGE_COLUMNS: [(&[u8],u32);9] = [
-    (b"user_id",20),(b"client_id",17),(b"host",17),(b"idx",20),(b"timestamp",20),
+    (b"user_id",20),(b"client_id",2950),(b"host",2950),(b"idx",20),(b"timestamp",20),
     (b"version",25),(b"tag",25),(b"data",25),(b"cek",25),
 ];
-const STATUS_COLUMNS: [(&[u8],u32);4] = [(b"user_id",20),(b"host",17),(b"tag",25),(b"idx",20)];
+const STATUS_COLUMNS: [(&[u8],u32);4] = [(b"user_id",20),(b"host",2950),(b"tag",25),(b"idx",20)];
 
 pub(super) fn columns(actual: &[Column],expected: &[(&[u8],u32)])->Result<(),Error> {
     if actual.len()!=expected.len() { return Err(Error::RowShape); }
@@ -16,13 +16,6 @@ pub(super) fn columns(actual: &[Column],expected: &[(&[u8],u32)])->Result<(),Err
         if column.oid!=oid || column.name.as_slice()!=name { return Err(Error::RowShape); }
     }
     Ok(())
-}
-
-fn uuid_bytes(bytes:&[u8])->Result<[u8;16],Error> {
-    if bytes.len()!=16 { return Err(Error::RowShape); }
-    let mut value=[0u8;16];
-    value.copy_from_slice(bytes);
-    Ok(value)
 }
 
 fn check_user(value:Option<Field>,user_id:i64)->Result<(),Error> {
@@ -38,9 +31,9 @@ fn record(row:Vec<Field>,user_id:i64)->Result<Record,Error> {
     let mut fields=row.into_iter();
     check_user(fields.next(),user_id)?;
     match (fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next()) {
-        (Some(Field::Bytes(id)),Some(Field::Bytes(host)),Some(Field::I64(idx)),Some(Field::I64(timestamp)),
+        (Some(Field::Uuid(id)),Some(Field::Uuid(host)),Some(Field::I64(idx)),Some(Field::I64(timestamp)),
             Some(Field::Text(version)),Some(Field::Text(tag)),Some(Field::Text(data)),Some(Field::Text(cek)))=>
-            Record::from_parts(uuid_bytes(&id)?,idx,uuid_bytes(&host)?,timestamp,version,tag,data,cek)
+            Record::from_parts(id,idx,host,timestamp,version,tag,data,cek)
                 .map_err(|_| Error::RowShape),
         _=>Err(Error::RowShape),
     }
@@ -52,16 +45,23 @@ pub(super) fn page(result:QueryResult,user_id:i64,host:&[u8;16],tag:&[u8],start:
     checked_records(result.rows,user_id,host,tag,start)
 }
 
-/// The exact observed row count, normal command tag and raw UTF8 field sum
-/// must agree with the preflight from the same snapshot. No prefix accepted.
+fn page_metadata(result:&QueryResult,actual:usize,count:usize,witness:Witness)->Result<(),Error> {
+    columns(&result.columns,&PAGE_COLUMNS)?;
+    if !policy::profile_rows(actual,count,witness.count) {return Err(Error::Limit);}
+    let mut expected=b"SELECT ".to_vec();
+    expected.extend_from_slice(actual.to_string().as_bytes());
+    if result.command!=expected {return Err(Error::RowShape);}
+    Ok(())
+}
+
 pub(super) fn profiled_page(result:QueryResult,user_id:i64,host:&[u8;16],tag:&[u8],start:i64,
     count:usize,witness:Witness,limit:usize)->Result<Vec<Record>,Error> {
-    columns(&result.columns,&PAGE_COLUMNS)?;
-    if !policy::profile_rows(result.rows.len(),count,witness.count) {return Err(Error::Limit);}
-    let mut expected=b"SELECT ".to_vec();
-    expected.extend_from_slice(result.rows.len().to_string().as_bytes());
-    if result.command!=expected {return Err(Error::RowShape);}
+    page_metadata(&result,result.rows.len(),count,witness)?;
     let records=checked_records(result.rows,user_id,host,tag,start)?;
+    check_bytes(records,witness,limit)
+}
+
+fn check_bytes(records:Vec<Record>,witness:Witness,limit:usize)->Result<Vec<Record>,Error> {
     let mut used=0usize;
     for record in &records {
         for field in [record.version(),record.tag(),record.ciphertext(),record.content_key()] {
@@ -73,16 +73,49 @@ pub(super) fn profiled_page(result:QueryResult,user_id:i64,host:&[u8;16],tag:&[u
     Ok(records)
 }
 
-fn checked_records(rows:Vec<Vec<Field>>,user_id:i64,host:&[u8;16],tag:&[u8],start:i64)->Result<Vec<Record>,Error> {
-    let mut records:Vec<Record>=Vec::new();
-    for row in rows {
-        let value=record(row,user_id)?;
-        if value.host()!=host || value.tag()!=tag || value.idx()<start {return Err(Error::RowScope);}
-        if let Some(previous)=records.last() {
-            if previous.idx()>=value.idx() {return Err(Error::RowScope);}
-        }
-        records.push(value);
+fn push_checked(records:&mut Vec<Record>,value:Record,host:&[u8;16],tag:&[u8],start:i64)->Result<(),Error> {
+    if value.host()!=host || value.tag()!=tag || value.idx()<start {return Err(Error::RowScope);}
+    if let Some(previous)=records.last() {
+        if previous.idx()>=value.idx() {return Err(Error::RowScope);}
     }
+    records.push(value);
+    Ok(())
+}
+
+fn checked_records(rows:Vec<Vec<Field>>,user_id:i64,host:&[u8;16],tag:&[u8],start:i64)->Result<Vec<Record>,Error> {
+    let mut records=Vec::with_capacity(rows.len());
+    for row in rows {
+        push_checked(&mut records,record(row,user_id)?,host,tag,start)?;
+    }
+    Ok(records)
+}
+
+// The driver lends one frame at a time. Copy only the text retained by the
+// typed record. Never let a borrow, partial page or database field escape.
+pub(super) fn borrow_record(records:&mut Vec<Record>,fields:&[FieldRef<'_>],user_id:i64,
+    host:&[u8;16],tag:&[u8],start:i64,observed:Witness,used:&mut usize)->Result<(),Error> {
+    if records.len()>=observed.count {return Err(Error::Limit);}
+    let [FieldRef::I64(user),FieldRef::Uuid(id),FieldRef::Uuid(actual_host),
+        FieldRef::I64(idx),FieldRef::I64(timestamp),FieldRef::Text(version),
+        FieldRef::Text(actual_tag),FieldRef::Text(data),FieldRef::Text(cek)]=fields
+        else {return Err(Error::RowShape);};
+    if *user!=user_id {return Err(Error::RowScope);}
+    let mut size=*used;
+    for field in [*version,*actual_tag,*data,*cek] {
+        if !policy::raw_fits(size,field.len(),observed.raw) {return Err(Error::Limit);}
+        size+=field.len();
+    }
+    let value=Record::from_parts(*id,*idx,*actual_host,*timestamp,version.to_vec(),
+        actual_tag.to_vec(),data.to_vec(),cek.to_vec()).map_err(|_|Error::RowShape)?;
+    push_checked(records,value,host,tag,start)?;
+    *used=size;
+    Ok(())
+}
+
+pub(super) fn borrowed_page(result:QueryResult,records:Vec<Record>,count:usize,
+    observed:Witness,used:usize)->Result<Vec<Record>,Error> {
+    page_metadata(&result,records.len(),count,observed)?;
+    if !result.rows.is_empty() || used!=observed.raw {return Err(Error::RowShape);}
     Ok(records)
 }
 
@@ -91,9 +124,9 @@ fn tail(row:Vec<Field>,user_id:i64)->Result<SeriesTail,Error> {
     let mut fields=row.into_iter();
     check_user(fields.next(),user_id)?;
     match (fields.next(),fields.next(),fields.next()) {
-        (Some(Field::Bytes(host)),Some(Field::Text(tag)),Some(Field::I64(idx)))=>{
+        (Some(Field::Uuid(host)),Some(Field::Text(tag)),Some(Field::I64(idx)))=>{
             if idx<0 || checked_tag(&tag).is_err() {return Err(Error::RowShape);}
-            Ok(SeriesTail{host:uuid_bytes(&host)?,tag,idx})
+            Ok(SeriesTail{host,tag,idx})
         }
         _=>Err(Error::RowShape),
     }
@@ -102,7 +135,7 @@ fn tail(row:Vec<Field>,user_id:i64)->Result<SeriesTail,Error> {
 pub(super) fn tails(result:QueryResult,user_id:i64)->Result<Vec<SeriesTail>,Error> {
     columns(&result.columns,&STATUS_COLUMNS)?;
     if !policy::series_count(result.rows.len()) {return Err(Error::Limit);}
-    let mut points:Vec<SeriesTail>=Vec::new();
+    let mut points:Vec<SeriesTail>=Vec::with_capacity(result.rows.len());
     for row in result.rows {
         let point=tail(row,user_id)?;
         if points.iter().any(|old| old.host==point.host && old.tag==point.tag) {return Err(Error::RowScope);}

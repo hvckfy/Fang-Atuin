@@ -45,3 +45,9 @@ modes against the base. It still checks the current event head, the actual
 working files and their physical build inputs. Provider and mutation runs
 must produce fresh evidence. A subsequent codec change needs a separate
 scope review. This does not implement the approval service proposed in #56.
+
+The dependency repeat uses scope stage3-fang-3ff181b7-v1 against 7cff203e.
+The six codec substitutions are the module pin, evidence pin, README, page
+encoder, status ordering and tests. The native status projection and A3 bytea projection have
+separate exact digests. Only the host representation differs. No historical
+provider result is evidence for the new dependency graph.

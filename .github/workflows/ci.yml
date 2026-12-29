@@ -1,10 +1,10 @@
 name: Fang-Atuin CI
 on:
   pull_request:
-    paths: ['src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'fixtures/upstream-client-reference/**', 'packages/atuin-auth-codec/**', 'packages/atuin-postgres-records/**', 'packages/atuin-protected-record-owner/**', 'packages/atuin-record-codec/**', 'packages/atuin-record-http-response/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
+    paths: ['**/MODULE.bazel', 'src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'fixtures/upstream-client-reference/**', 'packages/atuin-auth-codec/**', 'packages/atuin-postgres-records/**', 'packages/atuin-protected-record-owner/**', 'packages/atuin-record-codec/**', 'packages/atuin-record-http-response/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
   push:
     branches: [main]
-    paths: ['src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'fixtures/upstream-client-reference/**', 'packages/atuin-auth-codec/**', 'packages/atuin-postgres-records/**', 'packages/atuin-protected-record-owner/**', 'packages/atuin-record-codec/**', 'packages/atuin-record-http-response/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
+    paths: ['**/MODULE.bazel', 'src/**', 'cmd/**', 'tests/**', 'benchmarks/**', 'fixtures/upstream-client-reference/**', 'packages/atuin-auth-codec/**', 'packages/atuin-postgres-records/**', 'packages/atuin-protected-record-owner/**', 'packages/atuin-record-codec/**', 'packages/atuin-record-http-response/**', 'BUILD.bazel', 'MODULE.bazel*', '.bazel*', '.github/workflows/ci.yml', '**.md', 'LICENSE']
   workflow_dispatch:
     inputs:
       compare_stage3:
@@ -40,6 +40,8 @@ jobs:
           path: ~/.cache/rattle-proofs
           key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
       - run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
+      - name: Check the service and standalone package Git pins
+        run: python3 -I -B tests/check_module_pins.py
       - name: Build and verify exact pinned consumer
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -176,11 +178,11 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: hvckfy/Rattle-Fang
-          ref: c5d498fbbc7fc35e201fe0165bd4201da0b2f571
+          ref: 3ff181b7f5d45a7ae5ef292235bf886aa212ddbc
           path: fang-reference
           persist-credentials: false
       - run: |
-          test "$(git -C fang-reference rev-parse HEAD)" = c5d498fbbc7fc35e201fe0165bd4201da0b2f571
+          test "$(git -C fang-reference rev-parse HEAD)" = 3ff181b7f5d45a7ae5ef292235bf886aa212ddbc
           python3 -I benchmarks/prepare_client.py fang-reference/benchmarks/client/main.go "$RUNNER_TEMP/health-client.go"
           grep -q 'case "atuin-health"' "$RUNNER_TEMP/health-client.go"
 

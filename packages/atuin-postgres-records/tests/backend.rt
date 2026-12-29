@@ -1,13 +1,21 @@
 #![dialect(Rust)]
 
 // Test executable only. Existing approved disposable loopback PG fixture.
-use atuin_postgres_records::{next_records,next_records_json,series_tails,Error,ReadScope,JsonPageProfile,JsonPageError,MAX_PAGE_RECORDS,
-    next_records_scoped,next_records_json_scoped,series_tails_scoped,ScopedReadTimeout};
+use atuin_postgres_records::{session_page,session_status,SESSION_EMPTY_STATUS_SQL,SESSION_EMPTY_PAGE_SQL,SESSION_STATUS_SQL,SESSION_PAGE_SQL,
+    next_records,next_records_json,series_tails,Error,ReadScope,JsonPageProfile,JsonPageError,MAX_PAGE_RECORDS,
+    next_records_scoped,next_records_json_scoped,next_records_json_leased,series_tails_scoped,ScopedReadTimeout};
 use fang_postgres::{Connection,Error as PgError,Field,Pool,SessionOperations,TransactionStatus};
 use atuin_record_codec::{self as codec,decode,decode_with_limit,encode,FangUuidCodec,RecordDocumentLimit,MAX_PROFILE_DOCUMENT_BYTES};
 use std::time::Duration;
 
 fn identity(last:u8)->[u8;16] {let mut bytes=[0u8;16]; bytes[15]=last; bytes}
+
+// The fixture stores each session under 32 equal bytes. An unknown, expired
+// or future session must not name an account, even with stored rows.
+const EXPIRED:u8=201;
+const FUTURE:u8=202;
+const UNKNOWN:u8=203;
+fn digest(session:u8)->[u8;32] {[session;32]}
 
 fn scoped_timeout()->ScopedReadTimeout {
     ScopedReadTimeout::from_millis(5000).unwrap()
@@ -157,6 +165,11 @@ fn main() {
             let pool=Pool::loopback_trust(15433,"fang","fang",1,timeout).unwrap();
             let mut lease=pool.checkout(timeout).unwrap();
             scoped_role_refusal(&mut lease);
+            lease.query("SET ROLE records_reader",&[]).unwrap();
+            assert_eq!(session_status(&mut lease,&digest(11),scoped_timeout()).err(),Some(Error::RowShape));
+            assert_eq!(session_page(&mut lease,&digest(11),&host,b"history",None,1,
+                JsonPageProfile::new(100,65536).unwrap(),scoped_timeout()).err(),Some(JsonPageError::Read(Error::RowShape)));
+            lease.query("RESET ROLE",&[]).unwrap();
             lease.release().unwrap();
             let mut reused=pool.checkout(timeout).unwrap();
             assert_eq!(series_tails_scoped(&mut reused,user,scoped_timeout()).unwrap().len(),4);
@@ -178,6 +191,81 @@ fn main() {
             lease.query("SET search_path TO public, pg_catalog",&[]).unwrap();
             let inherited=lease.query("SHOW search_path",&[]).unwrap();
             let owned=scoped_witness(&mut lease);
+            // Compare complete documents and rejection behavior using the
+            // same backend, including the other tenant and escaped overflow.
+            let profile=JsonPageProfile::new(100,MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+            // Reuse a single backend across tenants, empty results and errors.
+            // The pool requires a static registry. Materialize these three
+            // references once for this short-lived fixture process, keeping
+            // its proof graph independent of cross-crate constant evaluation.
+            let reads:&'static [&'static str;4]=Box::leak(Box::new([SESSION_EMPTY_STATUS_SQL,SESSION_EMPTY_PAGE_SQL,
+                SESSION_STATUS_SQL,SESSION_PAGE_SQL]));
+            let cached=Pool::loopback_trust(15433,"fang","fang",1,timeout).unwrap()
+                .with_controlled_reads(reads,4).unwrap();
+            for (session,reader) in [(11u8,user),(22,other),(11,user)] {
+                let mut fast=cached.checkout(timeout).unwrap();
+                let tails=series_tails_scoped(&mut lease,reader,scoped_timeout()).unwrap();
+                assert!(session_status(&mut fast,&digest(session),scoped_timeout())==Ok(Some(tails)));
+                fast.release().unwrap();
+            }
+            for session in [EXPIRED,FUTURE,UNKNOWN] {
+                let mut fast=cached.checkout(timeout).unwrap();
+                assert!(session_status(&mut fast,&digest(session),scoped_timeout())==Ok(None));
+                assert_eq!(session_page(&mut fast,&digest(session),&host,b"page",None,100,profile,scoped_timeout()),Ok(None));
+                assert!(session_status(&mut fast,&digest(session)[..31],scoped_timeout())==Ok(None));
+                fast.release().unwrap();
+            }
+            // The confirming statements report rows that a first read missed.
+            for (sql,tag,empty) in [(SESSION_EMPTY_STATUS_SQL,None,false),
+                (SESSION_EMPTY_PAGE_SQL,Some((b"page".as_slice(),0)),false),
+                (SESSION_EMPTY_PAGE_SQL,Some((b"page".as_slice(),i64::MAX)),true),
+                (SESSION_EMPTY_PAGE_SQL,Some((b"absent".as_slice(),0)),true)] {
+                let owner=digest(110);
+                let mut params=vec![fang_postgres::Parameter::Bytes(&owner)];
+                if let Some((tag,start))=tag {
+                    params.push(fang_postgres::Parameter::Text(std::str::from_utf8(tag).unwrap()));
+                    params.push(fang_postgres::Parameter::Uuid(host));
+                    params.push(fang_postgres::Parameter::I64(start));
+                }
+                let mut fast=cached.checkout(timeout).unwrap();
+                assert_eq!(fast.query(sql,&params).unwrap().rows,vec![vec![Field::Bool(true),Field::Bool(empty)]]);
+                fast.release().unwrap();
+            }
+            // A field over its own limit is refused, never shortened or skipped.
+            let mut fast=cached.checkout(timeout).unwrap();
+            assert_eq!(session_page(&mut fast,&digest(44),&host,b"legacy",None,1,profile,scoped_timeout()),
+                Err(JsonPageError::Read(Error::RowShape)));
+            assert_eq!(session_page(&mut fast,&digest(110),&host,b"page",None,101,profile,scoped_timeout()),
+                Err(JsonPageError::Read(Error::Page)));
+            assert_eq!(session_page(&mut fast,&digest(110),&host,b"page",Some(-1),1,profile,scoped_timeout()),
+                Err(JsonPageError::Read(Error::Page)));
+            assert_eq!(fast.transaction_status(),Some(TransactionStatus::Idle));
+            fast.release().unwrap();
+            for (session,tag,start,count,exchanges) in [
+                (110u8,b"page".as_slice(),None,100,1),
+                (110,b"page".as_slice(),None,0,2),
+                (110,b"page".as_slice(),Some(100),100,1),
+                (110,b"absent".as_slice(),None,100,2),
+                (111,b"page".as_slice(),None,100,1),
+                (110,b"raw-over".as_slice(),None,100,1),
+                (110,b"escaped-over".as_slice(),None,100,1),
+            ] {
+                let reader=ReadScope::from_trusted_user_id(session as i64).unwrap();
+                let reference=next_records_json_scoped(&mut lease,reader,&host,tag,start,count,profile,scoped_timeout());
+                let streamed=next_records_json_leased(&mut lease,reader,&host,tag,start,count,profile,scoped_timeout());
+                assert_eq!(streamed,reference);
+                let mut fast=cached.checkout(timeout).unwrap();
+                let before=fast.stats().unwrap().exchanges;
+                let page=session_page(&mut fast,&digest(session),&host,tag,start,count,profile,scoped_timeout());
+                // Without a separate size query the document limit refuses
+                // both oversized pages.
+                let expected=if tag==b"raw-over" {Err(JsonPageError::Encode(codec::Error::OutputLimit))} else {reference.map(Some)};
+                assert_eq!(page,expected);
+                assert_eq!(fast.stats().unwrap().exchanges-before,exchanges);
+                assert_eq!(fast.transaction_status(),Some(TransactionStatus::Idle));
+                fast.release().unwrap();
+                assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+            }
             assert_eq!(lease.query("SHOW search_path",&[]).unwrap(),inherited);
             assert!(matches!(pool.checkout(Duration::from_millis(50)),Err(PgError::Timeout)));
             lease.release().unwrap();
@@ -332,6 +420,12 @@ fn main() {
             assert_eq!(next_records_json(&mut db,scope,&host,b"page",None,100,profile).err(),Some(JsonPageError::Read(Error::RowShape)));
             assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
             assert_eq!(db.query("SELECT pg_catalog.octet_length(data)::pg_catalog.int8 FROM public.store",&[]).unwrap().rows,vec![vec![Field::I64(1)]]);
+            let pool=Pool::loopback_trust(15433,"fang",database,1,Duration::from_secs(5)).unwrap();
+            let mut lease=pool.checkout(Duration::from_secs(5)).unwrap();
+            assert_eq!(session_page(&mut lease,&digest(110),&host,b"page",None,100,profile,scoped_timeout()),
+                Err(JsonPageError::Read(Error::RowShape)));
+            assert_eq!(session_status(&mut lease,&digest(110),scoped_timeout()).err(),Some(Error::RowShape));
+            lease.release().unwrap();
             println!("Real LATIN1 server/UTF8 client encoding witness refused and independently synchronized Idle preserved");
         }
         _=>panic!("invalid disposable fixture case"),

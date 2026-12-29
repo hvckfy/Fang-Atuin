@@ -17,8 +17,8 @@ import tempfile
 TARGETS = ("read_test_harness", "read_fixture", "write_fixture", "reset_fixture",
            "prepared_consumer")
 RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
-DRIVER = "ba9374a4cc07d65de61f8b5d3fa1ba6a73e1d8b8"
-DRIVER_TREE = "474640d90b3fd87a8463c6fb48fe722f437591c9"
+DRIVER = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc"
+DRIVER_TREE = "abfab52eed3bc1febd205cfd424d3c7712115675"
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 MAX_REPORT = 32 * 1024 * 1024

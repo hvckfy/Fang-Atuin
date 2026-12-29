@@ -32,13 +32,19 @@ SELECT ('10000000-0000-0000-0000-'||lpad(i::text,12,'0'))::uuid,
        '00000000-0000-0000-0000-000000000009'::uuid, i, 0, 'v1', 'series-'||i, '', '', 33
 FROM generate_series(1,129) AS i;
 SQL
+# The same session table as docs/sync-role.sql. The digests are synthetic.
+sessions="$(sed -n '/^CREATE SCHEMA/,/^);/{/^REVOKE/d;p;}' ../../docs/sync-role.sql)"
+[[ "$sessions" == *"CREATE TABLE sync_private.sessions"* ]]
+sql -c "$sessions"
+sql -c "INSERT INTO sync_private.sessions(digest,user_id)
+SELECT pg_catalog.decode(pg_catalog.repeat(pg_catalog.lpad(pg_catalog.to_hex(n),2,'0'),32),'hex'),n FROM unnest(ARRAY[11,22,44]) AS n"
 "$fixture" exact
 "$fixture" overflow
 "$fixture" legacy
 sql <<'SQL'
 CREATE ROLE records_reader;
-GRANT USAGE ON SCHEMA public TO records_reader;
-GRANT SELECT ON public.store TO records_reader;
+GRANT USAGE ON SCHEMA public,sync_private TO records_reader;
+GRANT SELECT ON public.store,sync_private.sessions TO records_reader;
 ALTER TABLE public.store ENABLE ROW LEVEL SECURITY;
 CREATE POLICY hide_store ON public.store FOR SELECT TO records_reader USING (false);
 SQL
@@ -81,6 +87,15 @@ SELECT ('32000000-0000-0000-0000-'||lpad(pg_catalog.to_hex(i+1),12,'0'))::uuid,
        'Legacy','escaped-over',repeat(chr(1),2048),'',110
 FROM generate_series(0,99) AS i;
 SQL
+sql <<'SQL'
+INSERT INTO sync_private.sessions(digest,user_id)
+SELECT pg_catalog.decode(pg_catalog.repeat(pg_catalog.lpad(pg_catalog.to_hex(n),2,'0'),32),'hex'),n FROM unnest(ARRAY[110,111]) AS n;
+INSERT INTO sync_private.sessions(digest,user_id,issued_at,expires_at)
+SELECT pg_catalog.decode(pg_catalog.repeat(pg_catalog.lpad(pg_catalog.to_hex(n),2,'0'),32),'hex'),110,
+       CURRENT_TIMESTAMP + CASE n WHEN 201 THEN interval '-2 days' ELSE interval '1 day' END,
+       CURRENT_TIMESTAMP + CASE n WHEN 201 THEN interval '-1 second' ELSE interval '2 days' END
+FROM unnest(ARRAY[201,202]) AS n;
+SQL
 test "$(sql -Atc "SELECT count(*) FROM public.store WHERE user_id=110 AND tag='page'")" = 105
 test "$(sql -Atc "SELECT count(*) FROM public.store WHERE user_id=111 AND tag='page'")" = 1
 test "$(sql -Atc "SELECT sum(octet_length(data)) FROM public.store WHERE user_id=110 AND tag='raw-over'")" = 1200000
@@ -108,6 +123,8 @@ INSERT INTO public.store(id,client_id,host,idx,timestamp,version,tag,data,cek,us
 VALUES ('50000000-0000-0000-0000-000000000001','60000000-0000-0000-0000-000000000001',
         '00000000-0000-0000-0000-000000000009',0,0,'Legacy','page',pg_catalog.chr(233),'',110);
 SQL
+latin1_sql -c "$sessions"
+latin1_sql -c "INSERT INTO sync_private.sessions(digest,user_id) VALUES (pg_catalog.decode(pg_catalog.repeat('6e',32),'hex'),110)"
 test "$(latin1_sql -Atc "SHOW server_encoding")" = LATIN1
 test "$(latin1_sql -Atc "SHOW client_encoding")" = UTF8
 test "$(latin1_sql -Atc "SELECT pg_catalog.octet_length(data)::text || ':' || pg_catalog.octet_length(pg_catalog.convert_to(data,'UTF8'))::text FROM public.store")" = '1:2'

@@ -56,6 +56,14 @@ The [explicit store-reset interface](packages/atuin-postgres-records/README.md#e
 
 ## Stage 3 progress
 
+Repeat #7 on [Fang 3ff181b7](docs/STAGE3.md#fang-3ff181b7-repeat) with the paired workload of the [64b34403 repeat](docs/STAGE3.md#fang-64b34403-repeat). Keep any explicit writer API migration separate.
+
+The next #7 step [checks sessions inside the read and upload statements](docs/STAGE3.md#session-checks-inside-the-statements) and measures a [release build](docs/STAGE3.md#release-build) against stock Atuin on upload, download and mixed load.
+
+For the [controlled read repeat](docs/STAGE3.md#single-statement-sync-reads), compare pages and indexes against the transaction-based readers on PostgreSQL, then compare the unified executable against stock Atuin after client acceptance.
+
+For #7, compare the Fang #639 dependency update alone with [explicit use of its PostgreSQL APIs](docs/STAGE3.md#postgresql-driver-comparison). Report results only after the stock client passes.
+
 [Issue #69](https://github.com/hvckfy/Fang-Atuin/issues/69) tracks the [unified command proof graph](tests/path-prefix/README.md#unified-command). The historical standalone evidence above applies to its original revision. The [A3 source identity checks](packages/atuin-protected-record-owner/ci/ACCEPTANCE.md) separately pin the optimization candidate and its base.
 
 The merged [optional storage-free auth codec](packages/atuin-auth-codec/README.md) is a bounded #4 slice: borrowed password and opaque-header admission, explicit decoded byte and ASCII registration rules, shape-before-admit, caller-owned exact-buffer password decoding, required and optional fields, duplicate known field rejection, fixed identity/error/empty response shapes, without routes/provider/store or default runtime changes. Merged [#32](https://github.com/hvckfy/Fang-Atuin/pull/32), exact `d1a735b97265f1e7a2d120232d03614f3c2e8894`, passed the [hosted proof/native/independent fixture gate](https://github.com/hvckfy/Fang-Atuin/actions/runs/51681173616) and [ordinary CI](https://github.com/hvckfy/Fang-Atuin/actions/runs/51681173438): fourteen production-called scalar contracts, twenty-one dual-owner theorem controls with equivalent/restored theorem-build positives, native boundaries and independent synthetic byte counts and exact-match bits. A separate bounded CPU job queue and one-shot dynamic HTTP completion API in Fang are needed before serving expensive authentication without blocking request workers. Stock same-token login/storage compatibility is restricted to separately approved synthetic disposable CI. Real provider, authenticated DB transactions, route/tenant isolation, unchanged official CLI and complete sync remain before stage 3's benchmark.
@@ -112,3 +120,14 @@ candidate has a separate session table and is not an A3 migration.
 empty-database initialization now runs through the same executable.
 An optional manual comparison depends on hosted success, validates the
 receipt SHA-256, and performs alternating trials. The first comparison completed with 24 valid trials and zero request errors.
+
+### Stage 3 application repeat (issue #7)
+
+Compare the application-only changes against 52381442475 and 52382969994.
+Require the real-client gate before timing. Retain the strict write reset
+and existing page query. Treat the combined worker, codec and transaction
+changes as one experiment. No new backend or Stage 4 compatibility claim.
+
+For #7, measure opt-in scoped uploads separately from the dependency-only
+control 9a19740. Require rejection of ordinary role defaults, real client
+sync and the existing lifecycle including store reset before comparison.

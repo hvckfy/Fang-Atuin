@@ -5,7 +5,7 @@
 //! a raw transport, pool slot, credential or application authentication.
 
 use atuin_record_codec::{self as codec, FangUuidCodec, Record};
-use fang_postgres::{Parameter, QueryResult, SessionOperations, TransactionStatus};
+use fang_postgres::{Field, Parameter, QueryResult, SessionLease, SessionOperations, TransactionStatus, Transport};
 use std::time::Duration;
 use super::{checked_tag, page, policy, rows, snapshot, Error, JsonPageError,
     JsonPageProfile, ReadScope, SeriesTail, MAX_SERIES, NEXT_SQL, STATUS_SQL};
@@ -99,7 +99,7 @@ pub fn next_records_scoped<S:SessionOperations>(db:&mut S,scope:ReadScope,host:&
     if from<0 {return Err(Error::Page);}
     let tag_text=checked_tag(tag)?;
     let result=read(db,NEXT_SQL,&[Parameter::I64(scope.user_id),Parameter::Text(tag_text),
-        Parameter::Bytes(host),Parameter::I64(from),Parameter::I64(count as i64)],timeout)?;
+        Parameter::Uuid(*host),Parameter::I64(from),Parameter::I64(count as i64)],timeout)?;
     rows::page(result,scope.user_id,host,tag,from,count)
 }
 
@@ -112,33 +112,252 @@ pub fn series_tails_scoped<S:SessionOperations>(db:&mut S,scope:ReadScope,
     rows::tails(result,scope.user_id)
 }
 
-fn profile_in_snapshot<S:SessionOperations>(db:&mut S,params:&[Parameter<'_>],
-    count:usize,limit:usize,timeout:ScopedReadTimeout)->Result<(QueryResult,page::Witness),Error> {
-    setup(db,timeout)?;
-    let observed=page::witness(query(db,page::PREFLIGHT_SQL,params,timeout)?,count,limit)?;
-    let result=query(db,NEXT_SQL,params,timeout)?;
-    Ok((result,observed))
+// Keep preflight and payload in one checked snapshot for both consumers.
+// No caller may publish results until the strict rollback has succeeded.
+fn load_page<S:SessionOperations,T,F:FnOnce(&mut S,&[Parameter<'_>],page::Witness)->Result<T,Error>>(
+    db:&mut S,scope:ReadScope,host:&[u8;16],tag:&[u8],from:i64,count:usize,
+    profile:JsonPageProfile,timeout:ScopedReadTimeout,fetch:F)->Result<(T,page::Witness),Error> {
+    if from<0 || !policy::profile_records(profile.max_records(),count) {return Err(Error::Page);}
+    let params=[Parameter::I64(scope.user_id),Parameter::Text(checked_tag(tag)?),Parameter::Uuid(*host),
+        Parameter::I64(from),Parameter::I64(count as i64)];
+    begin(db,timeout)?;
+    let result=setup(db,timeout)
+        .and_then(|_|query(db,page::PREFLIGHT_SQL,&params,timeout))
+        .and_then(|metadata|page::witness(metadata,count,profile.max_json_bytes()))
+        .and_then(|observed|fetch(db,&params,observed).map(|payload|(payload,observed)));
+    finish(db,timeout)?;
+    result
 }
 
-/// The explicit same-snapshot 0–100 record/2 B–1 MiB JSON profile, with
-/// metadata refusal before payload, strict rollback before row conversion
-/// or encoding. No retry, partial page or capability advertisement.
-/// Discard the owner on JsonPageError::Read(Error::Finish).
+/// Materialized rows for method-only owners. Preserve the byte-level
+/// reference and rollback-before-conversion behavior of this entry point.
 pub fn next_records_json_scoped<S:SessionOperations>(db:&mut S,scope:ReadScope,
     host:&[u8;16],tag:&[u8],start:Option<i64>,count:usize,profile:JsonPageProfile,
     timeout:ScopedReadTimeout)->Result<Vec<u8>,JsonPageError> {
-    if !policy::profile_records(profile.max_records(),count) {return Err(JsonPageError::Read(Error::Page));}
     let from=start.unwrap_or(0);
-    if from<0 {return Err(JsonPageError::Read(Error::Page));}
-    let tag_text=checked_tag(tag).map_err(JsonPageError::Read)?;
-    let params=[Parameter::I64(scope.user_id),Parameter::Text(tag_text),Parameter::Bytes(host),
-        Parameter::I64(from),Parameter::I64(count as i64)];
-    let limit=profile.max_json_bytes();
-    begin(db,timeout).map_err(JsonPageError::Read)?;
-    let result=profile_in_snapshot(db,&params,count,limit,timeout);
-    finish(db,timeout).map_err(JsonPageError::Read)?;
-    let (result,observed)=result.map_err(JsonPageError::Read)?;
-    let records=rows::profiled_page(result,scope.user_id,host,tag,from,count,observed,limit)
+    let (result,observed)=load_page(db,scope,host,tag,from,count,profile,timeout,
+        |conn,params,_|query(conn,NEXT_SQL,params,timeout)).map_err(JsonPageError::Read)?;
+    let records=rows::profiled_page(result,scope.user_id,host,tag,from,count,observed,profile.max_json_bytes())
         .map_err(JsonPageError::Read)?;
     codec::encode_with_limit(&records,&FangUuidCodec,profile.document).map_err(JsonPageError::Encode)
+}
+
+/// Convert borrowed DataRows directly into provisional typed records. Drain
+/// through ReadyForQuery even on a bad row, then roll back before encoding.
+/// A missing or uncertain rollback is fatal to the lease.
+pub fn next_records_json_leased<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,scope:ReadScope,
+    host:&[u8;16],tag:&[u8],start:Option<i64>,count:usize,profile:JsonPageProfile,
+    timeout:ScopedReadTimeout)->Result<Vec<u8>,JsonPageError> {
+    let from=start.unwrap_or(0);
+    let ((metadata,records,used),observed)=load_page(db,scope,host,tag,from,count,profile,timeout,
+        |conn,params,witness|{
+            let mut records=Vec::with_capacity(witness.count);
+            let mut used=0usize;
+            let mut status=Ok(());
+            let metadata=conn.query_each(NEXT_SQL,params,timeout.duration,|_,fields|{
+                if status.is_ok() {
+                    status=rows::borrow_record(&mut records,fields,scope.user_id,host,tag,from,witness,&mut used);
+                }
+                Ok(())
+            }).map_err(|_|Error::Backend)?;
+            if conn.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(Error::Finish);}
+            status?;
+            Ok((metadata,records,used))
+        }).map_err(JsonPageError::Read)?;
+    let records=rows::borrowed_page(metadata,records,count,observed,used).map_err(JsonPageError::Read)?;
+    codec::encode_with_limit(&records,&FangUuidCodec,profile.document).map_err(JsonPageError::Encode)
+}
+
+// The service keeps live sessions in sync_private.sessions. Each statement
+// below checks the session and reads its account from one MVCC snapshot, so
+// a caller has nothing to check again after a wait. The scalar subquery is
+// NULL without a live session and then selects no rows. PostgreSQL evaluates
+// the conditions without a column once: never return silently filtered or
+// differently encoded text. Qualify relations, functions and operators so
+// the controlled lease does not need to mutate the session search path.
+//
+// An empty selection does not say why it is empty. The two statements named
+// EMPTY answer that from one snapshot of their own.
+pub const SESSION_EMPTY_STATUS_SQL:&str="SELECT NOT pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+    AND pg_catalog.current_setting('server_encoding') OPERATOR(pg_catalog.=) 'UTF8'
+    AND pg_catalog.current_setting('client_encoding') OPERATOR(pg_catalog.=) 'UTF8' AS readable,
+    NOT EXISTS (SELECT 1 FROM public.store WHERE user_id OPERATOR(pg_catalog.=) live.user_id) AS empty
+FROM sync_private.sessions AS live WHERE digest OPERATOR(pg_catalog.=) $1
+    AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP
+    AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP";
+
+pub const SESSION_EMPTY_PAGE_SQL:&str="SELECT NOT pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+    AND pg_catalog.current_setting('server_encoding') OPERATOR(pg_catalog.=) 'UTF8'
+    AND pg_catalog.current_setting('client_encoding') OPERATOR(pg_catalog.=) 'UTF8' AS readable,
+    NOT EXISTS (SELECT 1 FROM public.store WHERE user_id OPERATOR(pg_catalog.=) live.user_id
+        AND tag OPERATOR(pg_catalog.=) $2 AND tag COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.=) $2
+        AND host OPERATOR(pg_catalog.=) $3 AND idx OPERATOR(pg_catalog.>=) $4) AS empty
+FROM sync_private.sessions AS live WHERE digest OPERATOR(pg_catalog.=) $1
+    AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP
+    AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP";
+
+pub const SESSION_STATUS_SQL:&str="SELECT user_id,host,tag,pg_catalog.max(idx) AS idx FROM public.store
+WHERE user_id OPERATOR(pg_catalog.=) (SELECT user_id FROM sync_private.sessions
+        WHERE digest OPERATOR(pg_catalog.=) $1
+            AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP
+            AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP)
+    AND NOT pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+    AND pg_catalog.current_setting('server_encoding') OPERATOR(pg_catalog.=) 'UTF8'
+    AND pg_catalog.current_setting('client_encoding') OPERATOR(pg_catalog.=) 'UTF8'
+GROUP BY user_id,host,tag
+ORDER BY pg_catalog.uuid_send(host),tag COLLATE pg_catalog.\"C\" LIMIT $2";
+
+// A field over its limit arrives as NULL, which the row decoder refuses, so
+// one page never transfers more than 100 bounded rows. The document limit
+// applies while the rows are encoded. Compare the bytes of the tag as well:
+// a nondeterministic collation could call a different tag equal.
+pub const SESSION_PAGE_SQL:&str="SELECT client_id,idx,timestamp,
+    CASE WHEN pg_catalog.octet_length(version) OPERATOR(pg_catalog.<=) 1024 THEN version END AS version,
+    CASE WHEN pg_catalog.octet_length(data) OPERATOR(pg_catalog.<=) 32768 THEN data END AS data,
+    CASE WHEN pg_catalog.octet_length(cek) OPERATOR(pg_catalog.<=) 8192 THEN cek END AS cek
+FROM public.store
+WHERE user_id OPERATOR(pg_catalog.=) (SELECT user_id FROM sync_private.sessions
+        WHERE digest OPERATOR(pg_catalog.=) $1
+            AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP
+            AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP)
+    AND tag OPERATOR(pg_catalog.=) $2 AND tag COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.=) $2
+    AND host OPERATOR(pg_catalog.=) $3 AND idx OPERATOR(pg_catalog.>=) $4
+    AND NOT pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+    AND pg_catalog.current_setting('server_encoding') OPERATOR(pg_catalog.=) 'UTF8'
+    AND pg_catalog.current_setting('client_encoding') OPERATOR(pg_catalog.=) 'UTF8'
+ORDER BY idx ASC LIMIT $5";
+
+// Rows can appear between a read and its EMPTY statement, for example from
+// another client. Read again then, but not forever.
+const READ_ATTEMPTS:usize=3;
+
+enum Empty {Missing,Confirmed,Changed}
+
+fn empty_read<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,sql:&str,params:&[Parameter<'_>],
+    timeout:ScopedReadTimeout)->Result<Empty,Error> {
+    let result=db.query_with_timeout(sql,params,timeout.duration).map_err(|_|Error::Backend)?;
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::Finish);}
+    rows::columns(&result.columns,&[(b"readable",16),(b"empty",16)])?;
+    match result.rows.as_slice() {
+        []=>Ok(Empty::Missing),
+        [row] if matches!(row.as_slice(),[Field::Bool(true),Field::Bool(true)])=>Ok(Empty::Confirmed),
+        [row] if matches!(row.as_slice(),[Field::Bool(true),Field::Bool(false)])=>Ok(Empty::Changed),
+        _=>Err(Error::RowShape),
+    }
+}
+
+/// The bounded host/tag tails of the account that owns a live session, or
+/// None without one. Use only on a dedicated controlled lease.
+pub fn session_status<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,digest:&[u8],
+    timeout:ScopedReadTimeout)->Result<Option<Vec<SeriesTail>>,Error> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::SessionState);}
+    for _ in 0..READ_ATTEMPTS {
+        let tails=status_rows(db,digest,timeout)?;
+        if !tails.is_empty() {return Ok(Some(tails));}
+        match empty_read(db,SESSION_EMPTY_STATUS_SQL,&[Parameter::Bytes(digest)],timeout)? {
+            Empty::Missing=>return Ok(None),
+            Empty::Confirmed=>return Ok(Some(tails)),
+            Empty::Changed=>(),
+        }
+    }
+    Err(Error::Backend)
+}
+
+fn status_rows<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,digest:&[u8],
+    timeout:ScopedReadTimeout)->Result<Vec<SeriesTail>,Error> {
+    let result=db.query_with_timeout(SESSION_STATUS_SQL,&[Parameter::Bytes(digest),
+        Parameter::I64((MAX_SERIES+1) as i64)],timeout.duration).map_err(|_|Error::Backend)?;
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::Finish);}
+    let mut tag=b"SELECT ".to_vec();
+    tag.extend_from_slice(result.rows.len().to_string().as_bytes());
+    if result.command!=tag {return Err(Error::RowShape);}
+    // Every row must name the account of the first one.
+    let owner=match result.rows.first().and_then(|row|row.first()) {
+        Some(Field::I64(id))=>Some(*id),
+        Some(_)=>return Err(Error::RowShape),
+        None=>None,
+    };
+    rows::tails(result,owner.unwrap_or(0))
+}
+
+struct PageOutput {
+    writer:Option<codec::BorrowedPage>,
+    previous:Option<i64>,
+    received:usize,
+}
+
+impl PageOutput {
+    fn accept(&mut self,fields:&[fang_postgres::FieldRef<'_>],host:&[u8;16],tag:&[u8],
+        start:i64,count:usize)->Result<(),JsonPageError> {
+        use fang_postgres::FieldRef as F;
+        let shape=JsonPageError::Read(Error::RowShape);
+        if self.received>=count {return Err(JsonPageError::Read(Error::Limit));}
+        let [F::Uuid(id),F::I64(idx),F::I64(timestamp),F::Text(version),F::Text(data),F::Text(cek)]=fields
+            else {return Err(shape);};
+        if *idx<start || self.previous.map_or(false,|last|last>=*idx) {
+            return Err(JsonPageError::Read(Error::RowScope));
+        }
+        self.writer=Some(self.writer.take().ok_or(shape)?
+            .push(id,*idx,host,*timestamp,version,tag,data,cek)
+            .map_err(|e|match e {codec::Error::Field(_,_)=>shape,_=>JsonPageError::Encode(e)})?);
+        self.received+=1;
+        self.previous=Some(*idx);
+        Ok(())
+    }
+
+    fn finish(self,result:&QueryResult)->Result<Vec<u8>,JsonPageError> {
+        let shape=JsonPageError::Read(Error::RowShape);
+        if !result.rows.is_empty() {return Err(shape);}
+        rows::columns(&result.columns,&[(b"client_id",2950),(b"idx",20),(b"timestamp",20),
+            (b"version",25),(b"data",25),(b"cek",25)]).map_err(JsonPageError::Read)?;
+        let mut expected=b"SELECT ".to_vec();
+        expected.extend_from_slice(self.received.to_string().as_bytes());
+        if result.command!=expected {return Err(shape);}
+        self.writer.ok_or(shape)?.finish().map_err(JsonPageError::Encode)
+    }
+}
+
+/// One complete canonical JSON page of the account that owns a live session,
+/// or None without one. Use only on a dedicated controlled lease. No
+/// provisional bytes leave this function until the command count, columns
+/// and idle terminal state agree.
+pub fn session_page<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,digest:&[u8],
+    host:&[u8;16],tag:&[u8],start:Option<i64>,count:usize,profile:JsonPageProfile,
+    timeout:ScopedReadTimeout)->Result<Option<Vec<u8>>,JsonPageError> {
+    let from=start.unwrap_or(0);
+    if from<0 || !policy::profile_records(profile.max_records(),count) {
+        return Err(JsonPageError::Read(Error::Page));
+    }
+    let params=[Parameter::Bytes(digest),Parameter::Text(checked_tag(tag).map_err(JsonPageError::Read)?),
+        Parameter::Uuid(*host),Parameter::I64(from),Parameter::I64(count as i64)];
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(JsonPageError::Read(Error::SessionState));}
+    for _ in 0..READ_ATTEMPTS {
+        let (page,rows)=page_rows(db,&params,host,tag,from,count,profile,timeout)?;
+        if rows>0 {return Ok(Some(page));}
+        match empty_read(db,SESSION_EMPTY_PAGE_SQL,&params[..4],timeout).map_err(JsonPageError::Read)? {
+            Empty::Missing=>return Ok(None),
+            Empty::Confirmed=>return Ok(Some(page)),
+            // A request for no rows is empty whatever the store holds.
+            Empty::Changed if count==0=>return Ok(Some(page)),
+            Empty::Changed=>(),
+        }
+    }
+    Err(JsonPageError::Read(Error::Backend))
+}
+
+fn page_rows<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,params:&[Parameter<'_>],
+    host:&[u8;16],tag:&[u8],from:i64,count:usize,profile:JsonPageProfile,
+    timeout:ScopedReadTimeout)->Result<(Vec<u8>,usize),JsonPageError> {
+    let writer=codec::BorrowedPage::new(profile.document,count).map_err(JsonPageError::Encode)?;
+    let mut output=PageOutput{writer:Some(writer),previous:None,received:0};
+    let mut status=Ok(());
+    // Drain the response through ReadyForQuery even after a refused row.
+    let result=db.query_each(SESSION_PAGE_SQL,params,timeout.duration,|_,fields|{
+        if status.is_ok() {status=output.accept(fields,host,tag,from,count);}
+        Ok(())
+    }).map_err(|_|JsonPageError::Read(Error::Backend))?;
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(JsonPageError::Read(Error::Finish));}
+    status?;
+    let rows=output.received;
+    Ok((output.finish(&result)?,rows))
 }

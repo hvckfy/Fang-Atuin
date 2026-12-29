@@ -63,7 +63,12 @@ def verify(work,fang):
     status=pins["status_sql"]
     source=read(work/status["path"],32768)
     need(blob(source)==status["blob"])
-    fixed=literal(source,b"const ",b"STATUS_SQL")
+    # The server decodes native UUIDs. The isolated A3 consumer still
+    # requires bytea. Pin both literals and allow only that projection.
+    native=literal(source,b"const ",b"STATUS_SQL")
+    need(hashlib.sha256(native).hexdigest()==status["native_sha256"])
+    need(native.startswith(b"SELECT user_id, host, tag, "))
+    fixed=native.replace(b"SELECT user_id, host, ",b"SELECT user_id, pg_catalog.uuid_send(host) AS host, ",1)
     exact(fixed,status)
     need(literal(catalog,b"pub(super) const ",b"STATUS")==fixed and fixed==status["literal"].encode())
     identity=pins["identity_sql"]
@@ -76,10 +81,10 @@ def verify(work,fang):
     source=read(work/fixture["path"],131072)
     need(blob(source)==fixture["blob"] and len(source)==fixture["len"] and
          hashlib.sha256(source).hexdigest()==fixture["sha256"])
-    need(pins["scope"]=="stage3-sync-68-v1" and
-         pins["base"]=="98907f614c67c7db50c19d461abf613fb7a22013" and
-         pins["codec_tree"]=="f2812442cb2ce291c8aa19ce1589d325b22970a8" and
-         pins["fang"]=="1d9f740dca1430ea5ce5086a0c7fe2598274ce6e" and
+    need(pins["scope"]=="stage3-fang-3ff181b7-v1" and
+         pins["base"]=="7cff203ec98ef5c6627e60f16e53ca06e64a5491" and
+         pins["codec_tree"]=="a3804d52ed8d1469e9b000249f0f62cf8ba2adac" and
+         pins["fang"]=="3ff181b7f5d45a7ae5ef292235bf886aa212ddbc" and
          pins["rattle"]=="3237c1496bb7566637d2bacf51c67d8c984d4e56" and pins["bazel"]=="9.3.1")
     modules=pins["modules"]
     expected={"F:MODULE.bazel","F:packages/fang-uuid/MODULE.bazel","F:packages/fang-api-auth/MODULE.bazel",

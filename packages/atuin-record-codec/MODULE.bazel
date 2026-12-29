@@ -11,11 +11,11 @@ git_override(
 git_override(
     module_name = "fang",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "ce02a2768a4b208c9d12cc2560d5de4d9c35401e",
+    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",
 )
 git_override(
     module_name = "fang_uuid",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "e2577c1e10220dd829b68f4d5c889ea4f6fe5eea",
+    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",
     strip_prefix = "packages/fang-uuid",
 )

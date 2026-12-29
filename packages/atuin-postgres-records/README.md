@@ -6,9 +6,19 @@ This independently versioned module provides a narrow read profile and explicitl
 
 The stable upstream [PostgreSQL ordinal dialect and read methods](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/db/mod.rs) selects by authenticated user, host, tag and inclusive start (absent defaults zero), orders by idx ascending and limits rows; status returns MAX(idx) per host/tag, not count. The [pinned PostgreSQL schema snapshot](../atuin-postgres-schema/README.md) is a separate narrow observation; neither that check nor these read functions authorize opening a real user's database. Deployment must independently establish exact schema semantics, authenticated transport and authorized identity. Quiesce schema changes around compatibility checks. A ReadScope can only represent a caller-trusted positive user ID; never construct it from HTTP input or treat this module as an authentication proof.
 
-These functions use fixed statements, typed binds for user/tag/host/start/count, fully qualified public.store, and transaction-local pg_catalog search_path. For defense in depth, select user_id and verify it matches the supplied scope before returning any result; page rows must also match host/tag bytes and strict ascending idx at or beyond start. The current driver has no native UUID parameter: its [wire type list](https://github.com/hvckfy/Rattle-Fang/blob/0fbff190e7d5467b26b9a2769f5cf5106a9a9961/packages/fang-postgres/src/wire.rt) supports bytea, TEXT and signed counters. Bind exactly 16 typed UUID bytes as bytea, convert with PostgreSQL's native pg_catalog.encode(value,'hex')::pg_catalog.uuid and select binary pg_catalog.uuid_send(UUID) as bytea. This is native DB conversion, not separate general UUID parsing, generate-random-ID, or JSON adapter. Textual UUID input/output is available explicitly through the separate typed-record package's FangUuidCodec, using the merged native [Fang #474](https://github.com/hvckfy/Rattle-Fang/pull/474) codec pinned independently. Existing DB SQL conversion and byte mapping are unchanged; the disposable read fixture now checks a complete page roundtrip through that adapter. At exact UUID adapter head `942e1b4d`, [native/proof/independent JSON](https://github.com/hvckfy/Fang-Atuin/actions/runs/51544648592/job/159301675755) and [real PostgreSQL record/read/write/reset regression](https://github.com/hvckfy/Fang-Atuin/actions/runs/51544648559/job/159301675602) passed, including complete real database UUID-byte roundtrip; no routes, authentication, UUIDv7 generation or unchanged-client sync are established.
+These functions use fixed statements, typed binds for user/tag/host/start/count, fully qualified public.store, and transaction-local pg_catalog search_path. For defense in depth, select user_id and verify it matches the supplied scope before returning any result; page rows must also match host/tag bytes and strict ascending idx at or beyond start. The [Fang #639 driver](https://github.com/hvckfy/Rattle-Fang/blob/cc2e5c4f753f58f32c789728b7b65cd43eabc81c/packages/fang-postgres/src/wire.rt) binds and returns 16-byte binary UUIDs (OID 2950). The status query retains the original byte ordering. Textual UUID input/output is available explicitly through the separate typed-record package's FangUuidCodec, using the merged native [Fang #474](https://github.com/hvckfy/Rattle-Fang/pull/474) codec pinned independently. The disposable read fixture checks a complete page roundtrip through that adapter. At exact UUID adapter head `942e1b4d`, [native/proof/independent JSON](https://github.com/hvckfy/Fang-Atuin/actions/runs/51544648592/job/159301675755) and [real PostgreSQL record/read/write/reset regression](https://github.com/hvckfy/Fang-Atuin/actions/runs/51544648559/job/159301675602) passed, including complete real database UUID-byte roundtrip; no routes, authentication, UUIDv7 generation or unchanged-client sync are established.
 
 Each read uses a caller-owned idle session, explicit repeatable-read/read-only snapshot, local search_path and row_security=off (fail closed when RLS would filter), and validates actual settings and InTransaction after commands. Always attempt rollback for synchronized open/failed states; recoverable BEGIN errors confirm or restore Idle; Finish denotes an unusable session the caller must discard. This is not a permanent transaction privilege or authorization guarantee. Exact selected column names/OIDs and field shapes are checked, existing legacy malformed/out-of-range/oversized records reject the whole result, and opaque data/envelope strings remain unchanged. No input values or database error details are retained in error types. Non-deterministic tag collations can match different byte strings; reject such a returned page rather than misassign a series. Real parity is only evaluated on the documented disposable default-collation profile.
+
+## Session statements
+
+The service uses `session_page` and `session_status` on a dedicated controlled lease. Both take the 32-byte digest of a session token, not an account, and read `sync_private.sessions` ([definition](../../docs/sync-role.sql)) and `public.store` in one statement and one snapshot. They return `None` without a live session. Register `SESSION_PAGE_SQL`, `SESSION_STATUS_SQL`, `SESSION_EMPTY_PAGE_SQL` and `SESSION_EMPTY_STATUS_SQL` as controlled reads. Both reads refuse a non-UTF8 database and active row security. The page statement compares the bytes of the tag and refuses a field over its limit. The encoder applies the document limit as rows arrive, so up to 100 bounded rows can be received before an oversized page is refused. An empty selection costs one more statement. In a snapshot of its own it tells a live session without matching rows from a missing one, and the read is repeated if rows have appeared in the meantime, at most twice.
+
+`add_prepared_records_cached` takes the same digest. The first statement of its transaction returns the account of the live session together with the settings and the record ID check. A missing session or another account rolls back with `WriteError::Session`.
+
+## Stage 3 leased pages
+
+`next_records_json_leased` takes a caller-authorized scope instead. It validates each borrowed row against the trusted scope, ordering and preflight byte budget and retains the typed payload only. The driver drains rejected rows. The caller must discard an uncertain session. Publication requires a matching column description, count, SELECT tag, byte total, strict rollback and successful bounded encoding. The disposable fixture compares results against the materialized API on the same connection.
 
 ## Provisional limits
 
@@ -119,8 +129,7 @@ or force an already-started COMMIT to roll back. Never automatically replay.
 Discard the owner on Finish or CommitUnknown even if a direct session
 reports Idle; a concrete pooled owner remains charged until disposed.
 
-Legacy direct write/reset and scoped read remain unchanged. The new
-candidate pins the merged Fang #522 commit
+The earlier scoped write candidate used the merged Fang #522 commit
 `ba9374a4cc07d65de61f8b5d3fa1ba6a73e1d8b8` (tree `474640d90b3fd87a8463c6fb48fe722f437591c9`).
 The core Fang and UUID pins remain unchanged, as do the other optional
 consumer roots. The original source candidate and the final merged driver
@@ -245,3 +254,27 @@ encrypted-record workload, comparison or Stage 3 benchmark. Stock-to-Fang
 integration and issues #2, #3 and #7 remain open. Fresh independent source
 review and exact hosted package verification are required; no new result is
 claimed.
+
+### Single-statement read candidate
+
+`CONTROLLED_PAGE_SQL` and `CONTROLLED_STATUS_SQL` were the first single-statement readers of the unified server. The [session statements](#session-statements) replace them. Both required an idle single-principal lease and rejected active RLS. A bounded CTE supplied page metadata and rows from the same statement snapshot. The session statements are compared with the [existing readers](#stage-3-leased-pages) on disposable PostgreSQL, including denial, overflow and lease reuse across tenants. See [Stage 3](../../docs/STAGE3.md#session-checks-inside-the-statements).
+
+### Strict sync lease upload
+
+Use add_prepared_records_leased only on the pinned store schema.
+The strict BEGIN is unchanged. The first statement combines the four
+verified settings with one qualified collision lookup, explicitly
+refusing active RLS. All other ID probes use bound parameters.
+The driver counts each INSERT inside the same explicit transaction,
+up to 100 sets and 1 MiB of text per group. Zero counts require a
+second collision check. Cancellation is cooperative between exchanges
+and before COMMIT. Use the existing scoped operation when per-row
+round trips are required. Discard on Finish or CommitUnknown, never
+retry automatically. Strict DISCARD ALL still applies after success.
+
+For the opt-in dedicated role only, add_prepared_records_cached uses
+SCOPED_FIRST_ID_SQL to verify preconfigured settings without mutating
+them. Register that probe, COLLISION_SQL and GROUP_IDS_SQL as reads,
+and INSERT_SQL as the only scoped insert. Keep the ordinary reset entry
+point on a strict lease. Both upload modes share the same batch,
+cancellation, conflict, rollback and unknown-commit handling.
