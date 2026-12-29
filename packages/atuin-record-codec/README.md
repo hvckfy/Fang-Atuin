@@ -69,7 +69,7 @@ The production-linked scalar contracts prove the document, batch and per-field c
 
 ### Borrowed page encoding
 
-`BorrowedPage` accepts one temporary record at a time, using the same field validation, UUID spelling, quoting and output bounds as the owned path. The raw size is an allocation hint subject to the document cap. Each push consumes the prior state. Only a complete page can finish. Status encoding skips sorting already ordered keys while retaining duplicate rejection.
+`BorrowedPage` accepts one temporary record at a time, using the same field validation, UUID spelling, quoting and output bounds as the owned path. The caller gives the largest number of rows and compares the number it appended with its source. The document cap applies to every append. Each push consumes the prior state. Status encoding skips sorting already ordered keys while retaining duplicate rejection.
 
 ### Indexed input
 

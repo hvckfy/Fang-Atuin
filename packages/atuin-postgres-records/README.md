@@ -10,9 +10,15 @@ These functions use fixed statements, typed binds for user/tag/host/start/count,
 
 Each read uses a caller-owned idle session, explicit repeatable-read/read-only snapshot, local search_path and row_security=off (fail closed when RLS would filter), and validates actual settings and InTransaction after commands. Always attempt rollback for synchronized open/failed states; recoverable BEGIN errors confirm or restore Idle; Finish denotes an unusable session the caller must discard. This is not a permanent transaction privilege or authorization guarantee. Exact selected column names/OIDs and field shapes are checked, existing legacy malformed/out-of-range/oversized records reject the whole result, and opaque data/envelope strings remain unchanged. No input values or database error details are retained in error types. Non-deterministic tag collations can match different byte strings; reject such a returned page rather than misassign a series. Real parity is only evaluated on the documented disposable default-collation profile.
 
+## Session statements
+
+The service uses `session_page` and `session_status` on a dedicated controlled lease. Both take the 32-byte digest of a session token, not an account, and read `sync_private.sessions` ([definition](../../docs/sync-role.sql)) and `public.store` in one statement and one snapshot. They return `None` without a live session. Register `SESSION_PAGE_SQL`, `SESSION_STATUS_SQL` and `SESSION_SQL` as controlled reads. The page statement refuses a non-UTF8 database, active row security and a field over its limit, and the encoder applies the document limit as rows arrive. An empty selection costs one more statement, `SESSION_SQL`, which tells a live session without rows from a missing one.
+
+`add_prepared_records_cached` takes the same digest. The first statement of its transaction returns the account of the live session together with the settings and the record ID check. A missing session or another account rolls back with `WriteError::Session`.
+
 ## Stage 3 leased pages
 
-The service uses `next_records_json_leased`. It validates each borrowed row against the trusted scope, ordering and preflight byte budget and retains the typed payload only. The driver drains rejected rows. The caller must discard an uncertain session. Publication requires a matching column description, count, SELECT tag, byte total, strict rollback and successful bounded encoding. The disposable fixture compares results against the materialized API on the same connection.
+`next_records_json_leased` takes a caller-authorized scope instead. It validates each borrowed row against the trusted scope, ordering and preflight byte budget and retains the typed payload only. The driver drains rejected rows. The caller must discard an uncertain session. Publication requires a matching column description, count, SELECT tag, byte total, strict rollback and successful bounded encoding. The disposable fixture compares results against the materialized API on the same connection.
 
 ## Provisional limits
 

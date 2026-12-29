@@ -122,8 +122,17 @@ fn validate_parts(idx:i64,timestamp:i64,version:&[u8],tag:&[u8],data:&[u8],cek:&
     Ok(())
 }
 
+// Printable ASCII that JSON quotes unchanged. It is also valid UTF-8 without
+// NUL. Visit every byte without an early exit so the loop can be vectorized.
+fn plain(value: &[u8]) -> bool {
+    let mut other=false;
+    for &b in value { other |= b < 32 || b > 126 || b == b'"' || b == b'\\'; }
+    !other
+}
+
 fn check_text(value: &[u8], limit: usize, field: Field) -> Result<(), Error> {
     if !policy::field_bytes(value.len(), limit) { return Err(Error::Field(field, Kind::Limit)); }
+    if plain(value) { return Ok(()); }
     if value.contains(&0) || std::str::from_utf8(value).is_err() {
         return Err(Error::Field(field, Kind::Invalid));
     }
@@ -272,7 +281,7 @@ impl PageWriter {
     }
 
     fn string(&mut self, value: &[u8]) -> Result<(),Error> {
-        if value.iter().all(|b| *b >= 32 && *b < 127 && *b != b'"' && *b != b'\\') {
+        if plain(value) {
             self.append(b"\"")?;
             self.append(value)?;
             return self.append(b"\"");
@@ -306,21 +315,23 @@ impl PageWriter {
     }
 }
 
-/// Incremental document for a bounded, preflighted page. Consume the writer
-/// on each append so no partially written record can be published on error.
+// A typical encrypted history record. Longer pages grow the buffer.
+const ROW_HINT:usize=1024;
+
+/// Incremental document for a page of at most `rows` records. Consume the
+/// writer on each append so no partially written record can be published on
+/// error. The document limit applies to every append.
 pub struct BorrowedPage {
     page:PageWriter,
     remaining:usize,
 }
 
 impl BorrowedPage {
-    pub fn new(limit:RecordDocumentLimit,count:usize,raw:usize)->Result<Self,Error> {
-        if !policy::record_count(count) {return Err(Error::BatchLimit);}
-        if raw>limit.max_bytes() {return Err(Error::OutputLimit);}
-        let hint=(2+raw+count*256).min(limit.max_bytes());
-        let mut page=PageWriter{out:Vec::with_capacity(hint),limits:limit.fang_limits()?};
+    pub fn new(limit:RecordDocumentLimit,rows:usize)->Result<Self,Error> {
+        if !policy::record_count(rows) {return Err(Error::BatchLimit);}
+        let mut page=PageWriter{out:Vec::with_capacity((2+rows*ROW_HINT).min(limit.max_bytes())),limits:limit.fang_limits()?};
         page.append(b"[")?;
-        Ok(Self{page,remaining:count})
+        Ok(Self{page,remaining:rows})
     }
 
     pub fn push(mut self,id:&[u8;16],idx:i64,host:&[u8;16],timestamp:i64,
@@ -333,8 +344,8 @@ impl BorrowedPage {
         Ok(self)
     }
 
+    /// The caller compares the number of appended rows with its source.
     pub fn finish(mut self)->Result<Vec<u8>,Error> {
-        if self.remaining!=0 {return Err(Error::BatchLimit);}
         self.page.append(b"]")?;
         if !policy::profile_document_bytes(self.page.out.len(),self.page.limits.max_bytes()) {
             return Err(Error::OutputLimit);

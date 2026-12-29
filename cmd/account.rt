@@ -57,7 +57,8 @@ const AUTHORIZE:&str="SELECT user_id FROM sync_private.sessions WHERE digest=$1
 const VERIFIER:&str="SELECT password::text FROM public.users WHERE id=$1";
 const USERNAME:&str="SELECT username::text FROM public.users WHERE id=$1";
 pub(super) const READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
-    atuin_postgres_records::CONTROLLED_PAGE_SQL,atuin_postgres_records::CONTROLLED_STATUS_SQL];
+    atuin_postgres_records::SESSION_SQL,atuin_postgres_records::SESSION_STATUS_SQL,
+    atuin_postgres_records::SESSION_PAGE_SQL];
 
 // The exact read/write BEGIN is shared by uploads and store reset.
 // Start the latter with an unregistered authorization query so its DELETE
@@ -65,7 +66,8 @@ pub(super) const READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
 const RESET_AUTH:&str="SELECT user_id FROM sync_private.sessions WHERE digest=$1
         AND issued_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP LIMIT 2";
 pub(super) const SCOPED_READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
-    atuin_postgres_records::CONTROLLED_PAGE_SQL,atuin_postgres_records::CONTROLLED_STATUS_SQL,
+    atuin_postgres_records::SESSION_SQL,atuin_postgres_records::SESSION_STATUS_SQL,
+    atuin_postgres_records::SESSION_PAGE_SQL,
     atuin_postgres_records::SCOPED_FIRST_ID_SQL,atuin_postgres_records::COLLISION_SQL,
     atuin_postgres_records::GROUP_IDS_SQL];
 pub(super) const INSERTS:&[&str]=&[atuin_postgres_records::INSERT_SQL];
@@ -208,36 +210,14 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
         _=>()
     }
     // Each of at most eight workers owns at most one lease from the 100-slot
-    // pool. Neither this guard nor the credential path needs a second slot.
-    // Re-read in a new statement after waiting: logout or expiry may have won.
+    // pool. Neither the account lock nor the credential path needs a second slot.
     let mut db=service.lease()?;
     job.stages.mark("checkout");
     let before=if service.trace {db.stats()} else {None};
-    let user=if service.scoped && matches!(job.route,Route::Reset){
-        id(query(&mut db,RESET_AUTH,&[P::Bytes(&job.digest.0)])?,Reason::SessionNotFound)?
-    } else {authorize(&mut db,&job.digest.0)?};
-    job.stages.mark("authorize");
-    let guard=service.locks[(user%64) as usize].lock().unwrap();
-    job.stages.mark("stripe");
-    if authorize(&mut db,&job.digest.0)?!=user{return Err(Reason::SessionNotFound);}
-    job.stages.mark("reauthorize");
-    if job.sender.is_cancelled(){return Err(Reason::DatabaseError);}
     let result=match job.route{
-        Route::Me=>{
-            let result=query(&mut db,USERNAME,&[P::I64(user)])?;
-            match result.rows.first().and_then(|row|row.first()){
-                Some(Field::Text(name))=>identity_body(name).map_err(|_|Reason::DatabaseError)?,
-                _=>return Err(Reason::SessionNotFound),
-            }
-        }
-        Route::Logout=>{
-            id(query(&mut db,"DELETE FROM sync_private.sessions WHERE digest=$1 RETURNING user_id",
-                &[P::Bytes(&job.digest.0)])?,Reason::SessionNotFound)?;
-            b"{}".to_vec()
-        }
-        _=>store::handle(&mut db,user,job,service.scoped)?,
+        Route::Index|Route::Next=>store::read(&mut db,job)?,
+        _=>locked(service,&mut db,job)?,
     };
-    drop(guard);
     job.stages.mark("operation");
     let released=db.release_with_stats();
     if let (Some(start),Ok(end))=(before,released) {
@@ -248,4 +228,36 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
     }
     job.stages.mark("release");
     Ok(result)
+}
+
+// Account changes take turns. Read the session again in a new statement
+// after waiting: logout or expiry may have won.
+fn locked(service:&Service,db:&mut Db<'_>,job:&mut Job)->Result<Vec<u8>,Reason>{
+    let user=if service.scoped && matches!(job.route,Route::Reset){
+        id(query(db,RESET_AUTH,&[P::Bytes(&job.digest.0)])?,Reason::SessionNotFound)?
+    } else {authorize(db,&job.digest.0)?};
+    job.stages.mark("authorize");
+    let _guard=service.locks[(user%64) as usize].lock().unwrap();
+    job.stages.mark("stripe");
+    // The first statement of a scoped upload makes the same check. An empty
+    // upload has no transaction.
+    let inside=service.scoped && job.records.as_ref().map_or(false,|rows|!rows.is_empty());
+    if !inside && authorize(db,&job.digest.0)?!=user{return Err(Reason::SessionNotFound);}
+    job.stages.mark("reauthorize");
+    if job.sender.is_cancelled(){return Err(Reason::DatabaseError);}
+    match job.route{
+        Route::Me=>{
+            let result=query(db,USERNAME,&[P::I64(user)])?;
+            match result.rows.first().and_then(|row|row.first()){
+                Some(Field::Text(name))=>identity_body(name).map_err(|_|Reason::DatabaseError),
+                _=>Err(Reason::SessionNotFound),
+            }
+        }
+        Route::Logout=>{
+            id(query(db,"DELETE FROM sync_private.sessions WHERE digest=$1 RETURNING user_id",
+                &[P::Bytes(&job.digest.0)])?,Reason::SessionNotFound)?;
+            Ok(b"{}".to_vec())
+        }
+        _=>store::handle(db,user,job,service.scoped),
+    }
 }

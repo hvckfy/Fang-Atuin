@@ -35,8 +35,9 @@ FANG_ATUIN_INIT_EMPTY=1 FANG_ATUIN_PG_SCHEMA_OWNER=atuin_owner ./fang_atuin
 Clients use legacy CLI sync, with unique sessions per login. Password
 change revokes all sessions. POST /logout revokes the presented token.
 The private table holds keyed digests, with a 30-day lifetime and up to
-64 live sessions per user. Authorization is checked again inside each
-account's process-local critical section. No multi-instance coordination,
+64 live sessions per user. A page or status request reads the session and
+the records in one statement. Every other request checks the session again
+inside its account's process-local critical section. No multi-instance coordination,
 full A3 clock-floor guarantees, or raw session migration is claimed.
 Uploads and pages are limited to 100 records and 1 MiB. The status profile
 admits at most 128 series. CI verifies the client against the actual PID.
@@ -164,3 +165,33 @@ strict reset. Credential operations and logout also remain strict.
 Phase tracing now includes resets and driver elapsed nanoseconds through
 release. These diagnostics are disabled during the comparison. Compare
 against the strict control 9a19740 using the same paired workload.
+
+### Session checks inside the statements
+
+A page request sent three statements: the session check, the same check
+again under the account lock, and the page. The page statement now selects
+the account from `sync_private.sessions` itself. PostgreSQL evaluates both
+parts in one snapshot, so a logout, a password change or an expiry either
+precedes the whole read or follows it. The request takes no account lock and
+sends one statement. Status requests work the same way.
+
+The statement still requires UTF8 on both sides and inactive row security,
+limits every field, returns rows in strict `idx` order and never skips one:
+an oversized field arrives as NULL and refuses the page. An empty result
+does not say why it is empty. Only then a second statement distinguishes a
+live session without rows (`[]`), a missing session (403) and unreadable
+rows (500). The encoder applies the 1 MiB document limit while rows arrive,
+which replaces the separate size query.
+
+An upload with FANG_ATUIN_SCOPED_INSERTS=1 repeats the session check in the
+first statement of its transaction, next to the settings and record ID
+checks. It compares the account with the one it locked and rolls back on a
+difference. The strict default still sends a separate statement.
+
+### Release build
+
+`//:fang_atuin` sets `o3 = True`. The [Rattle reference](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/REFERENCE.md)
+calls a binary without it a development build. Earlier runs on this page
+measured development builds of the candidate against the release build of
+the original server. Do not compare their absolute values with later runs.
+The proofs, axioms and `fallback = False` are the same for both.

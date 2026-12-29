@@ -62,3 +62,23 @@ test "$(sql -Atc "SELECT count(*) FROM public.store WHERE user_id=166 AND idx=8"
 test "$(sql -Atc "SELECT count(*) FROM public.store WHERE user_id=166 AND idx=8 AND data IN ('race a','race b')")" = 1
 test "$(sql -Atc "SELECT count(*) FROM public.store WHERE user_id IN (166,177)")" = 4
 test "$(sql -Atc "SELECT data FROM public.store WHERE user_id=177 AND idx=2")" = 'scoped other'
+
+# The session table comes from the read fixture. Give the service role only
+# the grants and defaults that a scoped upload needs.
+sql <<'SQL'
+CREATE ROLE fang_sync LOGIN;
+GRANT USAGE ON SCHEMA public,sync_private TO fang_sync;
+GRANT SELECT ON sync_private.sessions TO fang_sync;
+GRANT SELECT, INSERT ON public.store TO fang_sync;
+ALTER ROLE fang_sync SET search_path = pg_catalog;
+ALTER ROLE fang_sync SET row_security = off;
+INSERT INTO sync_private.sessions(digest,user_id)
+SELECT pg_catalog.decode(pg_catalog.repeat(pg_catalog.to_hex(n),32),'hex'),n FROM unnest(ARRAY[166,177]) AS n;
+SQL
+"$fixture" sessions
+test "$(sql -Atc "SELECT count(*) FROM public.store WHERE user_id=166 AND data='session'")" = 4
+test "$(sql -Atc "SELECT count(*) FROM public.store WHERE user_id=177 AND data='session'")" = 0
+sql <<'SQL'
+DROP OWNED BY fang_sync;
+DROP ROLE fang_sync;
+SQL

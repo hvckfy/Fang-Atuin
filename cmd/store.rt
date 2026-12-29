@@ -22,28 +22,36 @@ impl pg::InternalUuidV7Source for Ids<'_> {
     }
 }
 
+// The statement itself checks the session, so a read takes neither a second
+// authorization nor the account lock.
+pub(super) fn read(db:&mut Db<'_>,job:&Job)->Result<Vec<u8>,Reason>{
+    let error=Reason::DatabaseError;
+    let rt=pg::ScopedReadTimeout::from_millis(5000).ok_or(error)?;
+    let result=if matches!(job.route,Route::Index){
+        match pg::session_status(db,&job.digest.0,rt).map_err(|_|error)?{
+            Some(rows)=>{
+                let mut tails=Vec::with_capacity(rows.len());
+                for row in &rows{
+                    tails.push(StatusTail::new(*row.host(),row.tag(),row.idx()).map_err(|_|error)?);
+                }
+                let limit=RecordDocumentLimit::new(MAX).map_err(|_|error)?;
+                Some(codec::encode_status(&tails,limit).map_err(|_|error)?)
+            }
+            None=>None,
+        }
+    }else{
+        let q=job.page.as_ref().ok_or(error)?;
+        let profile=pg::JsonPageProfile::new(100,MAX).map_err(|_|error)?;
+        pg::session_page(db,&job.digest.0,q.host(),q.tag(),q.start(),q.count(),profile,rt).map_err(|_|error)?
+    };
+    result.ok_or(Reason::SessionNotFound)
+}
+
 pub(super) fn handle(db:&mut Db<'_>,user:i64,job:&mut Job,scoped:bool)->Result<Vec<u8>,Reason>{
     let error=Reason::DatabaseError;
-    let read=pg::ReadScope::from_trusted_user_id(user).map_err(|_|error)?;
-    let rt=pg::ScopedReadTimeout::from_millis(5000).ok_or(error)?;
     let wt=pg::ScopedWriteTimeout::from_millis(5000).ok_or(error)?;
-    let limit=RecordDocumentLimit::new(MAX).map_err(|_|error)?;
     let cancelled=AtomicBool::new(job.sender.is_cancelled());
     match job.route{
-        Route::Index=>{
-            let rows=pg::controlled_status(db,read,rt).map_err(|_|error)?;
-            let mut tails=Vec::with_capacity(rows.len());
-            for row in &rows{
-                tails.push(StatusTail::new(*row.host(),row.tag(),row.idx()).map_err(|_|error)?);
-            }
-            codec::encode_status(&tails,limit).map_err(|_|error)
-        }
-        Route::Next=>{
-            let q=job.page.as_ref().ok_or(error)?;
-            let profile=pg::JsonPageProfile::new(100,MAX).map_err(|_|error)?;
-            pg::controlled_page(db,read,q.host(),q.tag(),q.start(),q.count(),profile,rt)
-                .map_err(|_|error)
-        }
         Route::Reset=>{
             let scope=pg::StoreResetScope::from_trusted_user_id(user).map_err(|_|error)?;
             pg::reset_store_scoped(db,scope,wt,&cancelled).map_err(|_|error)?;
@@ -67,10 +75,10 @@ pub(super) fn handle(db:&mut Db<'_>,user:i64,job:&mut Job,scoped:bool)->Result<V
                 }
             };
             if scoped {
-                pg::add_prepared_records_cached(db,batch,wt,&cancelled,stage)
+                pg::add_prepared_records_cached(db,batch,&job.digest.0,wt,&cancelled,stage)
             } else {
                 pg::add_prepared_records_leased(db,batch,wt,&cancelled,stage)
-            }.map_err(|_|error)?;
+            }.map_err(|e|if e==pg::WriteError::Session {Reason::SessionNotFound} else {error})?;
             Ok(Vec::new())
         }
         _=>Err(error),
