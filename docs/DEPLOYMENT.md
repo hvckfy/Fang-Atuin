@@ -3,8 +3,8 @@
 [#5](https://github.com/hvckfy/Fang-Atuin/issues/5) tracks operational parity
 with [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0).
 Fang-Atuin is an experimental loopback service, not a production configuration
-replacement. This inventory separates the current executable from a test-only
-prerequisite for the explicit start command.
+replacement. This inventory separates the current executable profiles, the test-only
+prerequisite for the explicit start command, and remaining operational work.
 
 ## Current executable
 
@@ -23,6 +23,21 @@ An argument-based listener configuration is not implemented by this slice.
 Current valid no-argument health invocations use the existing environment
 configuration; an operating-system bind failure is still possible. The
 health endpoint is not a database readiness probe.
+
+### Current profile and evidence summary
+
+| Profile | Status and scope |
+| --- | --- |
+| Default health invocation | Loopback health only, with the bounded host/port and optional health mount profile above. Not a database readiness probe. |
+| Explicit PostgreSQL sync profile | Selected by `FANG_ATUIN_SYNC_DIR` under the documented [isolated PostgreSQL 17.6 setup](STAGE3.md). The [Stage 3 hosted exercise](../benchmarks/stage3-52232371509/README.md) and [hosted release repeat](../benchmarks/stage3-52423002735/README.md) establish the specific measured sync workloads, not a general production configuration or Stage 5 parity. The default writer and opt-in `FANG_ATUIN_SCOPED_INSERTS=1` writer remain separate profiles. |
+| SQLite | [#78 selected-record witness](../packages/atuin-sqlite-ordinary/README.md#exact-hosted-result) passed on separate owned synthetic databases. It is an optional test root, not a selectable sync backend. |
+| MySQL | Ordinary backend and deployment compatibility remain under [#6](https://github.com/hvckfy/Fang-Atuin/issues/6); no service backend result is claimed. |
+| Explicit start arguments | The bounded listener parser below is a test-only prerequisite, not a live process option. |
+
+These are separate evidence scopes, not alternative server binaries. The
+ordinary health invocation remains available without the sync profile.
+Do not point the documented experimental profiles at an existing live
+upstream database. Complete backend and deployment parity remains open.
 
 ### Local health smoke test
 
@@ -102,5 +117,18 @@ lifecycle, optional registration webhooks, and other deployment settings
 remain separate work under [#5](https://github.com/hvckfy/Fang-Atuin/issues/5).
 Backend migration/SQLite/MySQL parity remains under
 [#6](https://github.com/hvckfy/Fang-Atuin/issues/6).
-No new dependency, foreign import, workflow, benchmark, route, or runtime
-network exposure is introduced by this test-only prerequisite.
+
+The pinned Fang revision provides [cooperative wakeable shutdown](https://github.com/hvckfy/Rattle-Fang/blob/3ff181b7f5d45a7ae5ef292235bf886aa212ddbc/docs/DESIGN.md#wakeable-shutdown)
+and a public [dispatch-log hook](https://github.com/hvckfy/Rattle-Fang/blob/3ff181b7f5d45a7ae5ef292235bf886aa212ddbc/docs/DESIGN.md#structured-dispatch-logging).
+The former does not install a process signal handler or guarantee a hard
+stop deadline. The latter is opt-in and synchronous, observes a response
+draft rather than a delivered HTTP response, and excludes raw paths, headers
+and request bodies. These framework APIs are not evidence of an Atuin
+process-level graceful-stop or configured logging result. Production-facing
+server counters and an exporter remain [Fang #213](https://github.com/hvckfy/Rattle-Fang/issues/213)
+and [#382](https://github.com/hvckfy/Rattle-Fang/issues/382); the bounded
+nonblocking log adapter remains [#138](https://github.com/hvckfy/Rattle-Fang/issues/138).
+The optional outbound client needed for a real configured HTTPS webhook
+remains [#288](https://github.com/hvckfy/Rattle-Fang/issues/288). No metrics
+listener, log configuration or webhook delivery is claimed here. The test-only
+listener prerequisite does not introduce a runtime network or dependency change.
