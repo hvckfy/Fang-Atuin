@@ -14,20 +14,20 @@ git_override(
 git_override(
     module_name = "fang_postgres",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
+    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",
     strip_prefix = "packages/fang-postgres",
 )
 
 git_override(
     module_name = "fang_sqlx_profile",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
+    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",
     strip_prefix = "packages/fang-sqlx-profile",
 )
 
 git_override(
     module_name = "fang_sqlx_postgres",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",
+    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",
     strip_prefix = "packages/fang-sqlx-postgres",
 )

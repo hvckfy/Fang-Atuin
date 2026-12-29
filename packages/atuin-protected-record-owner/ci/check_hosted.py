@@ -29,16 +29,16 @@ FIXTURE="status_owner_fixture"
 FORGE="tests/negative_forge.rt"
 POLICY="src/policy.rt"
 PIN="3237c1496bb7566637d2bacf51c67d8c984d4e56"
-FANG_PIN="64b344032e96686cedd2f38d7e6056feeba48cab"
+FANG_PIN="3ff181b7f5d45a7ae5ef292235bf886aa212ddbc"
 BASE="7cff203ec98ef5c6627e60f16e53ca06e64a5491"
 # All other entries, paths and modes must match the reviewed base.
 CODEC_DELTA={
-    "MODULE.bazel":("7b09c45a4d797e74fa321286641b4a83639ebf19","5a5d88a75ff81ebf037e96b0c63df2f467b8939c"),
-    "README.md":("366619d139af18781795e919100579387e09fe7d","5bb695a7b92952401591ea7b9b083db930ca7e70"),
-    "fixtures/check-native-query-evidence.py":("b930b55d8deb19e0f05e8ac752641592665dc4a9","c269e02c9321f2e9c138defdefd7e10b0d208388"),
-    "src/lib.rt":("02998409fc01c2895b7cc2a67f67d56a9208d9e6","ed18ba971ca6560ccf27ed7675133e4184bc4c41"),
+    "MODULE.bazel":("7b09c45a4d797e74fa321286641b4a83639ebf19","ccd3219dea961cdf49ba847620edb460e906a8fc"),
+    "README.md":("366619d139af18781795e919100579387e09fe7d","c8e46e6a208e300a7f0a4f6aeea7e3aaf407b4b9"),
+    "fixtures/check-native-query-evidence.py":("b930b55d8deb19e0f05e8ac752641592665dc4a9","894d7a7874b726c8d2c315ae34481564b9094b9a"),
+    "src/lib.rt":("02998409fc01c2895b7cc2a67f67d56a9208d9e6","2f7a196d72c7d0aaecc88338ef8f4b186b526b6e"),
     "src/status_query.rt":("0da473623f6a4e5008cee664f98451bb4d2aec8e","70f2c1d25852d16972cb68f31d16e512c60077df"),
-    "src/tests.rt":("534804cfdfb9b505cf7387312688d4dbe58beb76","93a7fec18826196530e9e36d96464f73eb068cd2"),
+    "src/tests.rt":("534804cfdfb9b505cf7387312688d4dbe58beb76","b722af9e7c0da768baa35ba087a63284dbc236b8"),
 }
 COMPILER="f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 RUNNER_SHA="cc9234934ca299099b11badacbebc1a77a7721613fcb1aeb4ab3246d301c4ec2"
@@ -51,7 +51,7 @@ POSITIVE_QUERY="deps(set(//:"+ROOT+" //:"+TEST+" //:"+FIXTURE+"))"
 NEGATIVE_QUERY="deps(set(//:"+FIXTURE+" //:negative_forge))"
 NIGHTLY_CHANNEL="--@rules_rust//rust/toolchain/channel=nightly"
 NIGHTLY_VERSION="nightly/2026-08-15"
-NIGHTLY_MODULE_SHA256="180e6e332f64d4d7472b662e8df280aa059c3c146ecb799e3a6768c4c5c98e8e"
+NIGHTLY_MODULE_SHA256="d7d084088e78c11c5976d674ce503bcfee906fbef8e67a6054832cf85141f76a"
 FANG_STORE_BAZELRC_SHA256="f67f43de18c792790e5810ea5ad72539c2eb1e4d22ad9d8408e05f3caa4a352f"
 FLAGS=("--trim_test_configuration=false","--nocache_test_results","--test_output=all",
        "--flaky_test_attempts=1","--runs_per_test=1","--test_sharding_strategy=disabled")

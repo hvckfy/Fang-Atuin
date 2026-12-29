@@ -206,3 +206,18 @@ calls a binary without it a development build. Earlier runs on this page
 measured development builds of the candidate against the release build of
 the original server. Do not compare their absolute values with later runs.
 The proofs, axioms and `fallback = False` are the same for both.
+
+### Fang 3ff181b7 repeat
+
+Use [3ff181b7](https://github.com/hvckfy/Rattle-Fang/commit/3ff181b7f5d45a7ae5ef292235bf886aa212ddbc)
+for the core and all Fang packages. It contains two changes after 64b34403,
+and both affect this service:
+
+- [#664](https://github.com/hvckfy/Rattle-Fang/pull/664) returns the memory of
+  a password hash to the system. Before, each thread that had hashed a
+  password kept its 19 MiB work area.
+- [#665](https://github.com/hvckfy/Rattle-Fang/pull/665) reads the clock only
+  where a read can wait and lets OpenSSL read ahead. Before, a page of 100
+  records cost about 400 clock system calls in the PostgreSQL driver.
+
+The page encoder now also scans each text field once instead of twice.

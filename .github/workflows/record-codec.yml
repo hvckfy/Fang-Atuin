@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(grep -Fc '    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",' MODULE.bazel)" = 2
+          test "$(grep -Fc '    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",' MODULE.bazel)" = 2
           test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
           bazel build --override_module="rattle=$RATTLE_WORKSPACE" --execution_log_json_file="$RUNNER_TEMP/record-codec-initial-spawns.json" --sandbox_default_allow_network=false //:atuin_record_codec //:record_fixture //:status_query_fixture
@@ -195,7 +195,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$RECORD_PROOF_HEAD"
-          test "$(grep -Fc '    commit = "64b344032e96686cedd2f38d7e6056feeba48cab",' MODULE.bazel)" = 2
+          test "$(grep -Fc '    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",' MODULE.bazel)" = 2
           test "$(cat .bazelversion)" = 9.3.1
           python3 -I fixtures/check-status-query-verdict.py --graph-fixtures
           flags=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)

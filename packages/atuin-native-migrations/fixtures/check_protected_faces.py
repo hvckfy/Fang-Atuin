@@ -16,8 +16,8 @@ import stat
 import subprocess
 import tempfile
 
-FANG="64b344032e96686cedd2f38d7e6056feeba48cab"
-ROOT_TREE="afab61401eed1dc624b88c1bac5f40391b0ddc0d"
+FANG="3ff181b7f5d45a7ae5ef292235bf886aa212ddbc"
+ROOT_TREE="abfab52eed3bc1febd205cfd424d3c7712115675"
 FACES=(
     ("fang-postgres","fang_postgres+","e446a6a2d3af9b7e0d6fa601306edb5458483336",32),
     ("fang-sqlx-profile","fang_sqlx_profile+","3357f7edac75f0b3c122efd3a26196998e1c75fc",13),

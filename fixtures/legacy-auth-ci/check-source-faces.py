@@ -15,10 +15,10 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-PROVIDER_COMMIT = "64b344032e96686cedd2f38d7e6056feeba48cab"
-PROVIDER_TREE = "afab61401eed1dc624b88c1bac5f40391b0ddc0d"
-CODEC_COMMIT = "64b344032e96686cedd2f38d7e6056feeba48cab"
-CODEC_TREE = "afab61401eed1dc624b88c1bac5f40391b0ddc0d"
+PROVIDER_COMMIT = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc"
+PROVIDER_TREE = "abfab52eed3bc1febd205cfd424d3c7712115675"
+CODEC_COMMIT = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc"
+CODEC_TREE = "abfab52eed3bc1febd205cfd424d3c7712115675"
 MODULES = {"fang-postgres":32,"fang-postgres-secure":9,"fang-tls-openssl":14,
            "fang-openssl-backend":38,"fang-password":33,"fang-crypto":16,"fang-api-auth":23}
 STANDARDS = {"core":1371,"os":74,"access":10,"global":6,"alloc":149,"heap":182,"std":879}

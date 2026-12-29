@@ -22,8 +22,8 @@ import stat
 import subprocess
 import tempfile
 
-DRIVER_COMMIT = "64b344032e96686cedd2f38d7e6056feeba48cab"
-DRIVER_TREE = "afab61401eed1dc624b88c1bac5f40391b0ddc0d"
+DRIVER_COMMIT = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc"
+DRIVER_TREE = "abfab52eed3bc1febd205cfd424d3c7712115675"
 PREFIX = "packages/fang-postgres/"
 LEAF_COUNT = 32
 

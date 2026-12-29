@@ -56,7 +56,7 @@ The [explicit store-reset interface](packages/atuin-postgres-records/README.md#e
 
 ## Stage 3 progress
 
-Repeat #7 on [Fang 64b34403](docs/STAGE3.md#fang-64b34403-repeat) with the same application and paired workload. Keep any explicit writer API migration separate.
+Repeat #7 on [Fang 3ff181b7](docs/STAGE3.md#fang-3ff181b7-repeat) with the paired workload of the [64b34403 repeat](docs/STAGE3.md#fang-64b34403-repeat). Keep any explicit writer API migration separate.
 
 The next #7 step [checks sessions inside the read and upload statements](docs/STAGE3.md#session-checks-inside-the-statements) and measures a [release build](docs/STAGE3.md#release-build) against stock Atuin on upload, download and mixed load.
 
