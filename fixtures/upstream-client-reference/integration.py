@@ -109,6 +109,31 @@ def backends():
     return set(rows.split())
 
 
+def interrupt(port, user):
+    # A session that failed is not reused: each one fails a single request.
+    broken = backends()
+    ref.pg(CID, "SELECT pg_terminate_backend(pid,5000) FROM pg_catalog.pg_stat_activity WHERE usename='fang_sync';")
+    for _ in broken:
+        call(port, "GET", "/user/" + user, 500)
+    call(port, "GET", "/user/" + user, 200)
+    need(len(backends()) == 1 and not broken & backends(), "a failed database session stayed in the pool")
+
+
+def lost_settings(port, source):
+    # The scoped writer refuses a session without the role settings. The
+    # service must not keep it once the settings are back.
+    account = dict(username="settings", password=secrets.token_hex(24))
+    live = call(port, "POST", "/register", 200, data=dict(account, email="s@example.invalid"))["session"]
+    before = ref.pg_state(CID)
+    ref.pg(CID, "ALTER ROLE fang_sync RESET ALL;")
+    interrupt(port, account["username"])
+    call(port, "POST", "/api/v0/record", 500, live, source[:1])
+    need(ref.pg_state(CID) == before, "a refused writer changed the store")
+    scoped_role()
+    call(port, "POST", "/api/v0/record", 200, live, source[:1])
+    call(port, "DELETE", "/account", 200, live, dict(password=account["password"]))
+
+
 def lifecycle(port, source):
     user = "lifecycle"
     taken = ref.pg(CID, "SELECT min(username) FROM public.users;").decode().strip()
@@ -165,13 +190,7 @@ def lifecycle(port, source):
     refused(live)
     need(ref.pg_state(CID) == original and ref.pg_counts(CID)["users"] == 2, "lifecycle crossed accounts")
     need(ref.pg_counts(CID)["sessions"] == 0, "raw stock sessions present")
-    # A session that failed is not reused: each one fails a single request.
-    broken = backends()
-    ref.pg(CID, "SELECT pg_terminate_backend(pid,5000) FROM pg_catalog.pg_stat_activity WHERE usename='fang_sync';")
-    for _ in broken:
-        call(port, "GET", "/user/" + taken, 500)
-    call(port, "GET", "/user/" + taken, 200)
-    need(len(backends()) == 1 and not broken & backends(), "a failed database session stayed in the pool")
+    interrupt(port, taken)
 
 
 def main():
@@ -192,6 +211,7 @@ def main():
         result = candidate.check_candidate(ROOT / "client.tar.gz", ROOT, server, port, CID, source)
         print("Original CLI completed sync and isolation checks", flush=True)
         lifecycle(port, source)
+        lost_settings(port, source)
         result.update(head=os.environ["GITHUB_SHA"], server_sha256=ref.sha(CANDIDATE.read_bytes()),
                       pool_limit=100, lifecycle=True, scoped_inserts=True)
     # The default writer must work without the role settings of the scoped one.

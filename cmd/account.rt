@@ -37,8 +37,8 @@ fn query(db:&mut Db<'_>,sql:&str,args:&[P<'_>])->Result<QueryResult,Reason>{
     })
 }
 
-// Give the session back whatever the request's answer is, after rolling back
-// an open transaction. A refusal must not cost the next request a new login.
+// Give the session back after an answer or a refusal, after rolling back an
+// open transaction. A refusal must not cost the next request a new login.
 // The driver closes a session after a transport, protocol, prepared read or
 // commit failure. The pool takes back only an idle one, so a failed session
 // is still discarded here.
@@ -257,7 +257,9 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
         _=>locked(service,&mut db,job),
     };
     job.stages.mark("operation");
-    let released=settle(db);
+    // The record writer can refuse the settings of an idle session. It asks to
+    // discard that session regardless of its state.
+    let released=if matches!(result,Err(Reason::DatabaseError)) {drop(db);None} else {settle(db)};
     if let (Some(start),Some(end))=(before,released) {
         println!("sync exchanges={} hits={} tls_reads={} resets={} exchange_ns={}",
             end.exchanges.saturating_sub(start.exchanges),end.cache_hits.saturating_sub(start.cache_hits),
