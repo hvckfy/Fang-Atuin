@@ -14,7 +14,9 @@ binds the selected initial store/table and unique index, historical cache
 table/index creation and cache removal to three exact stock SQL files. Their
 original bytes and MIT notice are included. Only five reviewed fixed statement
 spans are used. The native literals are exact span bytes; the reference reads
-the same committed bytes using fixed offsets. No generic SQL splitter,
+the same committed bytes using fixed offsets. The stock reference passes these
+compile-time included spans as `&'static str` to SQLx's ordinary query API;
+no dynamic SQL audit wrapper is required. No generic SQL splitter,
 arbitrary SQL input or complete upstream migration ledger is used.
 
 ## Optional native target

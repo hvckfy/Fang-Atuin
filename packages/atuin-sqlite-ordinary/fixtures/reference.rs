@@ -91,9 +91,9 @@ async fn insert(tx: &mut Transaction<'_,Sqlite>, s: &Sample) {
         .bind(FIXTURE_ID)
         .execute(&mut **tx).await.unwrap();
 }
-async fn apply(db: &mut SqliteConnection, statements: &[&str]) {
+async fn apply(db: &mut SqliteConnection, statements: &[&'static str]) {
     let mut tx=db.begin().await.unwrap();
-    for sql in statements { sqlx::query(sql).execute(&mut *tx).await.unwrap(); }
+    for &sql in statements { sqlx::query(sql).execute(&mut *tx).await.unwrap(); }
     tx.commit().await.unwrap();
 }
 async fn catalogue_count(db: &mut SqliteConnection, kind: &str, name: &str) -> i64 {

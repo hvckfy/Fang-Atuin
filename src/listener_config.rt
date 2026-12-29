@@ -1,0 +1,88 @@
+#![dialect(Rust)]
+
+//! Pure listener configuration prerequisite for the explicit start subset.
+//! The existing command is not wired to this module.
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ListenerConfigError {
+    UnsupportedHost,
+    InvalidPort,
+    PortOutOfRange,
+    InvalidCommand,
+}
+
+impl ListenerConfigError {
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::UnsupportedHost => "unsupported listen host",
+            Self::InvalidPort => "invalid listen port",
+            Self::PortOutOfRange => "listen port out of range",
+            Self::InvalidCommand => "invalid listener command",
+        }
+    }
+}
+
+fn positive_port(value: &[u8]) -> Result<u32, ListenerConfigError> {
+    if value.is_empty() || value.len() > 5 || (value.len() > 1 && value[0] == b'0') {
+        return Err(ListenerConfigError::InvalidPort);
+    }
+    let mut result = 0u32;
+    // At most five ASCII digits: every intermediate is at most 99,999.
+    for &byte in value {
+        if !byte.is_ascii_digit() {
+            return Err(ListenerConfigError::InvalidPort);
+        }
+        result = result * 10 + (byte - b'0') as u32;
+    }
+    if result == 0 || result > 65535 {
+        return Err(ListenerConfigError::PortOutOfRange);
+    }
+    Ok(result)
+}
+
+/// Resolve the existing loopback host/port environment subset and proposed
+/// explicit start command. The caller supplies raw argument bytes excluding
+/// the executable name, and maps an absent environment setting to empty.
+/// No filesystem, process environment, socket or service is accessed.
+pub(super) fn selected_port(
+    env_host: &[u8], env_port: &[u8], args: &[&[u8]],
+) -> Result<u32, ListenerConfigError> {
+    // Preserve refusal of malformed environment even with CLI override.
+    if !env_host.is_empty() && env_host != b"127.0.0.1" {
+        return Err(ListenerConfigError::UnsupportedHost);
+    }
+    let mut port = if env_port.is_empty() { 8888 } else { positive_port(env_port)? };
+    if args.is_empty() { return Ok(port); }
+    if args[0] != b"start" {
+        return Err(ListenerConfigError::InvalidCommand);
+    }
+
+    let mut host_seen = false;
+    let mut port_seen = false;
+    let mut index = 1usize;
+    // At most two unique options can be admitted, so the third option,
+    // if present, must return an error. Arguments are borrowed, not copied.
+    while index < args.len() {
+        let option = args[index];
+        index += 1;
+        if option == b"--host" {
+            if host_seen || index == args.len() {
+                return Err(ListenerConfigError::InvalidCommand);
+            }
+            if args[index] != b"127.0.0.1" {
+                return Err(ListenerConfigError::UnsupportedHost);
+            }
+            host_seen = true;
+        } else if option == b"--port" || option == b"-p" {
+            if port_seen || index == args.len() {
+                return Err(ListenerConfigError::InvalidCommand);
+            }
+            port = positive_port(args[index])?;
+            port_seen = true;
+        } else {
+            return Err(ListenerConfigError::InvalidCommand);
+        }
+        index += 1;
+    }
+    Ok(port)
+}
