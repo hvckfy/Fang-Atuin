@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 PREFIX="packages/atuin-postgres-schema/"
-TREE="c519f951eefc9e013b7b3fcc1cd4d1a778d1cd8f"
+TREE="0187fd119472d45aa581d37a4be0f1d3de1f875a"
 
 def require(condition,reason):
     if not condition:raise SystemExit(reason)

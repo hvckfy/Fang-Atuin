@@ -87,9 +87,9 @@ Neither the per-record conflict handling nor the benchmark workload changes.
 
 ## PostgreSQL driver comparison
 
-Compare the dependency-only control `b606415` with the explicit PostgreSQL changes on Fang `a1ada7c2`. Use the same manual comparison, original client, driver limits and PostgreSQL fixture. The single-principal pool permits controlled reuse only for account ID, session, password hash and username lookups against the pinned tables. These queries use built-in comparisons and no session-changing functions. Reassess the list if the schema, role or functions change. Any transaction or unregistered query still forces a strict reset. The two authorization queries share the lease and execute independently.
+Compare the dependency-only control `b606415` with the explicit PostgreSQL changes on Fang `a1ada7c2`. Use the same manual comparison, original client, driver limits and PostgreSQL fixture. At this step the single-principal pool permitted controlled reuse only for account ID, session, password hash and username lookups against the pinned tables. These queries use built-in comparisons and no session-changing functions. Reassess the list if the schema, role or functions change. Any transaction or unregistered query still forces a strict reset. The two authorization queries share the lease and execute independently.
 
-UUIDs use the binary driver type. Downloaded pages consume borrowed rows and retain validated typed records until rollback. Uploads keep explicit BEGIN, scoped settings, per-row collision checks, exact DML counts, cancellation and COMMIT handling. Fang's `execute_many` requires an idle connection and commits implicitly, so it cannot replace this transaction. Multi-record writes still share one transaction.
+UUIDs use the binary driver type. Downloaded pages consume borrowed rows and retain validated typed records until rollback. Uploads kept explicit BEGIN, scoped settings, per-row collision checks, exact DML counts, cancellation and COMMIT handling at this step. The [upload changes](#application-only-sync-experiment) later batched the inserts inside the same transaction with `execute_many_in_transaction`.
 
 ### Repeat with Fang cc2e5c4f
 
@@ -105,7 +105,7 @@ Uploads draw independent UUID randomness together per bounded batch. Explicit tr
 
 ### Fang e1edd7c4 repeat
 
-All Git overrides for Fang, including PostgreSQL, secure transport, SQLx, auth and UUID, use [e1edd7c4](https://github.com/hvckfy/Rattle-Fang/commit/e1edd7c45efb0979cbbcb20b659db88fbc29efbc). The unified service and standalone roots use Rattle 3237c149. CI checks the module, repository, revision and source prefix for each override. The pinned compiler toolchain and upstream reference are unchanged.
+For this repeat, all Git overrides for Fang, including PostgreSQL, secure transport, SQLx, auth and UUID, used [e1edd7c4](https://github.com/hvckfy/Rattle-Fang/commit/e1edd7c45efb0979cbbcb20b659db88fbc29efbc). The unified service and standalone roots use Rattle 3237c149. CI checks the module, repository, revision and source prefix for each override. The pinned compiler toolchain and upstream reference are unchanged.
 
 Use [run 52362139554](https://github.com/hvckfy/Fang-Atuin/actions/runs/52362139554) and [repeat 52365167320](https://github.com/hvckfy/Fang-Atuin/actions/runs/52365167320) as controls. The new secure driver enables TLS read-ahead by default. The application still uses strict reset for writes, the existing explicit transaction checks and the same page query. This measures the dependency change without opting into controlled inserts. Keep PostgreSQL 17.6, Atuin 18.29.0, four pairs and the same CPU allocation. Compare within-pair throughput and retain latency tails, CPU and RSS alongside the raw samples.
 

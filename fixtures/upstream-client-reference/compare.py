@@ -64,6 +64,8 @@ def plan(source, mode, stream):
 
 
 def trial(proc, port, target, pair, mode, source):
+    # The server has only answered its readiness probe at this point.
+    idle = rss(proc.pid)
     plans = [plan(source, mode, n) for n in range(STREAMS)]
     users = []
     for n in range(STREAMS):
@@ -155,7 +157,8 @@ def trial(proc, port, target, pair, mode, source):
     row = dict(target=target, pair=pair, mode=mode, seconds=elapsed, operations=count,
                rps=(count-errors)/elapsed, p99_ms=quantile(samples, .99)/1e6,
                p999_ms=quantile(samples, .999)/1e6, cpu_us_per_op=1e6*seconds/count,
-               generator_cores=client_seconds/elapsed, peak_rss_bytes=peak, errors=errors)
+               generator_cores=client_seconds/elapsed, peak_rss_bytes=peak,
+               idle_rss_bytes=idle, errors=errors)
     print(json.dumps(row), flush=True)
     file = app.EVIDENCE / f"{pair}-{mode}-{target}.json"
     file.write_text(json.dumps(dict(row, latency_ns_by_stream=[r[0] for r in results])))

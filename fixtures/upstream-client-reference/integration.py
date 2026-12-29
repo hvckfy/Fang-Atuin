@@ -42,6 +42,10 @@ def install():
     refusal = subprocess.run([str(CANDIDATE)], env=env, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, timeout=15)
     need(refusal.returncode > 0, "unaudited writer defaults accepted")
+    scoped_role()
+
+
+def scoped_role():
     ref.pg(CID, """
     ALTER ROLE fang_sync SET search_path = pg_catalog;
     ALTER ROLE fang_sync SET row_security = off;
@@ -49,7 +53,7 @@ def install():
 
 
 @contextlib.contextmanager
-def process(stock, port):
+def process(stock, port, scoped=True):
     home = ROOT / ("stock" if stock else "candidate")
     home.mkdir(mode=0o700, exist_ok=True)
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
@@ -64,7 +68,9 @@ def process(stock, port):
             '[metrics]\nenable = false\n')
         args = [str(ROOT / "atuin-server"), "start", "--host", ref.HOST, "--port", str(port)]
     else:
-        env.update(database_env(), ATUIN_PORT=str(port), FANG_ATUIN_SCOPED_INSERTS="1")
+        env.update(database_env(), ATUIN_PORT=str(port))
+        if scoped:
+            env["FANG_ATUIN_SCOPED_INSERTS"] = "1"
         if "--compare" not in sys.argv:
             env["FANG_ATUIN_TRACE_STAGES"] = "1"
         args = [str(CANDIDATE)]
@@ -105,9 +111,9 @@ def lifecycle(port, source):
     credentials = dict(username=user, password=password)
     def login():
         return call(port, "POST", "/login", 200, data=credentials)["session"]
+    page = f"/api/v0/record/next?host={source[0]['host']['id']}&tag=history&start=0&count=100"
     def refused(token):
         before = ref.pg_state(CID)
-        page = f"/api/v0/record/next?host={source[0]['host']['id']}&tag=history&start=0&count=100"
         for method, path, data in (("GET", "/api/v0/me", None), ("GET", "/api/v0/record", None),
                                    ("GET", page, None), ("POST", "/api/v0/record", source[:1]),
                                    ("POST", "/api/v0/record", [])):
@@ -138,6 +144,7 @@ def lifecycle(port, source):
     call(port, "POST", "/api/v0/record", 200, live, source)
     need(ref.pg_counts(CID)["store"] == 301, "separate account write was lost")
     need(call(port, "GET", "/api/v0/record", 200, live)["hosts"], "missing per-user index")
+    need(len(call(port, "GET", page, 200, live)) == 100, "incomplete page")
     call(port, "DELETE", "/api/v0/store", 200, live)
     need(ref.pg_state(CID) == original, "reset changed another account")
     call(port, "POST", "/api/v0/record", 200, live, source[:1])
@@ -167,6 +174,14 @@ def main():
         lifecycle(port, source)
         result.update(head=os.environ["GITHUB_SHA"], server_sha256=ref.sha(CANDIDATE.read_bytes()),
                       pool_limit=100, lifecycle=True, scoped_inserts=True)
+    # The default writer must work without the role settings of the scoped one.
+    ref.pg(CID, "ALTER ROLE fang_sync RESET ALL;")
+    port = ref.choose_port()
+    with process(False, port, scoped=False):
+        lifecycle(port, source)
+        print("Default writer completed the account lifecycle", flush=True)
+    result["strict_default"] = True
+    scoped_role()
     (EVIDENCE / "candidate.json").write_text(json.dumps(result))
     if sys.argv[1:] == ["--compare"]:
         import compare

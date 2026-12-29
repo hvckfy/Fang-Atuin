@@ -19,7 +19,7 @@ import tempfile
 FANG="3ff181b7f5d45a7ae5ef292235bf886aa212ddbc"
 ROOT_TREE="abfab52eed3bc1febd205cfd424d3c7712115675"
 FACES=(
-    ("fang-postgres","fang_postgres+","e446a6a2d3af9b7e0d6fa601306edb5458483336",32),
+    ("fang-postgres","fang_postgres+","d66d226307ca00832084c7eda83b76fa0668698e",32),
     ("fang-sqlx-profile","fang_sqlx_profile+","3357f7edac75f0b3c122efd3a26196998e1c75fc",13),
     ("fang-sqlx-postgres","fang_sqlx_postgres+","f8365f51e560e15673ec03f3ffcf496c9f704564",16),
 )

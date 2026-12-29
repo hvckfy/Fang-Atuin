@@ -81,11 +81,11 @@ jobs:
           test "$(git -C fang-secure-reference rev-parse HEAD^{tree})" = abfab52eed3bc1febd205cfd424d3c7712115675
           test "$(grep -Fc '    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",' packages/atuin-secure-startup/MODULE.bazel)" = 11
           # Exact updated PG/secure trees and unchanged SQLx/provider trees.
-          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-postgres)" = e446a6a2d3af9b7e0d6fa601306edb5458483336
-          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-postgres-secure)" = adcf3786f98125ca2c03313593486364ce356ce5
+          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-postgres)" = d66d226307ca00832084c7eda83b76fa0668698e
+          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-postgres-secure)" = 9436cab4b2c23cf4e10f34faecacfd174be3577d
           test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-sqlx-profile)" = 3357f7edac75f0b3c122efd3a26196998e1c75fc
           test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-sqlx-postgres)" = f8365f51e560e15673ec03f3ffcf496c9f704564
-          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-tls-openssl)" = 3a676677623392493ebe15aad27a2a945f81f589
+          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-tls-openssl)" = 9fc48c7c648bc9cd03bbf2171a64025ccfed1947
           test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-openssl-backend)" = f804b7cd98b4e9ead17ab14cdfb202dce7bef946
           test "$(git -C atuin-reference rev-parse HEAD)" = d57805f70157da858c3d7fb6644315cc7720f1dc
           test "$(git -C atuin-reference hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c

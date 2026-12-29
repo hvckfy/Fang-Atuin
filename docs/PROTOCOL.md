@@ -95,7 +95,8 @@ An acknowledged upload is still an empty 200. No partial success or
 automatic replay is permitted. Grouped statements keep the original
 tuple conflict target and recheck internal IDs on skipped rows.
 
-The optional scoped upload profile changes only connection reuse.
+The optional scoped upload profile reuses connections without a strict reset
+and repeats the session check inside the transaction instead of before it.
 It verifies the same effective transaction settings on the dedicated role.
 It does not cache session decisions or skip either authorization check.
 Reset and credential changes retain the strict path.
