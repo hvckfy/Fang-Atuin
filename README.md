@@ -18,15 +18,17 @@ On one separate Linux machine, Fang-Atuin serves downloads with about 1.5 times 
 
 Cells show Atuin → Fang-Atuin, the medians of six paired trials with the scoped writer. The last two columns are mean paired changes. The scoped writer has two values because a second run of four pairs repeated it next to the default writer. The difference in mixed P99 is not clear in either run.
 
-- **Conditions.** Release builds of both servers, PostgreSQL 17.6 over TLS, four clients, two virtual CPUs for the server, no errors. These are not hosted results: the [hosted comparison](https://github.com/hvckfy/Fang-Atuin/actions/runs/52423002735) is pending.
+- **Conditions.** Release builds of both servers, PostgreSQL 17.6 over TLS, four clients, two virtual CPUs for the server, no errors. These are separate-machine results. The [hosted release repeat](benchmarks/stage3-52423002735/README.md) is complete; its measurements are reported separately.
 - **Writer.** The scoped writer needs `FANG_ATUIN_SCOPED_INSERTS=1` and a [dedicated database role](docs/STAGE3.md#optional-scoped-upload-experiment). Without the setting, PostgreSQL uses about 50% more CPU on uploads and 35% more on mixed load than with the original server. [Both writers](benchmarks/atuin-18.29.0-separate-machine/README.md#writers) are compared in detail.
 - **Scope.** This compares two servers, not two frameworks. Part of the download gain comes from fewer SQL statements.
 
 [Method, intervals and limits](benchmarks/atuin-18.29.0-separate-machine/README.md) | [trials](benchmarks/atuin-18.29.0-separate-machine/trials.csv) | [writer trials](benchmarks/atuin-18.29.0-separate-machine/write-mode-trials.csv) | [latency samples](benchmarks/atuin-18.29.0-separate-machine/latency-samples.zip) | [environment](benchmarks/atuin-18.29.0-separate-machine/environment.json)
 
+In the [hosted release repeat](benchmarks/stage3-52423002735/README.md) on revision `8175d6b8`, compared with stock Atuin, download throughput was 75.3% higher and mixed throughput 19.1% higher; upload throughput was 8.9% lower. Median server CPU per operation and peak RSS were lower on all three workloads. The hosted and separate-machine measurements used different hardware and trial lengths; do not combine them.
+
 ## Documentation
 
-[Plan](PLAN.md) | [Engineering rules](AGENTS.md) | [Contributing](CONTRIBUTING.md) | [Protocol inventory](docs/PROTOCOL.md) | [Compatibility contract and fixture design](docs/COMPATIBILITY.md) | [PostgreSQL setup](docs/STAGE3.md) | [Benchmarks](benchmarks/README.md)
+[Plan](PLAN.md) | [Engineering rules](AGENTS.md) | [Contributing](CONTRIBUTING.md) | [Protocol inventory](docs/PROTOCOL.md) | [Compatibility contract and fixture design](docs/COMPATIBILITY.md) | [PostgreSQL setup](docs/STAGE3.md) | [Deployment configuration and health quickstart](docs/DEPLOYMENT.md) | [Benchmarks](benchmarks/README.md)
 
 The five implementation stages are tracked in the plan. Benchmarks are deliberately milestone-only: stage 1 health calibration, stage 3 real PostgreSQL sync, and stage 5 final parity. Routine CI verifies changed behavior without benchmark runs.
 

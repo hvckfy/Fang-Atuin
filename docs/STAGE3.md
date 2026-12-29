@@ -234,8 +234,8 @@ The page encoder now also scans each text field once instead of twice.
 
 The [comparison with Atuin 18.29.0](../benchmarks/atuin-18.29.0-separate-machine/README.md)
 measures this revision on a separate machine. The
-[hosted comparison](https://github.com/hvckfy/Fang-Atuin/actions/runs/52423002735)
-of the same revision is pending.
+[hosted release repeat](../benchmarks/stage3-52423002735/README.md)
+of revision `8175d6b8` completed separately. The hosted result does not measure subsequent changes.
 
 ### Refused requests keep their session
 
