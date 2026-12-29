@@ -1,9 +1,9 @@
-# Ordinary SQLite record witness (Stage 4 source candidate)
+# Ordinary SQLite selected-record witness (Stage 4)
 
 This optional standalone test root addresses the first ordinary data slice of
 [Fang-Atuin #6](https://github.com/hvckfy/Fang-Atuin/issues/6). It is not a
 server, application backend, production route, auth/authority test, SQLx
-migration runner, or passed hosted result.
+migration runner, or complete SQLite backend implementation.
 
 The upstream [Atuin v18.29.0](https://github.com/atuinsh/atuin/tree/d57805f70157da858c3d7fb6644315cc7720f1dc)
 server genuinely selects PostgreSQL, SQLite and MySQL. SQLite is not just the
@@ -39,8 +39,9 @@ The ordinary optional hosted job checks out the exact stock revision and lock,
 copies this source into a temporary auto-discovered binary in the stock
 workspace, and checks the three included SQL files against the stock originals.
 It builds with the existing SQLx SQLite, Tokio and UUID features using locked
-Cargo 1.98.0. The native build uses the pinned proof-enabled Rattle rules without fallback. Both arms report the actual linked SQLite version and source ID
-from their own connection, plus the hashes of the executables used. The
+Cargo 1.98.0. The native build uses the pinned proof-enabled Rattle rules
+without fallback. Both arms report the actual linked SQLite version and
+source ID from their own connection, plus the hashes of the executables used. The
 stock reference selects the stock WAL/create open settings on one sequential
 connection; this is not stock pool behavior. The native driver intentionally
 uses its existing documented open/profile and denies general PRAGMA. The
@@ -98,7 +99,24 @@ the ordinary job log, and compares the unchanged logical bytes against
 receipt remains 511 bytes. Native SQLite must be the pinned 3.55.0 engine;
 the reference's observed engine may differ. The engine identities do not
 establish journal, locking, pooling or concurrency parity. No partial or
-unassociated output is accepted. These checks are not yet observed results.
+unassociated output is accepted. The exact hosted result is recorded below.
+
+## Exact hosted result
+
+Merged [#78](https://github.com/hvckfy/Fang-Atuin/pull/78), exact tested head
+`3fcd490b99ecfeb34a41a500db9d0379d78f4d93`, passed the
+[ordinary SQLite job](https://github.com/hvckfy/Fang-Atuin/actions/runs/52447787478/job/162246182967).
+The proof-enabled native and locked stock reference builds succeeded. Both
+actual fixtures exited successfully, each emitting its complete 511-byte
+logical receipt; both receipts matched the committed expected bytes exactly.
+The engines observed through the actual connections were SQLite 3.55.0
+(native) and 3.51.3 (stock SQLx). The executable identities and removal of
+both owned disposable database directories were independently checked.
+This verifies the selected five ordinary migration spans, typed record
+storage, duplicate no-op, commit/rollback, ordered pages, series maxima,
+and reopen persistence within the documented synthetic contract, for that
+exact head. Different linked engines and open settings remain a limitation;
+this is not a timing or full backend parity result.
 
 ## Explicit non-goals
 
@@ -109,6 +127,6 @@ migration adapter and dialect-specific transaction/locking work remain
 [Fang #385](https://github.com/hvckfy/Rattle-Fang/issues/385), and explicit
 SQLite profile versus network pool choices remain
 [Fang #463](https://github.com/hvckfy/Rattle-Fang/issues/463). The existing
-PostgreSQL Stage 3 evidence is unchanged. This source candidate requires
-fresh hosted execution before claiming any ordinary SQLite result. #6 remains
-open.
+PostgreSQL Stage 3 evidence is unchanged. The result above applies to the
+exact tested source and selected fixture, not all later versions or database
+profiles. #6 remains open.
