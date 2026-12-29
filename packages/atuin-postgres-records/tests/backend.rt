@@ -1,7 +1,7 @@
 #![dialect(Rust)]
 
 // Test executable only. Existing approved disposable loopback PG fixture.
-use atuin_postgres_records::{session_page,session_status,SESSION_SQL,SESSION_STATUS_SQL,SESSION_PAGE_SQL,
+use atuin_postgres_records::{session_page,session_status,SESSION_EMPTY_STATUS_SQL,SESSION_EMPTY_PAGE_SQL,SESSION_STATUS_SQL,SESSION_PAGE_SQL,
     next_records,next_records_json,series_tails,Error,ReadScope,JsonPageProfile,JsonPageError,MAX_PAGE_RECORDS,
     next_records_scoped,next_records_json_scoped,next_records_json_leased,series_tails_scoped,ScopedReadTimeout};
 use fang_postgres::{Connection,Error as PgError,Field,Pool,SessionOperations,TransactionStatus};
@@ -198,9 +198,10 @@ fn main() {
             // The pool requires a static registry. Materialize these three
             // references once for this short-lived fixture process, keeping
             // its proof graph independent of cross-crate constant evaluation.
-            let reads:&'static [&'static str;3]=Box::leak(Box::new([SESSION_SQL,SESSION_STATUS_SQL,SESSION_PAGE_SQL]));
+            let reads:&'static [&'static str;4]=Box::leak(Box::new([SESSION_EMPTY_STATUS_SQL,SESSION_EMPTY_PAGE_SQL,
+                SESSION_STATUS_SQL,SESSION_PAGE_SQL]));
             let cached=Pool::loopback_trust(15433,"fang","fang",1,timeout).unwrap()
-                .with_controlled_reads(reads,3).unwrap();
+                .with_controlled_reads(reads,4).unwrap();
             for (session,reader) in [(11u8,user),(22,other),(11,user)] {
                 let mut fast=cached.checkout(timeout).unwrap();
                 let tails=series_tails_scoped(&mut lease,reader,scoped_timeout()).unwrap();
@@ -212,6 +213,22 @@ fn main() {
                 assert!(session_status(&mut fast,&digest(session),scoped_timeout())==Ok(None));
                 assert_eq!(session_page(&mut fast,&digest(session),&host,b"page",None,100,profile,scoped_timeout()),Ok(None));
                 assert!(session_status(&mut fast,&digest(session)[..31],scoped_timeout())==Ok(None));
+                fast.release().unwrap();
+            }
+            // The confirming statements report rows that a first read missed.
+            for (sql,tag,empty) in [(SESSION_EMPTY_STATUS_SQL,None,false),
+                (SESSION_EMPTY_PAGE_SQL,Some((b"page".as_slice(),0)),false),
+                (SESSION_EMPTY_PAGE_SQL,Some((b"page".as_slice(),i64::MAX)),true),
+                (SESSION_EMPTY_PAGE_SQL,Some((b"absent".as_slice(),0)),true)] {
+                let owner=digest(110);
+                let mut params=vec![fang_postgres::Parameter::Bytes(&owner)];
+                if let Some((tag,start))=tag {
+                    params.push(fang_postgres::Parameter::Text(std::str::from_utf8(tag).unwrap()));
+                    params.push(fang_postgres::Parameter::Uuid(host));
+                    params.push(fang_postgres::Parameter::I64(start));
+                }
+                let mut fast=cached.checkout(timeout).unwrap();
+                assert_eq!(fast.query(sql,&params).unwrap().rows,vec![vec![Field::Bool(true),Field::Bool(empty)]]);
                 fast.release().unwrap();
             }
             // A field over its own limit is refused, never shortened or skipped.
@@ -407,6 +424,7 @@ fn main() {
             let mut lease=pool.checkout(Duration::from_secs(5)).unwrap();
             assert_eq!(session_page(&mut lease,&digest(110),&host,b"page",None,100,profile,scoped_timeout()),
                 Err(JsonPageError::Read(Error::RowShape)));
+            assert_eq!(session_status(&mut lease,&digest(110),scoped_timeout()).err(),Some(Error::RowShape));
             lease.release().unwrap();
             println!("Real LATIN1 server/UTF8 client encoding witness refused and independently synchronized Idle preserved");
         }

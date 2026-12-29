@@ -64,11 +64,11 @@ The merged [explicit retained PostgreSQL service-role pool](../packages/atuin-se
 
 The [Fang revision update](STAGE3.md#fang-64b34403-repeat) retains the v18.29.0 wire contract, authorization checks and explicit write transactions.
 
-The service caches one prepared statement per registered read on each physical connection: four exact account lookups, two bounded sync reads and the session check of an empty read. Session validity and credential data are never cached. A page or status request [checks the session in the statement that reads the records](STAGE3.md#session-checks-inside-the-statements). Every other account request checks it again in PostgreSQL after taking the account lock, and a scoped upload does so inside its transaction. The transaction-based reader remains a reference for equivalence.
+The service caches one prepared statement per registered read on each physical connection: four exact account lookups, two bounded sync reads and their two confirmations of an empty result. Session validity and credential data are never cached. A page or status request [checks the session in the statement that reads the records](STAGE3.md#session-checks-inside-the-statements). Every other account request checks it again in PostgreSQL after taking the account lock, and a scoped upload does so inside its transaction. The transaction-based reader remains a reference for equivalence.
 
 The [mounted health checks](../tests/path-prefix/README.md#unified-command) run without a sync directory. They cover health and fallback responses only. Client authentication and sync use the separate [PostgreSQL integration fixture](../fixtures/upstream-client-reference/integration.py).
 
-The [optimized sync path](STAGE3.md#sync-optimization-repeat) retains both session checks, the same status codes, the complete-page limit and the same duplicate policy.
+The [optimized sync path](STAGE3.md#session-checks-inside-the-statements) retains the session check of every request, the same status codes, the complete-page limit and the same duplicate policy.
 
 The owner-approved protected production profile deliberately does not retain stock raw token storage, repeated-token login or unchanged-session password changes. A fresh canonical opaque CLI token is returned only after successful verified issuance and committed protected state; tokens expire, can be revoked, and every old session is revoked atomically on password change. The original same-token behavior is confined to the approved disposable CI witness. The merged [#43 separate new-empty sidecar](../packages/atuin-protected-auth-schema/README.md) is metadata and transactional relational evidence only. Merged [#44 protected owner-only readiness](../packages/atuin-native-migrations/README.md#explicit-protected-owner-only-readiness-candidate) observes the exact composed profile before service grants and passed its [dedicated PG witness](https://github.com/hvckfy/Fang-Atuin/actions/runs/51835723324). Neither evidence is a new HTTP route or runtime authorization capability. The [protected startup handoff](PROTECTED_STARTUP_HANDOFF.md) reserves the explicit protected-v1 selector but deliberately refuses it before credential/network/listener work; omission retains the original secure health witness and no profile fallback is available. The selector has no wire effect and its fresh hosted acceptance is required. Preserve the stock schema/ledger, no migration/recovery/fallback of historical raw tokens; independently test the real unchanged client and final route/authorization/status/body/challenge behavior against this documented secure difference before the stage-3 benchmark.
 
@@ -89,7 +89,8 @@ explicitly when handing an owned result to Fang.
 
 The service indexes valid uploads once and retains the same media,
 document, count and typed errors. Page integers use decimal digits in
-the bounded writer. Both session lookups bracket the same account lock.
+the bounded writer. An upload checks its session before it takes the
+account lock and again after it.
 An acknowledged upload is still an empty 200. No partial success or
 automatic replay is permitted. Grouped statements keep the original
 tuple conflict target and recheck internal IDs on skipped rows.

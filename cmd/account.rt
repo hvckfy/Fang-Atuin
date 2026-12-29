@@ -1,7 +1,9 @@
 #![dialect(Rust)]
 
-// Single service instance. Each account's final authorization and operation
-// share a stripe. Password verification owns neither a stripe nor a DB lease.
+// Single service instance. The final authorization and operation of a request
+// that changes an account share a stripe. A record page or index checks its
+// session in its own statement and takes no stripe. Password verification
+// owns neither a stripe nor a DB lease.
 use super::*;
 use atuin_auth_codec::{PasswordField, identity_body};
 use fang_api_auth::LegacyCliToken;
@@ -57,7 +59,8 @@ const AUTHORIZE:&str="SELECT user_id FROM sync_private.sessions WHERE digest=$1
 const VERIFIER:&str="SELECT password::text FROM public.users WHERE id=$1";
 const USERNAME:&str="SELECT username::text FROM public.users WHERE id=$1";
 pub(super) const READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
-    atuin_postgres_records::SESSION_SQL,atuin_postgres_records::SESSION_STATUS_SQL,
+    atuin_postgres_records::SESSION_EMPTY_STATUS_SQL,atuin_postgres_records::SESSION_EMPTY_PAGE_SQL,
+    atuin_postgres_records::SESSION_STATUS_SQL,
     atuin_postgres_records::SESSION_PAGE_SQL];
 
 // The exact read/write BEGIN is shared by uploads and store reset.
@@ -66,7 +69,8 @@ pub(super) const READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
 const RESET_AUTH:&str="SELECT user_id FROM sync_private.sessions WHERE digest=$1
         AND issued_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP LIMIT 2";
 pub(super) const SCOPED_READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
-    atuin_postgres_records::SESSION_SQL,atuin_postgres_records::SESSION_STATUS_SQL,
+    atuin_postgres_records::SESSION_EMPTY_STATUS_SQL,atuin_postgres_records::SESSION_EMPTY_PAGE_SQL,
+    atuin_postgres_records::SESSION_STATUS_SQL,
     atuin_postgres_records::SESSION_PAGE_SQL,
     atuin_postgres_records::SCOPED_FIRST_ID_SQL,atuin_postgres_records::COLLISION_SQL,
     atuin_postgres_records::GROUP_IDS_SQL];

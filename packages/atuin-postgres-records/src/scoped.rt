@@ -175,10 +175,24 @@ pub fn next_records_json_leased<T:Transport+Send+'static>(db:&mut SessionLease<'
 // the conditions without a column once: never return silently filtered or
 // differently encoded text. Qualify relations, functions and operators so
 // the controlled lease does not need to mutate the session search path.
-pub const SESSION_SQL:&str="SELECT NOT pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+//
+// An empty selection does not say why it is empty. The two statements named
+// EMPTY answer that from one snapshot of their own.
+pub const SESSION_EMPTY_STATUS_SQL:&str="SELECT NOT pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
     AND pg_catalog.current_setting('server_encoding') OPERATOR(pg_catalog.=) 'UTF8'
-    AND pg_catalog.current_setting('client_encoding') OPERATOR(pg_catalog.=) 'UTF8' AS readable
-FROM sync_private.sessions WHERE digest OPERATOR(pg_catalog.=) $1
+    AND pg_catalog.current_setting('client_encoding') OPERATOR(pg_catalog.=) 'UTF8' AS readable,
+    NOT EXISTS (SELECT 1 FROM public.store WHERE user_id OPERATOR(pg_catalog.=) live.user_id) AS empty
+FROM sync_private.sessions AS live WHERE digest OPERATOR(pg_catalog.=) $1
+    AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP
+    AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP";
+
+pub const SESSION_EMPTY_PAGE_SQL:&str="SELECT NOT pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+    AND pg_catalog.current_setting('server_encoding') OPERATOR(pg_catalog.=) 'UTF8'
+    AND pg_catalog.current_setting('client_encoding') OPERATOR(pg_catalog.=) 'UTF8' AS readable,
+    NOT EXISTS (SELECT 1 FROM public.store WHERE user_id OPERATOR(pg_catalog.=) live.user_id
+        AND tag OPERATOR(pg_catalog.=) $2 AND tag COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.=) $2
+        AND host OPERATOR(pg_catalog.=) $3 AND idx OPERATOR(pg_catalog.>=) $4) AS empty
+FROM sync_private.sessions AS live WHERE digest OPERATOR(pg_catalog.=) $1
     AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP
     AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP";
 
@@ -188,12 +202,15 @@ WHERE user_id OPERATOR(pg_catalog.=) (SELECT user_id FROM sync_private.sessions
             AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP
             AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP)
     AND NOT pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+    AND pg_catalog.current_setting('server_encoding') OPERATOR(pg_catalog.=) 'UTF8'
+    AND pg_catalog.current_setting('client_encoding') OPERATOR(pg_catalog.=) 'UTF8'
 GROUP BY user_id,host,tag
 ORDER BY pg_catalog.uuid_send(host),tag COLLATE pg_catalog.\"C\" LIMIT $2";
 
 // A field over its limit arrives as NULL, which the row decoder refuses, so
 // one page never transfers more than 100 bounded rows. The document limit
-// applies while the rows are encoded.
+// applies while the rows are encoded. Compare the bytes of the tag as well:
+// a nondeterministic collation could call a different tag equal.
 pub const SESSION_PAGE_SQL:&str="SELECT client_id,idx,timestamp,
     CASE WHEN pg_catalog.octet_length(version) OPERATOR(pg_catalog.<=) 1024 THEN version END AS version,
     CASE WHEN pg_catalog.octet_length(data) OPERATOR(pg_catalog.<=) 32768 THEN data END AS data,
@@ -203,24 +220,28 @@ WHERE user_id OPERATOR(pg_catalog.=) (SELECT user_id FROM sync_private.sessions
         WHERE digest OPERATOR(pg_catalog.=) $1
             AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP
             AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP)
-    AND tag OPERATOR(pg_catalog.=) $2 AND host OPERATOR(pg_catalog.=) $3
-    AND idx OPERATOR(pg_catalog.>=) $4
+    AND tag OPERATOR(pg_catalog.=) $2 AND tag COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.=) $2
+    AND host OPERATOR(pg_catalog.=) $3 AND idx OPERATOR(pg_catalog.>=) $4
     AND NOT pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
     AND pg_catalog.current_setting('server_encoding') OPERATOR(pg_catalog.=) 'UTF8'
     AND pg_catalog.current_setting('client_encoding') OPERATOR(pg_catalog.=) 'UTF8'
 ORDER BY idx ASC LIMIT $5";
 
-// An empty selection does not say why it is empty. Distinguish a live
-// session without rows from a missing one, and refuse unreadable rows.
-fn live_session<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,digest:&[u8],
-    timeout:ScopedReadTimeout)->Result<bool,Error> {
-    let result=db.query_with_timeout(SESSION_SQL,&[Parameter::Bytes(digest)],timeout.duration)
-        .map_err(|_|Error::Backend)?;
+// Rows can appear between a read and its EMPTY statement, for example from
+// another client. Read again then, but not forever.
+const READ_ATTEMPTS:usize=3;
+
+enum Empty {Missing,Confirmed,Changed}
+
+fn empty_read<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,sql:&str,params:&[Parameter<'_>],
+    timeout:ScopedReadTimeout)->Result<Empty,Error> {
+    let result=db.query_with_timeout(sql,params,timeout.duration).map_err(|_|Error::Backend)?;
     if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::Finish);}
-    rows::columns(&result.columns,&[(b"readable",16)])?;
+    rows::columns(&result.columns,&[(b"readable",16),(b"empty",16)])?;
     match result.rows.as_slice() {
-        []=>Ok(false),
-        [row] if matches!(row.as_slice(),[Field::Bool(true)])=>Ok(true),
+        []=>Ok(Empty::Missing),
+        [row] if matches!(row.as_slice(),[Field::Bool(true),Field::Bool(true)])=>Ok(Empty::Confirmed),
+        [row] if matches!(row.as_slice(),[Field::Bool(true),Field::Bool(false)])=>Ok(Empty::Changed),
         _=>Err(Error::RowShape),
     }
 }
@@ -230,6 +251,20 @@ fn live_session<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,digest:&[u8
 pub fn session_status<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,digest:&[u8],
     timeout:ScopedReadTimeout)->Result<Option<Vec<SeriesTail>>,Error> {
     if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::SessionState);}
+    for _ in 0..READ_ATTEMPTS {
+        let tails=status_rows(db,digest,timeout)?;
+        if !tails.is_empty() {return Ok(Some(tails));}
+        match empty_read(db,SESSION_EMPTY_STATUS_SQL,&[Parameter::Bytes(digest)],timeout)? {
+            Empty::Missing=>return Ok(None),
+            Empty::Confirmed=>return Ok(Some(tails)),
+            Empty::Changed=>(),
+        }
+    }
+    Err(Error::Backend)
+}
+
+fn status_rows<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,digest:&[u8],
+    timeout:ScopedReadTimeout)->Result<Vec<SeriesTail>,Error> {
     let result=db.query_with_timeout(SESSION_STATUS_SQL,&[Parameter::Bytes(digest),
         Parameter::I64((MAX_SERIES+1) as i64)],timeout.duration).map_err(|_|Error::Backend)?;
     if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::Finish);}
@@ -242,9 +277,7 @@ pub fn session_status<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,diges
         Some(_)=>return Err(Error::RowShape),
         None=>None,
     };
-    let tails=rows::tails(result,owner.unwrap_or(0))?;
-    if owner.is_none() && !live_session(db,digest,timeout)? {return Ok(None);}
-    Ok(Some(tails))
+    rows::tails(result,owner.unwrap_or(0))
 }
 
 struct PageOutput {
@@ -298,18 +331,33 @@ pub fn session_page<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,digest:
     let params=[Parameter::Bytes(digest),Parameter::Text(checked_tag(tag).map_err(JsonPageError::Read)?),
         Parameter::Uuid(*host),Parameter::I64(from),Parameter::I64(count as i64)];
     if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(JsonPageError::Read(Error::SessionState));}
+    for _ in 0..READ_ATTEMPTS {
+        let (page,rows)=page_rows(db,&params,host,tag,from,count,profile,timeout)?;
+        if rows>0 {return Ok(Some(page));}
+        match empty_read(db,SESSION_EMPTY_PAGE_SQL,&params[..4],timeout).map_err(JsonPageError::Read)? {
+            Empty::Missing=>return Ok(None),
+            Empty::Confirmed=>return Ok(Some(page)),
+            // A request for no rows is empty whatever the store holds.
+            Empty::Changed if count==0=>return Ok(Some(page)),
+            Empty::Changed=>(),
+        }
+    }
+    Err(JsonPageError::Read(Error::Backend))
+}
+
+fn page_rows<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,params:&[Parameter<'_>],
+    host:&[u8;16],tag:&[u8],from:i64,count:usize,profile:JsonPageProfile,
+    timeout:ScopedReadTimeout)->Result<(Vec<u8>,usize),JsonPageError> {
     let writer=codec::BorrowedPage::new(profile.document,count).map_err(JsonPageError::Encode)?;
     let mut output=PageOutput{writer:Some(writer),previous:None,received:0};
     let mut status=Ok(());
     // Drain the response through ReadyForQuery even after a refused row.
-    let result=db.query_each(SESSION_PAGE_SQL,&params,timeout.duration,|_,fields|{
+    let result=db.query_each(SESSION_PAGE_SQL,params,timeout.duration,|_,fields|{
         if status.is_ok() {status=output.accept(fields,host,tag,from,count);}
         Ok(())
     }).map_err(|_|JsonPageError::Read(Error::Backend))?;
     if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(JsonPageError::Read(Error::Finish));}
     status?;
-    let empty=output.received==0;
-    let page=output.finish(&result)?;
-    if empty && !live_session(db,digest,timeout).map_err(JsonPageError::Read)? {return Ok(None);}
-    Ok(Some(page))
+    let rows=output.received;
+    Ok((output.finish(&result)?,rows))
 }

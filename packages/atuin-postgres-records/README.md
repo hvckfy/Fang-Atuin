@@ -12,7 +12,7 @@ Each read uses a caller-owned idle session, explicit repeatable-read/read-only s
 
 ## Session statements
 
-The service uses `session_page` and `session_status` on a dedicated controlled lease. Both take the 32-byte digest of a session token, not an account, and read `sync_private.sessions` ([definition](../../docs/sync-role.sql)) and `public.store` in one statement and one snapshot. They return `None` without a live session. Register `SESSION_PAGE_SQL`, `SESSION_STATUS_SQL` and `SESSION_SQL` as controlled reads. The page statement refuses a non-UTF8 database, active row security and a field over its limit, and the encoder applies the document limit as rows arrive. An empty selection costs one more statement, `SESSION_SQL`, which tells a live session without rows from a missing one.
+The service uses `session_page` and `session_status` on a dedicated controlled lease. Both take the 32-byte digest of a session token, not an account, and read `sync_private.sessions` ([definition](../../docs/sync-role.sql)) and `public.store` in one statement and one snapshot. They return `None` without a live session. Register `SESSION_PAGE_SQL`, `SESSION_STATUS_SQL`, `SESSION_EMPTY_PAGE_SQL` and `SESSION_EMPTY_STATUS_SQL` as controlled reads. Both reads refuse a non-UTF8 database and active row security. The page statement compares the bytes of the tag and refuses a field over its limit. The encoder applies the document limit as rows arrive, so up to 100 bounded rows can be received before an oversized page is refused. An empty selection costs one more statement. In a snapshot of its own it tells a live session without matching rows from a missing one, and the read is repeated if rows have appeared in the meantime, at most twice.
 
 `add_prepared_records_cached` takes the same digest. The first statement of its transaction returns the account of the live session together with the settings and the record ID check. A missing session or another account rolls back with `WriteError::Session`.
 
@@ -257,7 +257,7 @@ claimed.
 
 ### Single-statement read candidate
 
-The unified server registers only the fixed page and status templates in addition to the account reads. Both require an idle single-principal lease and reject active RLS. A bounded CTE supplies page metadata and rows from the same statement snapshot. Compare with the [existing readers](#stage-3-leased-pages) on disposable PostgreSQL, including denial, overflow and lease reuse across tenants. See [Stage 3](../../docs/STAGE3.md#single-statement-sync-reads).
+`CONTROLLED_PAGE_SQL` and `CONTROLLED_STATUS_SQL` were the first single-statement readers of the unified server. The [session statements](#session-statements) replace them. Both required an idle single-principal lease and rejected active RLS. A bounded CTE supplied page metadata and rows from the same statement snapshot. The session statements are compared with the [existing readers](#stage-3-leased-pages) on disposable PostgreSQL, including denial, overflow and lease reuse across tenants. See [Stage 3](../../docs/STAGE3.md#session-checks-inside-the-statements).
 
 ### Strict sync lease upload
 

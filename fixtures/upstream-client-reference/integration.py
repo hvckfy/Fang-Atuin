@@ -105,6 +105,14 @@ def lifecycle(port, source):
     credentials = dict(username=user, password=password)
     def login():
         return call(port, "POST", "/login", 200, data=credentials)["session"]
+    def refused(token):
+        before = ref.pg_state(CID)
+        page = f"/api/v0/record/next?host={source[0]['host']['id']}&tag=history&start=0&count=100"
+        for method, path, data in (("GET", "/api/v0/me", None), ("GET", "/api/v0/record", None),
+                                   ("GET", page, None), ("POST", "/api/v0/record", source[:1]),
+                                   ("POST", "/api/v0/record", [])):
+            call(port, method, path, 403, token, data)
+        need(ref.pg_state(CID) == before, "a refused session changed the store")
     a = call(port, "POST", "/register", 200, data=dict(credentials, email="d@example.invalid"))["session"]
     b = login()
     need(a != b, "login reused a token")
@@ -112,17 +120,17 @@ def lifecycle(port, source):
     call(port, "GET", "/api/v0/me", 400)
     call(port, "GET", "/api/v0/me", 200, a)
     call(port, "POST", "/logout", 200, a)
-    call(port, "GET", "/api/v0/me", 403, a)
+    refused(a)
     c = login()
     call(port, "PATCH", "/account/password", 200, b, dict(current_password=password, new_password=new))
     for old in (b, c):
-        call(port, "GET", "/api/v0/me", 403, old)
+        refused(old)
     call(port, "POST", "/login", 401, data=credentials)
     credentials["password"] = new
     d = login()
     ref.pg(CID, "UPDATE sync_private.sessions SET expires_at=now() WHERE user_id="
                 "(SELECT id FROM public.users WHERE username='lifecycle');")
-    call(port, "GET", "/api/v0/me", 403, d)
+    refused(d)
     live = login()
     original = ref.pg_state(CID)
     call(port, "POST", "/api/v0/record", 400, live, [source[0], {}])
@@ -134,7 +142,7 @@ def lifecycle(port, source):
     need(ref.pg_state(CID) == original, "reset changed another account")
     call(port, "POST", "/api/v0/record", 200, live, source[:1])
     call(port, "DELETE", "/account", 200, live, {"password": new})
-    call(port, "GET", "/api/v0/me", 403, live)
+    refused(live)
     need(ref.pg_state(CID) == original and ref.pg_counts(CID)["users"] == 2, "lifecycle crossed accounts")
     need(ref.pg_counts(CID)["sessions"] == 0, "raw stock sessions present")
 

@@ -112,14 +112,17 @@ impl Record {
     pub fn content_key(&self) -> &[u8] { &self.cek }
 }
 
-fn validate_parts(idx:i64,timestamp:i64,version:&[u8],tag:&[u8],data:&[u8],cek:&[u8])->Result<(),Error> {
+// Reports which of version, tag, data and cek are plain, so an encoder does
+// not have to scan them again.
+fn validate_parts(idx:i64,timestamp:i64,version:&[u8],tag:&[u8],data:&[u8],cek:&[u8])->Result<[bool;4],Error> {
     if idx < 0 { return Err(Error::Field(Field::Index, Kind::Range)); }
     if timestamp < 0 { return Err(Error::Field(Field::Timestamp, Kind::Range)); }
-    check_text(version, MAX_LABEL_BYTES, Field::Version)?;
-    check_text(tag, MAX_LABEL_BYTES, Field::Tag)?;
-    check_text(data, MAX_DATA_BYTES, Field::Ciphertext)?;
-    check_text(cek, MAX_CEK_BYTES, Field::ContentKey)?;
-    Ok(())
+    Ok([
+        check_text(version, MAX_LABEL_BYTES, Field::Version)?,
+        check_text(tag, MAX_LABEL_BYTES, Field::Tag)?,
+        check_text(data, MAX_DATA_BYTES, Field::Ciphertext)?,
+        check_text(cek, MAX_CEK_BYTES, Field::ContentKey)?,
+    ])
 }
 
 // Printable ASCII that JSON quotes unchanged. It is also valid UTF-8 without
@@ -130,13 +133,14 @@ fn plain(value: &[u8]) -> bool {
     !other
 }
 
-fn check_text(value: &[u8], limit: usize, field: Field) -> Result<(), Error> {
+// Returns whether the accepted text is plain.
+fn check_text(value: &[u8], limit: usize, field: Field) -> Result<bool, Error> {
     if !policy::field_bytes(value.len(), limit) { return Err(Error::Field(field, Kind::Limit)); }
-    if plain(value) { return Ok(()); }
+    if plain(value) { return Ok(true); }
     if value.contains(&0) || std::str::from_utf8(value).is_err() {
         return Err(Error::Field(field, Kind::Invalid));
     }
-    Ok(())
+    Ok(false)
 }
 
 fn input_error(field: Field, error: InputError) -> Error {
@@ -280,8 +284,8 @@ impl PageWriter {
         self.append(&digits[pos..])
     }
 
-    fn string(&mut self, value: &[u8]) -> Result<(),Error> {
-        if plain(value) {
+    fn string(&mut self, value: &[u8], plain: bool) -> Result<(),Error> {
+        if plain {
             self.append(b"\"")?;
             self.append(value)?;
             return self.append(b"\"");
@@ -292,25 +296,25 @@ impl PageWriter {
     }
 
     fn record<C: UuidCodec>(&mut self, codec:&C, id:&[u8;16], idx:i64, host:&[u8;16],
-        timestamp:i64, version:&[u8], tag:&[u8], data:&[u8], cek:&[u8]) -> Result<(),Error> {
+        timestamp:i64, version:&[u8], tag:&[u8], data:&[u8], cek:&[u8], plain_text:[bool;4]) -> Result<(),Error> {
         let id=codec.encode(id).ok_or(Error::UuidAdapter)?;
         let host=codec.encode(host).ok_or(Error::UuidAdapter)?;
         self.append(b"{\"id\":")?;
-        self.string(&id)?;
+        self.string(&id,plain(&id))?;
         self.append(b",\"idx\":")?;
         self.decimal(idx)?;
         self.append(b",\"host\":{\"id\":")?;
-        self.string(&host)?;
+        self.string(&host,plain(&host))?;
         self.append(b",\"name\":\"\"},\"timestamp\":")?;
         self.decimal(timestamp)?;
         self.append(b",\"version\":")?;
-        self.string(version)?;
+        self.string(version,plain_text[0])?;
         self.append(b",\"tag\":")?;
-        self.string(tag)?;
+        self.string(tag,plain_text[1])?;
         self.append(b",\"data\":{\"data\":")?;
-        self.string(data)?;
+        self.string(data,plain_text[2])?;
         self.append(b",\"content_encryption_key\":")?;
-        self.string(cek)?;
+        self.string(cek,plain_text[3])?;
         self.append(b"}}")
     }
 }
@@ -337,9 +341,9 @@ impl BorrowedPage {
     pub fn push(mut self,id:&[u8;16],idx:i64,host:&[u8;16],timestamp:i64,
         version:&[u8],tag:&[u8],data:&[u8],cek:&[u8])->Result<Self,Error> {
         if self.remaining==0 {return Err(Error::BatchLimit);}
-        validate_parts(idx,timestamp,version,tag,data,cek)?;
+        let plain_text=validate_parts(idx,timestamp,version,tag,data,cek)?;
         if self.page.out.len()>1 {self.page.append(b",")?;}
-        self.page.record(&FangUuidCodec,id,idx,host,timestamp,version,tag,data,cek)?;
+        self.page.record(&FangUuidCodec,id,idx,host,timestamp,version,tag,data,cek,plain_text)?;
         self.remaining-=1;
         Ok(self)
     }
@@ -367,7 +371,8 @@ fn encode_bounded<C: UuidCodec>(records: &[Record], codec: &C,limits: JsonLimits
     for (i,row) in records.iter().enumerate() {
         if i!=0 {page.append(b",")?;}
         page.record(codec,row.id(),row.idx(),row.host(),row.timestamp(),
-            row.version(),row.tag(),row.ciphertext(),row.content_key())?;
+            row.version(),row.tag(),row.ciphertext(),row.content_key(),
+            [plain(row.version()),plain(row.tag()),plain(row.ciphertext()),plain(row.content_key())])?;
     }
     page.append(b"]")?;
     Ok(page.out)

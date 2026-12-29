@@ -66,6 +66,10 @@ same manual compare_stage3 workflow and the unchanged load driver. Keep
 the original results above as a historical baseline, not a simultaneous
 third server. Compare paired ratios across runs to account for runner speed.
 
+This section describes the implementation that the repeat measured.
+[Session checks inside the statements](#session-checks-inside-the-statements)
+replaces the separate checks and the metadata check of reads.
+
 The eight sync workers can each hold one of 100 leases while waiting for
 the account lock. Session validity is still checked in separate statements
 before and after the wait. The guard covers the operation through completion
@@ -93,7 +97,7 @@ Use the [previous optimized run](https://github.com/hvckfy/Fang-Atuin/actions/ru
 
 ### Single-statement sync reads
 
-Repeat [the cc2e5c4f run](https://github.com/hvckfy/Fang-Atuin/actions/runs/52348003339) without changing Fang, the driver, fixture, runner configuration or upstream. The dedicated service pool adds two exact, schema-qualified SELECTs. Each runs in an idle lease after **both** session checks. The account lock still spans the second authorization and the store operation. No account data, authorization result or page is cached.
+[Session checks inside the statements](#session-checks-inside-the-statements) replaces both SELECTs of this experiment. Repeat [the cc2e5c4f run](https://github.com/hvckfy/Fang-Atuin/actions/runs/52348003339) without changing Fang, the driver, fixture, runner configuration or upstream. The dedicated service pool adds two exact, schema-qualified SELECTs. Each runs in an idle lease after **both** session checks. The account lock still spans the second authorization and the store operation. No account data, authorization result or page is cached.
 
 One ordered materialized selection supplies both byte admission and payload. Invalid or empty selections transmit only metadata plus nulls. Active row security fails closed, including for empty results. Rows feed the bounded canonical encoder without retaining borrowed fields. No bytes are published before checking the entire result and idle state. Successful pages and indexes transfer their buffers to the completion when capacity allows. The old repeatable-read paths remain the PostgreSQL fixture oracle.
 
@@ -115,7 +119,8 @@ FANG_ATUIN_SYNC_WORKERS (1–8, default eight) allow separate comparisons.
 The queue still admits 32 jobs. The producer unlocks before waking a worker.
 
 FANG_ATUIN_TRACE_STAGES=1 enables opt-in microsecond intervals, including
-queue, checkout, both authorizations, stripe wait, upload phases and release.
+queue, checkout, upload phases and release. Requests that change an account
+also report authorization and stripe wait.
 The last operation interval excludes any separately reported upload phases.
 Counters cover the lease up to release, so they exclude its strict reset.
 Tracing affects timings and must remain off for the paired comparison.
@@ -175,13 +180,19 @@ parts in one snapshot, so a logout, a password change or an expiry either
 precedes the whole read or follows it. The request takes no account lock and
 sends one statement. Status requests work the same way.
 
-The statement still requires UTF8 on both sides and inactive row security,
-limits every field, returns rows in strict `idx` order and never skips one:
-an oversized field arrives as NULL and refuses the page. An empty result
-does not say why it is empty. Only then a second statement distinguishes a
-live session without rows (`[]`), a missing session (403) and unreadable
-rows (500). The encoder applies the 1 MiB document limit while rows arrive,
-which replaces the separate size query.
+Both statements require UTF8 on both sides and inactive row security. The
+page statement also compares the bytes of the tag, limits every field and
+returns rows in strict `idx` order. It never skips one: an oversized field
+arrives as NULL and refuses the page. The encoder applies the 1 MiB document
+limit while rows arrive. It replaces the size check inside the former
+statement, so PostgreSQL can now send an oversized page of up to 100 bounded
+rows before the service refuses it.
+
+An empty result does not say why it is empty. Only then a second statement
+distinguishes, in a snapshot of its own, a live session without matching
+rows (`[]`), a missing session (403) and unreadable rows (500). If it finds
+matching rows, for example from a concurrent upload, the service reads again
+and answers 500 after three attempts.
 
 An upload with FANG_ATUIN_SCOPED_INSERTS=1 repeats the session check in the
 first statement of its transaction, next to the settings and record ID
