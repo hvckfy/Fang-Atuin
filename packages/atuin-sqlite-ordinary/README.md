@@ -26,16 +26,19 @@ Bazel 9.3.1. It repeats that package's root-selected nightly foreign-image
 toolchain settings, with no second engine or new FFI declarations. The
 `ordinary_sqlite_fixture` target permits exactly the ten existing private
 Fang SQLite foreign imports, retains the conditional foreign boundary and
-disables fallback. No root module or default Fang-Atuin dependency, workflow,
-proof gate, authentication, deployment or application source changes.
+disables fallback. This does not change the root module, default Fang-Atuin
+dependencies, existing workflows, proof gates, authentication, deployment or
+application source.
 
 The independent [reference source](fixtures/reference.rs) uses stock ordinary
 ordinal SQL and actual typed SQLx `Uuid` binding on the pinned SQLite driver.
-No new Cargo manifest, lock, dependency or reference build workflow is added
-here. Before execution, a separate review must bind this source and the raw
-selected SQL files to an approved isolated build using the exact stock
-Cargo.lock, SQLx SQLite, Tokio and UUID features. Verify the actual linked
-engine identity and immutable executable/source receipts for both arms. The
+No new Cargo manifest, lock, dependency or reference build feature is required.
+The ordinary optional hosted job checks out the exact stock revision and lock,
+copies this source into a temporary auto-discovered binary in the stock
+workspace, and checks the three included SQL files against the stock originals.
+It builds with the existing SQLx SQLite, Tokio and UUID features using locked
+Cargo 1.98.0. The native build uses the pinned proof-enabled Rattle rules without fallback. Both arms report the actual linked SQLite version and source ID
+from their own connection, plus the hashes of the executables used. The
 stock reference selects the stock WAL/create open settings on one sequential
 connection; this is not stock pool behavior. The native driver intentionally
 uses its existing documented open/profile and denies general PRAGMA. The
@@ -46,12 +49,11 @@ infer parity for them.
 
 Each arm receives only a previously absent file in its own caller-owned
 private disposable directory. Both refuse an existing file by exclusive
-creation before opening it. The future hosted caller must create, retain and
-clean up those exact separate private directories, including SQLite side
-files, after both processes exit; it must not pass an application path or
-shared/real user database. No independent execution setup is established
-by this source. In the future use approved GitHub-hosted CI only, not local
-or production execution.
+creation before opening it. The [hosted caller](fixtures/run-pair.py) creates and
+cleans up those exact separate private directories, including SQLite side
+files, after both processes exit. It never passes an application path or a
+shared/real user database. It runs only in the ordinary GitHub-hosted workflow,
+not local or production execution.
 
 - Apply the exact selected store table and unique index. Use only a fixed
   synthetic numeric fixture identity, two distinct synthetic host UUIDs,
@@ -81,14 +83,20 @@ or production execution.
   fields only. Status rows are matched to their expected keys before
   emitting a deterministic order, not compared in backend return order.
 
-The future independently reviewed hosted caller must verify exact identities,
-successful bounded exits, the existing conditional proof and native evidence,
-and cleanup for both owned databases. Retain the complete bounded native and
-reference stdout and compare them with
+The optional [ordinary SQLite workflow](../../.github/workflows/sqlite-ordinary.yml)
+runs only on pull requests affecting this optional package or its workflow.
+It checks out the exact PR head with a read-only token, builds both arms
+without additional dependencies or cache writes, and runs them sequentially.
+The native target retains its existing conditional foreign boundary and
+fallback setting. The caller requires both bounded successful exits,
+validates a separate engine header, retains the complete bounded stdout in
+the ordinary job log, and compares the unchanged logical bytes against
 [the exact expected receipt](fixtures/expected-receipt.txt) using
-[the pure comparator](fixtures/compare_receipts.py). Do not accept partial or
-unassociated output, missing evidence or a green wrapper alone. These are
-proposed checks, not observed results.
+[the pure comparator](fixtures/compare_receipts.py). The original logical
+receipt remains 511 bytes. Native SQLite must be the pinned 3.55.0 engine;
+the reference's observed engine may differ. The engine identities do not
+establish journal, locking, pooling or concurrency parity. No partial or
+unassociated output is accepted. These checks are not yet observed results.
 
 ## Explicit non-goals
 
@@ -100,5 +108,5 @@ migration adapter and dialect-specific transaction/locking work remain
 SQLite profile versus network pool choices remain
 [Fang #463](https://github.com/hvckfy/Rattle-Fang/issues/463). The existing
 PostgreSQL Stage 3 evidence is unchanged. This source candidate requires
-independent source review and fresh hosted evidence before claiming any
-ordinary SQLite result. #6 remains open.
+fresh hosted execution before claiming any ordinary SQLite result. #6 remains
+open.

@@ -178,6 +178,12 @@ async fn main() {
         sample(105,15,22,3,"alpha","c3","kc3"),
     ];
     let mut db=connect(&path).await;
+    // Read the actual engine through this fixture's own connection.
+    let engine=sqlx::query("SELECT sqlite_version(), sqlite_source_id()")
+        .fetch_one(&mut db).await.unwrap();
+    let version: String=engine.try_get(0).unwrap();
+    let source_id: String=engine.try_get(1).unwrap();
+    println!("SQLITE_ENGINE {}|{}",version,source_id);
     println!("ORDINARY_SQLITE_V1");
     apply(&mut db,&[&STORE[0..899],&STORE[901..967]]).await;
     let store=catalogue_count(&mut db,"table","store").await;

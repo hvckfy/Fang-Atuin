@@ -158,6 +158,11 @@ fn main() {
     assert!(args.next().is_none());
     drop(File::create_new(path.as_str()).unwrap());
     let mut db=Connection::file(path.as_str(),20).unwrap();
+    // Read the actual engine through this fixture's own connection.
+    let engine=db.query("SELECT sqlite_version(), sqlite_source_id()", &[]).unwrap();
+    assert_eq!(engine.len(),1);
+    assert_eq!(engine[0].len(),2);
+    println!("SQLITE_ENGINE {}|{}",string(&engine[0][0]),string(&engine[0][1]));
     let samples=vec![
         sample(1,11,21,0,"alpha","d0","k0"),
         sample(2,12,21,2,"alpha","d2","k2"),
