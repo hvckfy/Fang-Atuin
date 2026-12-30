@@ -3,6 +3,8 @@ set -euo pipefail
 
 # Qualify non-serving CLI forms on the same built executable first.
 bash tests/cli-presentation.sh
+# Qualify the explicit start listener on owned ephemeral loopback ports.
+python3 -I tests/start-loopback.py
 
 tmp=$(mktemp -d)
 pid=
