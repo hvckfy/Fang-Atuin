@@ -11,7 +11,7 @@ source-integrated bounded loopback start command, and remaining operational work
 The existing health entry point defaults to `127.0.0.1:8888`. The same
 command can select the already documented [PostgreSQL sync profile](STAGE3.md).
 The explicit `start` subset selects a bounded loopback port using the same
-listener path; fresh process-level qualification is pending.
+listener path; the [hosted explicit-start witness](https://github.com/hvckfy/Fang-Atuin/actions/runs/52721188988/job/163167120217) passed the six supported launch forms and ten fixed refusals.
 
 | Setting | Existing bounded profile |
 | --- | --- |
@@ -33,7 +33,7 @@ health endpoint is not a database readiness probe.
 | Explicit PostgreSQL sync profile | Selected by `FANG_ATUIN_SYNC_DIR` under the documented [isolated PostgreSQL 17.6 setup](STAGE3.md). The [Stage 3 hosted exercise](../benchmarks/stage3-52232371509/README.md) and [hosted release repeat](../benchmarks/stage3-52423002735/README.md) establish the specific measured sync workloads, not a general production configuration or Stage 5 parity. The default writer and opt-in `FANG_ATUIN_SCOPED_INSERTS=1` writer remain separate profiles. |
 | SQLite | [#78 selected-record witness](../packages/atuin-sqlite-ordinary/README.md#exact-hosted-result) passed on separate owned synthetic databases. It is an optional test root, not a selectable sync backend. |
 | MySQL | Ordinary backend and deployment compatibility remain under [#6](https://github.com/hvckfy/Fang-Atuin/issues/6); no service backend result is claimed. |
-| Explicit start arguments | The bounded listener parser below is integrated into the executable's explicit `start` path; fresh process-level qualification remains pending. |
+| Explicit start arguments | The bounded listener parser below is integrated into the executable's explicit `start` path; the [exact hosted process witness](https://github.com/hvckfy/Fang-Atuin/actions/runs/52721188988/job/163167120217) passed. |
 
 These are separate evidence scopes, not alternative server binaries. The
 ordinary health invocation remains available without the sync profile.
@@ -146,8 +146,10 @@ a timeout or unrelated bind failure. The child environment contains only
 the fixed listener settings; no application database/profile is selected.
 The diagnostic capture is bounded and not printed. Existing no-argument,
 environment, native parser, health wire and original-client regressions
-remain unchanged. Hosted execution of this new process witness is pending;
-no full deployment claim is made.
+remain unchanged. The [exact candidate hosted health job](https://github.com/hvckfy/Fang-Atuin/actions/runs/52721188988/job/163167120217)
+passed on `08dcff5a`, including all six supported launch forms, ten fixed
+refusals and the original-client regression. [#94](https://github.com/hvckfy/Fang-Atuin/pull/94)
+merged at `7c0500e4`; no full deployment claim is made.
 
 ## Ordinary top-level help and reference version
 
@@ -212,9 +214,11 @@ timeout, one-second kill grace and a bounded output-file limit. Failures
 report only the fixed case label and exit status; no captured bytes are
 printed. The witness itself starts no test server or database. It can also
 be invoked alone from the repository root after the existing binary is
-built. No workflow, prior health case or serving branch is changed. Fresh
-hosted execution of this witness remains pending; the six actual process
-results are not yet claimed as verified.
+built. No workflow, prior health case or serving branch is changed. The
+[exact candidate hosted health job](https://github.com/hvckfy/Fang-Atuin/actions/runs/52716952262/job/163152870245)
+passed on `8e6eed50`, including the six fixed presentation forms and the
+original-client regression. [#93](https://github.com/hvckfy/Fang-Atuin/pull/93)
+merged at `db95d776`; full upstream CLI/configuration parity remains open.
 
 ## Remaining Stage 4 configuration and observability
 
@@ -245,5 +249,6 @@ The optional outbound client needed for a real configured HTTPS webhook
 remains [#288](https://github.com/hvckfy/Rattle-Fang/issues/288). No metrics
 listener, log configuration or webhook delivery is claimed here. The
 source-integrated explicit start subset retains the existing loopback listener
-and does not introduce a new dependency or broader binding; process-level
-qualification remains pending.
+and does not introduce a new dependency or broader binding. Its bounded
+[hosted loopback process qualification](https://github.com/hvckfy/Fang-Atuin/actions/runs/52721188988/job/163167120217)
+passed; the remaining deployment work above is not thereby qualified.
