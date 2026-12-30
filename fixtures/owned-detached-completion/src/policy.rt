@@ -1,0 +1,13 @@
+#![dialect(Rattle)]
+
+// Pure scalar checks called by the actual private fixture. They do not
+// prove the mutex, sender, thread, whole allocation or HTTP transport.
+#[total]
+pub fn reserve_input(active: usize, initialized: usize) -> bool
+    ensures { result ≡ (eqb active 0 && leb initialized 96) }
+{ active == 0 && initialized <= 96 }
+
+#[total]
+pub fn input_fits(body: usize, media: usize) -> bool
+    ensures { result ≡ (leb body 64 && leb media 32) }
+{ body <= 64 && media <= 32 }

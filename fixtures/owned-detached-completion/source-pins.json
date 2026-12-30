@@ -1,0 +1,194 @@
+{
+  "schema": 1,
+  "scope": "Prospective isolated test fixture source inventory only. A future separately approved hosted checker must enforce these exact pins before compilation; this file is not itself a proof or executed gate.",
+  "repository": "hvckfy/Fang-Atuin",
+  "fixture": "fixtures/owned-detached-completion",
+  "codec_source": {
+    "observed_base": "4138ede8ad5be8cd607d07654439e1939bb2889a",
+    "subtree": "8865b857ba3442c4d2a4aca6739c8dc02fd7db78",
+    "files": [
+      {
+        "path": "packages/atuin-auth-codec/.bazelversion",
+        "mode": "100644",
+        "git_blob": "3b74042132a683b3543766b643b14c4e8ad6d698",
+        "bytes": 6,
+        "sha256": "ea5c03ac72d50565d704d4bb619237f8cdbd0f1f72f91c49762e66521e9a6126"
+      },
+      {
+        "path": "packages/atuin-auth-codec/BUILD.bazel",
+        "mode": "100644",
+        "git_blob": "9f24b643aa747bed19d629f46a9416196bb0d9d4",
+        "bytes": 511,
+        "sha256": "eec40b1f1d6345e56ebd025cd06606cd564aecd7b7c4a50cb7ea259fe4cb01c2"
+      },
+      {
+        "path": "packages/atuin-auth-codec/fixtures/check-verdict.py",
+        "mode": "100644",
+        "git_blob": "b8794f47d4ba3ea79ed90370298906f091c3773d",
+        "bytes": 26281,
+        "sha256": "02a35485e1d89848dd21ddcd156916284a17f7490b39db357bd128d0a861a9dd"
+      },
+      {
+        "path": "packages/atuin-auth-codec/fixtures/oracle.py",
+        "mode": "100644",
+        "git_blob": "7513d78a3484d6b46f590f48191bfd89dd8b5fe0",
+        "bytes": 2284,
+        "sha256": "cb5b4092ff2f78a5f7c06ea9747e84f56ae34b38c1bb8ee90321fc6e1412bcbb"
+      },
+      {
+        "path": "packages/atuin-auth-codec/fixtures/proof-mutations.py",
+        "mode": "100644",
+        "git_blob": "f1f8a6e710ca7de212ac0c5bbcb6139fbe52de1e",
+        "bytes": 30243,
+        "sha256": "fbcc697be22c4ca7cc567d1c087487f5161b11bc40e71635401ab37d1736831c"
+      },
+      {
+        "path": "packages/atuin-auth-codec/MODULE.bazel",
+        "mode": "100644",
+        "git_blob": "c6c85ff4e46b84189368169c76568f5fddaa638f",
+        "bytes": 468,
+        "sha256": "a10541f3d33e41aa2cab8d787b12ed6f1c8b1ec2d538a13c2e9c058c4511b441"
+      },
+      {
+        "path": "packages/atuin-auth-codec/proofs/Lib.antt",
+        "mode": "100644",
+        "git_blob": "c8f948b5b2c91b83704e8a90757c226ee03ede5a",
+        "bytes": 1910,
+        "sha256": "b075405acffc97f2ac5486575c1f4eefbaf625d3a9b8dfb9d91eb0919a805b7d"
+      },
+      {
+        "path": "packages/atuin-auth-codec/README.md",
+        "mode": "100644",
+        "git_blob": "bc21e414d63be0f843131ed2583b3ba1eff2b4b1",
+        "bytes": 24766,
+        "sha256": "907cb10f6c4f7d41d61b1d2ebf14779109d951d6a9baeac439fa6ef72a59826e"
+      },
+      {
+        "path": "packages/atuin-auth-codec/src/flow.rt",
+        "mode": "100644",
+        "git_blob": "b540107932c8d2048f2bf01853bd03ab36d562fa",
+        "bytes": 14790,
+        "sha256": "8f2efd0f1cf37cd96d11946843cff607d98ef55f4c6dff835490b9211ec61b47"
+      },
+      {
+        "path": "packages/atuin-auth-codec/src/http_tests.rt",
+        "mode": "100644",
+        "git_blob": "ff8fb4d748c898906ee84ac5cba3e9e321d8916d",
+        "bytes": 33309,
+        "sha256": "08fdcba257cc2adb1f782affd45299f8fdbbba798c692cfeb4e030d4049f104e"
+      },
+      {
+        "path": "packages/atuin-auth-codec/src/http.rt",
+        "mode": "100644",
+        "git_blob": "14ac5b51ecd9d670a0be6e14e44a4b4f6b3914c5",
+        "bytes": 8977,
+        "sha256": "a853c491b6a8652bcef3ad8c05858dd8d45377b428eab7e332981f53bcbfdf03"
+      },
+      {
+        "path": "packages/atuin-auth-codec/src/lib.rt",
+        "mode": "100644",
+        "git_blob": "8a1d176652d2005e41801349220add09d3003aa9",
+        "bytes": 19283,
+        "sha256": "97a3672df1b1cae4690dc4a8d90942557ad88c0bda1b7e5c303daf7b6b3e67de"
+      },
+      {
+        "path": "packages/atuin-auth-codec/src/policy.rt",
+        "mode": "100644",
+        "git_blob": "b43e4b450a73b0894f7b1d328a455928dfbbaa71",
+        "bytes": 5614,
+        "sha256": "20052ce1ddfcf99b99d6585d369673ffdfc4ec10b5360b8687b637ed38079857"
+      },
+      {
+        "path": "packages/atuin-auth-codec/src/tests.rt",
+        "mode": "100644",
+        "git_blob": "2e1977380e1c9bee864fbc428c634c273a3c2057",
+        "bytes": 37992,
+        "sha256": "eebaa7d7674e4a426489554b88b548887e62a6b4c0254ab2202b5dc07145a4a9"
+      },
+      {
+        "path": "packages/atuin-auth-codec/tests/oracle.rt",
+        "mode": "100644",
+        "git_blob": "a89a9012dce9baa181c536b3fd35b631cf50a46e",
+        "bytes": 8514,
+        "sha256": "30904d77646b0ab235354464178f8aa3a56c0de0f57a6623d71cdd8284813875"
+      }
+    ]
+  },
+  "fang": {
+    "repository": "hvckfy/Rattle-Fang",
+    "commit": "b3321b8946c1f4387b4ba1ea68dca6bb80c7378d",
+    "tree": "85e395c475089a003d36a9223fbddb3a55e244d4"
+  },
+  "rattle": {
+    "repository": "anthropics/rattle",
+    "commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    "strip_prefix": "rattle"
+  },
+  "bazel": "9.3.1",
+  "fixture_sources": [
+    {
+      "path": "fixtures/owned-detached-completion/.bazelversion",
+      "mode": "100644",
+      "git_blob": "3b74042132a683b3543766b643b14c4e8ad6d698",
+      "bytes": 6,
+      "sha256": "ea5c03ac72d50565d704d4bb619237f8cdbd0f1f72f91c49762e66521e9a6126"
+    },
+    {
+      "path": "fixtures/owned-detached-completion/.gitignore",
+      "mode": "100644",
+      "git_blob": "0d4fed27c9f024e2fb7b523df7916328bc61dbfc",
+      "bytes": 26,
+      "sha256": "8f1ea2c8ec4575f362abca222c524a8eaa020367c332357b3a8755d010ff36c9"
+    },
+    {
+      "path": "fixtures/owned-detached-completion/BUILD.bazel",
+      "mode": "100644",
+      "git_blob": "1f5c14cb2ec2d15135bb7a29221f4aa9eef65da6",
+      "bytes": 750,
+      "sha256": "26f33f9facd53eb8fc2df92a5157ab28502ebe6454a857931ef1db2472b68da6"
+    },
+    {
+      "path": "fixtures/owned-detached-completion/MODULE.bazel",
+      "mode": "100644",
+      "git_blob": "e2b46595613b38eb775c1c316b2f2d99cd5f5a77",
+      "bytes": 925,
+      "sha256": "2bdd1282b610610b2011e76e852172af7aa5e844d08c6a435a892201e1ac81dc"
+    },
+    {
+      "path": "fixtures/owned-detached-completion/proofs/Lib.antt",
+      "mode": "100644",
+      "git_blob": "9318c9d14567aff073ef9b65248c731772982f79",
+      "bytes": 264,
+      "sha256": "1ad38710caed7867e984726acef5d8455819f24497bc934a44067f05e3e5c82e"
+    },
+    {
+      "path": "fixtures/owned-detached-completion/README.md",
+      "mode": "100644",
+      "git_blob": "9b7ebf134b2dd4781c17038b4d720205c606dd81",
+      "bytes": 10042,
+      "sha256": "5099ef0721386ab0bf31854bab798caa3046aee06afa7ba155db68401ce9c966"
+    },
+    {
+      "path": "fixtures/owned-detached-completion/src/lib.rt",
+      "mode": "100644",
+      "git_blob": "85e102263a66b9a2edb0a2a50c71896ef0abf9a8",
+      "bytes": 170,
+      "sha256": "df859dcbc75017af8af6f64fc679d7a5da53f20a5d5a696b2e12f8e0f144b534"
+    },
+    {
+      "path": "fixtures/owned-detached-completion/src/policy.rt",
+      "mode": "100644",
+      "git_blob": "3cc09c9f0c9efb3261f2ecb9c19a3c2191ffefb0",
+      "bytes": 489,
+      "sha256": "d7eea6ef9eca5aca664624f1fa342137bcd33b49dc8624e00fd4389f5affabad"
+    },
+    {
+      "path": "fixtures/owned-detached-completion/tests/owned_completion.rt",
+      "mode": "100644",
+      "git_blob": "919502f53d33f59a0c22543f3ff574f1e847654c",
+      "bytes": 12663,
+      "sha256": "8e606876cec9dd87a1c4e10accf41c023296ba981a87d9479bb5dbc3efa8cb64"
+    }
+  ],
+  "marker_scope": "Manifest excludes itself; future actual Git-head/tree verification must bind it as a tracked ordinary file. No production/provider/root pin is promoted by this inventory."
+}
