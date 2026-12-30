@@ -113,20 +113,41 @@ health job](https://github.com/hvckfy/Fang-Atuin/actions/runs/52435080706/job/16
 completed at `f048b9ed` before this integration. The same ordinary native
 test declarations now additionally check the live parser wrapper,
 non-start rosters, the overfull six-token prefix and fixed refusal
-messages. No workflow or existing health wire test is changed. Fresh
-hosted build and actual process evidence remain pending.
+messages. The [ordinary health smoke script](../tests/health.sh) now
+invokes the [standalone explicit-start witness](../tests/start-loopback.py)
+on the same built executable before the existing fixed-port health cases.
+No workflow, existing health case or serving branch is changed.
 
-For actual process qualification, use an isolated loopback fixture
-and unused local ports (18888/18889 are example values). Check the
-existing no-argument default and environment selection, successful
-bare `start`, CLI override via `-p` and via `--host 127.0.0.1 --port`
-in both option orders. Require the exact existing health body and
-headers on the chosen listener. Invalid explicit forms, duplicate/extra
-arguments and malformed environment must exit with their fixed categories
-without reaching server startup. Retain the existing health/default and
-PostgreSQL/original-client regressions. None of those process cases
-has been executed for this source candidate; no full deployment claim
-is made.
+The witness checks six successful actual argument rosters on disposable
+OS-selected IPv4 loopback ports: bare `start`, `--host` alone with the
+valid environment port, short and long explicit port options, and both
+orders of host and port. For an explicit override a separate valid
+environment port stays reserved but not listening, so falling back to it
+cannot pass. The fixture closes the selected port reservation immediately
+before starting its child, and requires the actual loopback listener to
+belong to that child before and after a bounded HTTP GET. On the
+single-threaded Linux fixture, a one-shot three-second real-time alarm
+bounds the complete request, including headers and body, with a final
+monotonic deadline check. The socket's two-second inactivity timeout is
+separate. The alarm is canceled and its handler restored on exit; the
+HTTP connection is closed even on failure, before owned-child cleanup.
+The exact independent health body (20 bytes), status and documented
+headers are checked. A detected port race or competing listener fails the fixture without
+requesting an identified competing listener. The reservation-to-start gap
+is why ownership is checked on both sides of the GET. Only the owned child
+is terminated and reaped, and its selected listener must be gone afterward. These are parsed HTTP observations, not
+new raw-wire framing checks.
+
+Ten fixed refusal cases exercise missing, duplicate, joined and additional
+arguments, mixed help, invalid host/port, range and malformed environment
+before a CLI override. Host values are either fixed IPv4 loopback or a
+synthetic non-address marker. Exit must be 1 with the expected static refusal category, not
+a timeout or unrelated bind failure. The child environment contains only
+the fixed listener settings; no application database/profile is selected.
+The diagnostic capture is bounded and not printed. Existing no-argument,
+environment, native parser, health wire and original-client regressions
+remain unchanged. Hosted execution of this new process witness is pending;
+no full deployment claim is made.
 
 ## Ordinary top-level help and reference version
 
