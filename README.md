@@ -28,6 +28,8 @@ In the [hosted release repeat](benchmarks/stage3-52423002735/README.md) on revis
 
 ## Documentation
 
+The [test-only decoded listener-field reference](docs/DEPLOYMENT.md#already-decoded-file-field-reference-test-only) prepares a small Stage 4 configuration boundary from the pinned stock defaults, without reading files or changing the running service. It requires fresh ordinary hosted native evidence; it is not full stock configuration or deployment parity.
+
 [Plan](PLAN.md) | [Engineering rules](AGENTS.md) | [Contributing](CONTRIBUTING.md) | [Protocol inventory](docs/PROTOCOL.md) | [Compatibility contract and fixture design](docs/COMPATIBILITY.md) | [PostgreSQL setup](docs/STAGE3.md) | [Deployment configuration and health quickstart](docs/DEPLOYMENT.md) | [Benchmarks](benchmarks/README.md)
 
 The five implementation stages are tracked in the plan. Benchmarks are deliberately milestone-only: stage 1 health calibration, stage 3 real PostgreSQL sync, and stage 5 final parity. Routine CI verifies changed behavior without benchmark runs.

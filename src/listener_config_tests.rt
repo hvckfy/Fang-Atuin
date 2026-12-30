@@ -103,3 +103,72 @@ fn listener_configuration_diagnostic_categories_are_fixed() {
     assert_eq!(ListenerConfigError::PortOutOfRange.message(), "listen port out of range");
     assert_eq!(ListenerConfigError::InvalidCommand.message(), "invalid listener command");
 }
+
+// Test-only reference for two already-decoded stock file fields. This is
+// not a TOML parser or a caller of the actual listener. An absent field and
+// an explicitly empty file string are distinct. The positive integer
+// projection intentionally follows the existing bounded loopback subset,
+// not the full stock String/u16 settings domain.
+fn project_decoded_file_listener(
+    host: Option<&str>, port: Option<i64>,
+) -> Result<u32, ListenerConfigError> {
+    match host {
+        None => (),
+        Some(value) => {
+            if value.as_bytes() != b"127.0.0.1" {
+                return Err(ListenerConfigError::UnsupportedHost);
+            }
+        }
+    }
+    match port {
+        None => Ok(8888),
+        Some(value) => {
+            if value < 1 || value > 65535 {
+                return Err(ListenerConfigError::PortOutOfRange);
+            }
+            Ok(value as u32)
+        }
+    }
+}
+
+#[test]
+fn decoded_file_listener_reference_defaults_and_bounds() {
+    assert_eq!(project_decoded_file_listener(None, None), Ok(8888));
+    assert_eq!(project_decoded_file_listener(Some("127.0.0.1"), None), Ok(8888));
+    assert_eq!(project_decoded_file_listener(None, Some(8888)), Ok(8888));
+    assert_eq!(project_decoded_file_listener(None, Some(1)), Ok(1));
+    assert_eq!(project_decoded_file_listener(Some("127.0.0.1"), Some(65535)), Ok(65535));
+}
+
+#[test]
+fn decoded_file_listener_reference_matches_existing_canonical_subset() {
+    assert_eq!(project_decoded_file_listener(None, None),
+        selected_port(b"", b"", &[]));
+    assert_eq!(project_decoded_file_listener(Some("127.0.0.1"), None),
+        selected_port(b"127.0.0.1", b"", &[]));
+    assert_eq!(project_decoded_file_listener(None, Some(1)),
+        selected_port(b"", b"1", &[]));
+    assert_eq!(project_decoded_file_listener(Some("127.0.0.1"), Some(18888)),
+        selected_port(b"127.0.0.1", b"18888", &[]));
+    assert_eq!(project_decoded_file_listener(None, Some(65535)),
+        selected_port(b"", b"65535", &[]));
+}
+
+#[test]
+fn decoded_file_listener_reference_keeps_absence_and_refusal_distinct() {
+    // An empty environment setting still maps to the existing default;
+    // a present empty decoded file host does not become an absent field.
+    assert_eq!(selected_port(b"", b"", &[]), Ok(8888));
+    assert_eq!(project_decoded_file_listener(Some(""), None),
+        Err(ListenerConfigError::UnsupportedHost));
+    assert_eq!(project_decoded_file_listener(Some("fixture.invalid"), Some(8888)),
+        Err(ListenerConfigError::UnsupportedHost));
+    assert_eq!(project_decoded_file_listener(Some("127.0.0.1 "), None),
+        Err(ListenerConfigError::UnsupportedHost));
+    for port in [-1i64, 0, 65536, 99999, 9223372036854775807i64] {
+        assert_eq!(project_decoded_file_listener(None, Some(port)),
+            Err(ListenerConfigError::PortOutOfRange));
+    }
+    assert_eq!(project_decoded_file_listener(Some(""), Some(0)),
+        Err(ListenerConfigError::UnsupportedHost));
+}
