@@ -1,6 +1,6 @@
 #![dialect(Rust)]
 
-//! Pure presentation for the two ordinary top-level CLI flags.
+//! Pure presentation for top-level help/version and explicit start help.
 //! This module takes borrowed argument bytes and does not perform I/O or service setup.
 use super::REFERENCE_VERSION;
 
@@ -8,11 +8,16 @@ use super::REFERENCE_VERSION;
 pub(super) enum Presentation {
     Help,
     Version,
+    StartHelp,
 }
 
-/// Recognize only one exact byte-preserving presentation argument.
+/// Recognize only an exact singleton flag or the exact start-help pair.
 /// None means outside this presentation subset, not permission to serve.
 pub(super) fn select(args: &[&[u8]]) -> Option<Presentation> {
+    if args.len() == 2 && args[0] == b"start"
+        && (args[1] == b"--help" || args[1] == b"-h") {
+        return Some(Presentation::StartHelp);
+    }
     if args.len() != 1 { return None; }
     let flag = args[0];
     if flag == b"--help" || flag == b"-h" {
@@ -29,6 +34,7 @@ impl Presentation {
     pub(super) fn render(self) -> Vec<u8> {
         match self {
             Self::Help => b"Fang-Atuin\nAtuin server compatibility project\n\nUsage: fang_atuin [--help | --version]\n\n  -h, --help     Print help\n  -V, --version  Print reference version\n\nWithout arguments: use the existing server entry point.\n".to_vec(),
+            Self::StartHelp => b"Fang-Atuin start\nStart the existing loopback server.\n\nUsage: fang_atuin start [OPTIONS]\n\n  --host 127.0.0.1  Supported listen host (loopback only)\n  -p, --port PORT   Canonical positive decimal port, 1-65535\n  -h, --help        Print this help\n\nUse separate option tokens, each at most once.\nAn explicit port overrides a valid ATUIN_PORT value.\n".to_vec(),
             Self::Version => {
                 let mut out = b"fang_atuin (Atuin reference ".to_vec();
                 out.extend_from_slice(REFERENCE_VERSION);
@@ -39,7 +45,7 @@ impl Presentation {
     }
 }
 
-/// Return the complete presentation bytes for one exact recognized flag.
+/// Return the complete presentation bytes for an exact recognized argument roster.
 /// An absent presentation leaves the caller's existing behavior unchanged.
 pub fn render_args(args: &[&[u8]]) -> Option<Vec<u8>> {
     match select(args) {

@@ -8,6 +8,8 @@ fn exact_top_level_presentation_flags() {
     assert_eq!(select(&[b"-h".as_slice()]), Some(Presentation::Help));
     assert_eq!(select(&[b"--version".as_slice()]), Some(Presentation::Version));
     assert_eq!(select(&[b"-V".as_slice()]), Some(Presentation::Version));
+    assert_eq!(select(&[b"start".as_slice(), b"--help"]), Some(Presentation::StartHelp));
+    assert_eq!(select(&[b"start".as_slice(), b"-h"]), Some(Presentation::StartHelp));
 }
 
 #[test]
@@ -20,7 +22,16 @@ fn unrelated_or_combined_arguments_remain_outside_the_subset() {
     }
     assert_eq!(select(&[b"--help".as_slice(), b"--version"]), None);
     assert_eq!(select(&[b"--version".as_slice(), b"--version"]), None);
-    assert_eq!(select(&[b"start".as_slice(), b"--help"]), None);
+    assert_eq!(select(&[b"start".as_slice(), b"--version"]), None);
+    assert_eq!(select(&[b"start".as_slice(), b"-V"]), None);
+    assert_eq!(select(&[b"start".as_slice(), b"--help=1"]), None);
+    assert_eq!(select(&[b"Start".as_slice(), b"--help"]), None);
+    assert_eq!(select(&[b"start".as_slice(), b"-H"]), None);
+    assert_eq!(select(&[b"start".as_slice(), b"--help", b"extra"]), None);
+    assert_eq!(select(&[b"start".as_slice(), b"-h", b"-h"]), None);
+    assert_eq!(select(&[b"start".as_slice(), b"--port", b"18889", b"--help"]), None);
+    assert_eq!(select(&[b"start".as_slice(), b"--help", b"--version"]), None);
+    assert_eq!(select(&[b"start".as_slice(), b"\xff"]), None);
     assert_eq!(select(&[b"--help".as_slice(), b"start"]), None);
     assert_eq!(select(&[b"--".as_slice(), b"--help"]), None);
     assert_eq!(select(&[b"-V".as_slice(), b"\xff"]), None);
@@ -31,8 +42,12 @@ fn presentation_bytes_are_fixed_and_identify_the_reference() {
     // Independent exact output fixtures, not a second call to the renderer.
     let help = b"Fang-Atuin\nAtuin server compatibility project\n\nUsage: fang_atuin [--help | --version]\n\n  -h, --help     Print help\n  -V, --version  Print reference version\n\nWithout arguments: use the existing server entry point.\n";
     let version = b"fang_atuin (Atuin reference 18.29.0)\n";
+    let start_help = b"Fang-Atuin start\nStart the existing loopback server.\n\nUsage: fang_atuin start [OPTIONS]\n\n  --host 127.0.0.1  Supported listen host (loopback only)\n  -p, --port PORT   Canonical positive decimal port, 1-65535\n  -h, --help        Print this help\n\nUse separate option tokens, each at most once.\nAn explicit port overrides a valid ATUIN_PORT value.\n";
     assert_eq!(Presentation::Help.render().as_slice(), help);
     assert_eq!(Presentation::Version.render().as_slice(), version);
+    assert_eq!(Presentation::StartHelp.render().as_slice(), start_help);
+    assert_eq!(render_args(&[b"start".as_slice(), b"--help"]).unwrap().as_slice(), start_help);
+    assert_eq!(render_args(&[b"start".as_slice(), b"-h"]).unwrap().as_slice(), start_help);
     assert_eq!(render_args(&[b"-h".as_slice()]).unwrap().as_slice(), help);
     assert_eq!(render_args(&[b"--help".as_slice()]).unwrap().as_slice(), help);
     assert_eq!(render_args(&[b"-V".as_slice()]).unwrap().as_slice(), version);
@@ -42,4 +57,6 @@ fn presentation_bytes_are_fixed_and_identify_the_reference() {
     assert!(render_args(&[b"--help".as_slice(), b"extra"]).is_none());
     assert!(render_args(&[b"-V".as_slice(), b"\xff"]).is_none());
     assert!(render_args(&[b"--help\0".as_slice()]).is_none());
+    assert!(render_args(&[b"start".as_slice(), b"--help", b"extra"]).is_none());
+    assert!(render_args(&[b"start".as_slice(), b"--version"]).is_none());
 }
