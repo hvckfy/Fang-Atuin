@@ -220,6 +220,56 @@ passed on `8e6eed50`, including the six fixed presentation forms and the
 original-client regression. [#93](https://github.com/hvckfy/Fang-Atuin/pull/93)
 merged at `db95d776`; full upstream CLI/configuration parity remains open.
 
+## Already-decoded file-field reference (test only)
+
+The pinned stock [server.toml example](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/server.toml#L1-L8)
+(Git blob `d1aaee5413027455d052769b6b577661b962cc3c`) shows commented
+defaults for host and port. The corresponding [stock Settings fields](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/settings.rs#L41-L44)
+are a string and a u16. Its [built-in defaults](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/settings.rs#L120-L122)
+are IPv4 loopback `127.0.0.1` and port `8888` (settings Git blob
+`48c3a8beceebb8ffdbb3cc57031acd31906e5cd1`). These are source facts,
+not observed stock parser behavior.
+
+The new pure reference in [the existing test-only module](../src/listener_config_tests.rt)
+takes only an already-decoded optional borrowed string and optional i64
+scalar. It never accepts a file path, reads a configuration or process
+environment, constructs a listener, or changes the application. The
+integer scalar is deliberately checked before conversion to the existing
+ordinary u32 port result; a successful result always assumes the fixed
+loopback host. Each field is already typed and supplied at most once.
+Unknown keys, duplicate fields, other scalar types, TOML syntax and any
+file/environment/CLI layering remain the responsibility of a later
+separately qualified adapter.
+
+| Already-decoded field | Reference behavior |
+| --- | --- |
+| Host absent | Fixed loopback default. |
+| Host present | Only the exact string `127.0.0.1`; an explicitly empty or different string is refused. |
+| Port absent | Default 8888. |
+| Port present | Integer 1–65535, otherwise fixed out-of-range refusal. |
+
+This intentionally narrower reference does not claim that stock refuses
+all of these out-of-subset inputs. In particular, it does not map a
+present empty file host to an absent value; existing empty-environment
+behavior remains untouched. It does not admit port zero, even though
+stock's u16 type can represent it. The reference does not copy the host or allocate an input buffer for
+these two already-decoded fields. The three new
+native reference cases compare pinned default/boundary arithmetic and
+the existing canonical loopback parser, check explicit absence versus
+refusal and fixed host-before-port error ordering. They are in the
+existing ordinary `//:health_test` proof-enabled target; no workflow,
+test gate, source pin, production module, native entry point or
+dependency changes. The fresh hosted result has not yet been observed.
+
+The existing Fang pin `3ff181b7f5d45a7ae5ef292235bf886aa212ddbc` does
+not contain the optional configuration parser merged in
+[Fang #711](https://github.com/hvckfy/Rattle-Fang/pull/711).
+The reference neither imports it nor duplicates a TOML parser. Actual
+stock parser/source precedence and Fang's optional parser qualification
+require a separately reviewed coherent dependency update. The existing
+ordinary hosted lane also has no pinned direct stock recorder/exposition
+reference execution; the HTTP metrics profile remains source-only.
+
 ## Remaining Stage 4 configuration and observability
 
 General server.toml parsing, stock environment-source/CLI parity (including
