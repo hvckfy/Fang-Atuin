@@ -179,11 +179,21 @@ forms remain outside this presentation subset and preserve their prior
 handling; in particular, mixed explicit start options or help flags are
 not accepted as a non-serving presentation.
 
-The pure tests are included by the existing health test target. No
-workflow, wire test or serving branch is changed. Fresh hosted native
-build and actual process stdout, stderr and exit-status evidence are
-pending for this source candidate; the exact process behavior is not
-claimed as verified.
+The pure tests are included by the existing health test target. The
+[ordinary health smoke script](../tests/health.sh) now calls the
+[standalone CLI process witness](../tests/cli-presentation.sh) before
+starting its existing health server. The witness invokes the same built
+executable for the six fixed forms, with an empty inherited environment
+and intentionally invalid synthetic listener settings. Exit status zero,
+empty stderr and byte-for-byte equality to the corresponding independent
+golden stdout are required in each case. Each child has a three-second
+timeout, one-second kill grace and a bounded output-file limit. Failures
+report only the fixed case label and exit status; no captured bytes are
+printed. The witness itself starts no test server or database. It can also
+be invoked alone from the repository root after the existing binary is
+built. No workflow, prior health case or serving branch is changed. Fresh
+hosted execution of this witness remains pending; the six actual process
+results are not yet claimed as verified.
 
 ## Remaining Stage 4 configuration and observability
 

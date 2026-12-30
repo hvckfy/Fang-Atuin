@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Qualify non-serving CLI forms on the same built executable first.
+bash tests/cli-presentation.sh
+
 tmp=$(mktemp -d)
 pid=
 cleanup() {
