@@ -5,7 +5,8 @@ It uses the actual existing health response: [`HEALTH_BODY`](../../src/lib.rt)
 is exactly the 20 bytes in [expected-health.json](expected-health.json),
 with no newline. The existing [health wire fixture](../../tests/health.sh)
 already checks the response body and headers. No application route, response,
-HTTP behavior, dependency version, workflow or existing test changes here.
+HTTP behavior, dependency version or existing workflow/test changes here.
+A separate ordinary test-only qualification lane is proposed below.
 
 ## Canonical input
 
@@ -56,54 +57,67 @@ must equal the independent expected file byte-for-byte; valid non-healthy
 strings demonstrate the distinction between DTO shape and application
 meaning.
 
-## Minimal future hosted integration
+## Proposed isolated hosted qualification
 
-This is source preparation only. There is intentionally no generated
-`health.rt` file, no active target that depends on a missing file and no
-new workflow. To qualify the adoption:
+The additive [ordinary reference workflow](../../.github/workflows/openapi-health-reference.yml)
+and [qualification script](qualify.py) use the already reviewed, exact
+`55216ab5d9c926f5b5957379424a0acb6c180779` generator as a **build-time
+tool only**, in a separate checkout. Its tool subtree is
+`06f234cc8f5827d2c902897b0a9c7a87cff4dfe3`, identical to the tool subtree
+on the successful [scalar-codec hosted run](https://github.com/hvckfy/Rattle-Fang/actions/runs/52601727874)
+at `86b38b6aa0a173aefc68c9c1e8aad3e894bdf834`. The complete Git tree
+`a20d740ba3ca7b892766a1cfb0955aaf011c9327` is also identical, including the
+separate tool checkout's local Fang dependency. The generator's existing
+standalone module points to its own checkout of Fang, not the Atuin
+consumer. It uses the same pinned Rattle revision and Bazel 9.3.1.
+This is tool qualification evidence, not an earlier result for the
+Atuin health schema.
 
-1. Build the actual #701 generator in its isolated, exact Fang checkout
-   with the normal hosted pinned toolchain. Feed this exact schema to its
-   native `--json-codecs` mode. Generate twice; require identical
-   complete output and record the actual output SHA-256 and revision.
-   Do not substitute manually written output.
-2. Place the actual generated source in a disposable fixture output
-   location. Add the separate native fixture targets in the existing
-   Fang-Atuin module only when that source is available. The intended root
-   Bazel rules, shown here as an inactive example, use the existing
-   dependencies and do not link the generator into the application:
+1. Check the exact app and tool revisions and the shared Bazel version.
+   Build the tool using the existing pinned GitHub-hosted Ubuntu 24.04
+   setup action, its ordinary proof-enabled `fallback = False` target,
+   and network-disabled build sandbox. Build in Bazel batch mode, with no
+   new proof-cache policy, network service or runtime dependency.
+2. Run the actual `--json-codecs` tool twice with the exact committed
+   ordinary health schema. Both exits must be successful, both stderr
+   streams empty, and the complete generated source bytes nonempty and
+   identical. Each native invocation has a 20-second timeout; the
+   fixture accepts at most 64 KiB of output after successful execution
+   and refuses larger documents or any stderr. The generator has its
+   own documented bounded output profile. No submitted user schema or
+   manually authored generated output is admitted.
+3. In a separate disposable detached worktree of the exact app commit,
+   stage only the two visible untracked files:
+   `fixtures/openapi-health/generated/health.rt` (the actual output),
+   and `fixtures/openapi-health/BUILD.bazel` copied from the committed
+   [ordinary target template](BUILD.hosted.bazel). No tracked source,
+   module or existing pin checker is changed. The template is not
+   an active package in the normal checkout; its targets are private
+   and test-only. It uses the existing root Fang-Atuin module and the
+   existing coherent Fang pin, not the generator's separate tool
+   checkout. Run the unchanged module pin checker in the worktree and
+   build the precise consumer target
+   `//fixtures/openapi-health:openapi_health_fixture` with
+   `fallback = False`. Keep the actual public `HEALTH_BODY` constant
+   comparison and all original health wire checks.
+4. Run the normally built proof-enabled consumer. It must successfully
+   execute all existing finite assertions and emit exactly the 20
+   committed expected health JSON bytes, without newline or stderr.
+   This is a finite ordinary fixture, not a complete proof of all
+   JSON/OpenAPI behavior.
+5. Check the staged source bytes and tracked source identity again,
+   remove only the owned detached worktree and private scratch, and
+   retain the generated source, exact consumer stdout and a small
+   receipt with source revisions, consumer module identity, version,
+   normal pin-check result and generated/output byte counts and digests.
+   A refusal fails the job; no success receipt is written before owned
+   cleanup.
 
-   ```starlark
-   rattle_library(
-       name = "openapi_health_model",
-       root = "fixtures/openapi-health/generated/health.rt",
-       srcs = ["fixtures/openapi-health/generated/health.rt"],
-       proofs = [],
-       deps = ["@fang//:fang", "@rattle//library/std"],
-   )
-
-   rattle_binary(
-       name = "openapi_health_fixture",
-       root = "fixtures/openapi-health/consumer.rt",
-       srcs = ["fixtures/openapi-health/consumer.rt"],
-       proofs = [],
-       deps = [":openapi_health_model", ":fang_atuin_core",
-               "@fang//:fang", "@rattle//library/std"],
-       fallback = False,
-   )
-   ```
-
-3. In the separately reviewed ordinary hosted test lane, build and run
-   that fixture with the **existing** Fang-Atuin module pin, compare its
-   complete stdout with `expected-health.json` and retain the actual
-   generation/compile/consumer receipt. Keep the existing health HTTP
-   wire checks unchanged. Repeat against the coherent updated pin when
-   it is adopted.
-
-The missing qualification is actual hosted generation of this schema and
-compilation/execution of the actual generated source. It needs a separately
-reviewed isolated generation/consumer step, not a new runtime dependency
-version, custom serializer, additional service or manual confirmation.
-No generator or consumer has been executed for this source candidate.
-Do not claim generated bytes, a passed fixture, an implemented application
-adoption, or completed #83.
+The additive job is limited to the fixture and relevant ordinary root
+build/pin inputs; all existing workflows, module pin checks, app code,
+HTTP fixtures and required tests remain unchanged. No new runtime module
+is imported. The actual generated Atuin schema output and its old-pin
+consumer have **not** been built or executed for this proposal. Fresh
+exact hosted results and independent review remain mandatory. No
+application adoption, stock route behavior, generated HTTP handler,
+deployment or performance result is claimed, and #83 remains open.
