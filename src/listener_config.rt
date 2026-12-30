@@ -1,7 +1,7 @@
 #![dialect(Rust)]
 
-//! Pure listener configuration prerequisite for the explicit start subset.
-//! The existing command is not wired to this module.
+//! Pure loopback listener configuration for the explicit start subset.
+//! This module does not read process state or construct a listener.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ListenerConfigError {
@@ -85,4 +85,17 @@ pub(super) fn selected_port(
         index += 1;
     }
     Ok(port)
+}
+
+/// Select only an exact first-token `start` command. Other argv rosters
+/// leave the existing caller path unchanged. Before calling this wrapper,
+/// the executable retains its existing environment validation; this pure
+/// parser also validates the environment when an explicit start is chosen.
+pub fn start_override(env_host: &[u8], env_port: &[u8], args: &[&[u8]])
+    -> Result<Option<u32>, &'static str> {
+    if args.is_empty() || args[0] != b"start" { return Ok(None); }
+    match selected_port(env_host, env_port, args) {
+        Ok(port) => Ok(Some(port)),
+        Err(error) => Err(error.message()),
+    }
 }

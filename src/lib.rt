@@ -7,8 +7,7 @@ mod path_policy;
 mod path_tests;
 #[cfg(test)]
 mod http_response_tests;
-#[cfg(test)]
-mod listener_config;
+pub mod listener_config;
 #[cfg(test)]
 mod listener_config_tests;
 pub mod cli_presentation;

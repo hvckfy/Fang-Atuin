@@ -53,60 +53,79 @@ curl --fail http://127.0.0.1:8888/healthz
 ```
 
 This is a loopback health smoke test, not a PostgreSQL sync or database
-readiness check. The explicit `start` argument syntax below is not yet a
-live command. For the disposable PostgreSQL sync exercise, see
-[Stage 3](STAGE3.md).
+readiness check. The default no-argument invocation above remains unchanged.
+For the disposable PostgreSQL sync exercise, see [Stage 3](STAGE3.md).
 
-## Test-only listener parser prerequisite
+## Explicit loopback-only start subset
 
 The [upstream server CLI](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/bin/main.rs)
-loads settings first; the optional start host and port then override them.
-The [upstream settings source](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/settings.rs)
+declares `start` with optional long `--host` and long/short `--port`/`-p`
+options. It loads settings first; the supplied start host and port then
+override them. The [upstream settings source](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/settings.rs)
 also defines server.toml and environment sources.
 
-The proposed [pure listener parser](../src/listener_config.rt) accepts
-borrowed environment and argument bytes, excluding the executable name.
-It does not read process settings, bind a socket, construct a service, or
-modify a route. It is included only by the existing health test target
-through a test-only module declaration; the live command remains unchanged.
+The narrow source integration reuses the already tested
+[pure listener parser](../src/listener_config.rt) for exactly the first
+argument `start`. The current environment validation and no-argument
+behavior remain unchanged. After the same validated environment port,
+an explicit start port can override it; the final listener address is
+still constructed with the fixed loopback host `127.0.0.1`. Both existing
+server paths retain their prior setup and invocation. No other argv
+roster is given new behavior.
 
-| Input to the parser | Intended result |
+| Input | Intended result |
 | --- | --- |
-| Empty environment and argument list | Port 8888. |
+| Empty environment and no arguments | Existing port 8888. |
 | Valid environment port 18888; no options or just `start` | Port 18888. |
 | Valid environment port 18888; `start --host 127.0.0.1 --port 18889` | Port 18889. |
 | Empty environment; `start -p 18889` | Port 18889. |
 | Present malformed environment with valid CLI override | Refuse the malformed environment. |
-| Other host, invalid port, unsupported or duplicate argument, missing value | Refuse with a fixed category. |
+| Other host, invalid port, unsupported or duplicate explicit start argument, missing value | Refuse with a fixed category. |
 
-The intended valid precedence is explicit CLI port, then valid environment
-port, then default. The current bounded host rule is retained. The parser
-accepts one each of `--host 127.0.0.1` and `--port PORT` (or `-p PORT`),
-in either order as separate arguments. The port uses the same canonical
-1–65535 ASCII decimal range. Missing values, unknown commands/options,
-non-UTF-8 bytes, joined spellings, and repeated options are refused; the
-fixed categories do not contain the input. This is a deliberately bounded
-subset rather than complete upstream CLI parity.
+The supported explicit precedence is CLI port, then valid environment
+port, then default. Only `--host 127.0.0.1` and `--port PORT` (or
+`-p PORT`) are accepted, each at most once in either order as separate
+argument tokens. The existing canonical positive decimal port range
+1–65535 is retained. Joined spellings, other hosts, port zero, repeated
+options, malformed bytes and additional explicit start options (including
+subcommand help) are outside this bounded subset and refused. This is
+not general Clap, server.toml or complete upstream CLI parity.
+Top-level help/version remains the separate presentation path described
+below.
 
-The [standalone native fixture](../src/listener_config_tests.rt) exercises
-defaults, boundaries, valid precedence, invalid environment despite an
-override, missing/duplicate/unknown command arguments, malformed input bytes
-and fixed diagnostics through the existing `//:health_test` target. The
-[ordinary hosted health job](https://github.com/hvckfy/Fang-Atuin/actions/runs/52435080706/job/162204026455)
-completed successfully at exact candidate revision `f048b9ed`. Its green
-result does not identify each of the six test functions or 54 source cases
-separately. This remains a test-only prerequisite; it does not exercise the
-actual process argument adapter, listener address, HTTP response or sync dispatch.
+The [entry-point adapter](../cmd/main.rt) uses pinned Rattle's
+[byte-preserving argument API](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/std/src/env.rt).
+It skips the executable name and examines the exact first argument.
+Only for `start` does it retain up to six borrowed byte slices: the
+command, two allowed option/value pairs, and one extra token that makes
+the grammar invalid. A longer argument roster cannot be accepted by
+truncation. There is no UTF-8 conversion, allocation of an argument list,
+partial option match or change to the listener host. The old environment
+validation runs first, preserving its error ordering. The pure parser
+also validates those same environment values for the explicit path.
 
-A separate reviewed integration must use the pinned byte-preserving
-[Rattle argument API](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/std/src/env.rt),
-bound the admitted argument roster before adapting it, reuse the parser as
-the single listener configuration source instead of duplicating it, and
-preserve the current no-argument invocation, loopback and sync-profile
-dispatch. Then extend the existing ordinary command fixture to exercise
-actual loopback precedence and refusal, exact status/health body and headers,
-and retain the existing PostgreSQL and original-client regressions.
-No live CLI behavior or compatibility is claimed before that integration.
+The original [native parser fixture](../src/listener_config_tests.rt)
+exercises defaults, boundaries, valid precedence, invalid environment
+despite an override, missing/duplicate/unknown command arguments,
+malformed bytes and fixed diagnostics. Its historical [ordinary hosted
+health job](https://github.com/hvckfy/Fang-Atuin/actions/runs/52435080706/job/162204026455)
+completed at `f048b9ed` before this integration. The same ordinary native
+test declarations now additionally check the live parser wrapper,
+non-start rosters, the overfull six-token prefix and fixed refusal
+messages. No workflow or existing health wire test is changed. Fresh
+hosted build and actual process evidence remain pending.
+
+For actual process qualification, use an isolated loopback fixture
+and unused local ports (18888/18889 are example values). Check the
+existing no-argument default and environment selection, successful
+bare `start`, CLI override via `-p` and via `--host 127.0.0.1 --port`
+in both option orders. Require the exact existing health body and
+headers on the chosen listener. Invalid explicit forms, duplicate/extra
+arguments and malformed environment must exit with their fixed categories
+without reaching server startup. Retain the existing health/default and
+PostgreSQL/original-client regressions. None of those process cases
+has been executed for this source candidate; no full deployment claim
+is made.
 
 ## Ordinary top-level help and reference version
 

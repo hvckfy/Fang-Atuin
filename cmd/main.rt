@@ -25,6 +25,26 @@ fn positive_number(value: &[u8], maximum: u32, invalid: &'static str,
     Ok(result)
 }
 
+// Collect at most six raw slices: start, two option/value pairs, and one
+// extra token that necessarily makes this grammar invalid. Non-start argv
+// stays on the historical path. The validated port never changes the host.
+fn explicit_start_port(host: &[u8], env_port: &[u8]) -> io::Result<Option<u32>> {
+    let mut args = std::env::args();
+    let _ = args.next_bytes();
+    let Some(command) = args.next_bytes() else { return Ok(None); };
+    if command != b"start" { return Ok(None); }
+    let mut roster: [&[u8]; 6] = [b"".as_slice(); 6];
+    roster[0] = command;
+    let mut count = 1usize;
+    while count < roster.len() {
+        let Some(value) = args.next_bytes() else { break; };
+        roster[count] = value;
+        count += 1;
+    }
+    fang_atuin_core::listener_config::start_override(host, env_port, &roster[..count])
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))
+}
+
 fn main() -> io::Result<()> {
     // Only the four exact singleton presentation flags return before the
     // existing entry point. Do not interpret or reject any other argument.
@@ -47,9 +67,11 @@ fn main() -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsupported listen host"));
     }
     let port = std::env::var_bytes(b"ATUIN_PORT").unwrap_or(b"");
+    let env_port = port;
     let port = if port.is_empty() { 8888 } else {
         positive_number(port, 65535, "invalid listen port", "listen port out of range")?
     };
+    let port = explicit_start_port(host, env_port)?.unwrap_or(port);
     let address = format!("127.0.0.1:{}", port);
 
     // Read the original bytes so invalid UTF-8 cannot fall back to root.

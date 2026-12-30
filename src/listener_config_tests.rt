@@ -1,9 +1,14 @@
 #![dialect(Rust)]
 
-use super::listener_config::{selected_port, ListenerConfigError};
+use super::listener_config::{selected_port, start_override, ListenerConfigError};
 
 fn refused(host: &[u8], port: &[u8], args: &[&[u8]], expected: ListenerConfigError) {
     assert_eq!(selected_port(host, port, args), Err(expected));
+    if args.is_empty() || args[0] != b"start" {
+        assert_eq!(start_override(host, port, args), Ok(None));
+    } else {
+        assert_eq!(start_override(host, port, args), Err(expected.message()));
+    }
 }
 
 #[test]
@@ -13,6 +18,12 @@ fn existing_listener_environment_defaults_and_boundaries() {
     assert_eq!(selected_port(b"", b"18888", &[]), Ok(18888));
     assert_eq!(selected_port(b"127.0.0.1", b"1", &[]), Ok(1));
     assert_eq!(selected_port(b"127.0.0.1", b"65535", &[]), Ok(65535));
+    // The wrapper leaves historical non-start rosters to the old path.
+    assert_eq!(start_override(b"", b"18888", &[]), Ok(None));
+    assert_eq!(start_override(b"", b"18888", &[b"synthetic-command".as_slice()]), Ok(None));
+    assert_eq!(start_override(b"", b"18888", &[b"Start".as_slice()]), Ok(None));
+    assert_eq!(start_override(b"", b"18888", &[b"\xff".as_slice()]), Ok(None));
+    assert_eq!(start_override(b"", b"18888", &[b"--help".as_slice(), b"start"]), Ok(None));
 }
 
 #[test]
@@ -26,6 +37,14 @@ fn explicit_start_environment_and_port_precedence() {
         &[b"start".as_slice(), b"-p", b"18889", b"--host", b"127.0.0.1"]), Ok(18889));
     assert_eq!(selected_port(b"", b"", &[b"start".as_slice(), b"--port", b"1"]), Ok(1));
     assert_eq!(selected_port(b"", b"", &[b"start".as_slice(), b"-p", b"65535"]), Ok(65535));
+    assert_eq!(start_override(b"", b"", &[b"start".as_slice()]), Ok(Some(8888)));
+    assert_eq!(start_override(b"127.0.0.1", b"18888", &[b"start".as_slice()]), Ok(Some(18888)));
+    assert_eq!(start_override(b"", b"18888",
+        &[b"start".as_slice(), b"--host", b"127.0.0.1", b"--port", b"18889"]), Ok(Some(18889)));
+    assert_eq!(start_override(b"127.0.0.1", b"18888",
+        &[b"start".as_slice(), b"-p", b"18889", b"--host", b"127.0.0.1"]), Ok(Some(18889)));
+    assert_eq!(start_override(b"", b"", &[b"start".as_slice(), b"--port", b"1"]), Ok(Some(1)));
+    assert_eq!(start_override(b"", b"", &[b"start".as_slice(), b"-p", b"65535"]), Ok(Some(65535)));
 }
 
 #[test]
@@ -54,6 +73,14 @@ fn explicit_start_refuses_missing_duplicate_or_unknown_arguments() {
     refused(b"", b"", &[b"start".as_slice(), b"--host", b"127.0.0.1", b"--host", b"127.0.0.1"], ListenerConfigError::InvalidCommand);
     refused(b"", b"", &[b"start".as_slice(), b"-p", b"18889", b"--host", b"127.0.0.1", b"--port", b"18889"],
         ListenerConfigError::InvalidCommand);
+    // Six observed tokens are already outside the five-token grammar,
+    // including the prefix of a longer repeated or unsupported command.
+    refused(b"", b"", &[b"start".as_slice(), b"--host", b"127.0.0.1", b"--port", b"18889", b"--extra"],
+        ListenerConfigError::InvalidCommand);
+    refused(b"", b"", &[b"start".as_slice(), b"--host", b"127.0.0.1", b"--port", b"18889", b"-p"],
+        ListenerConfigError::InvalidCommand);
+    refused(b"", b"", &[b"start".as_slice(), b"--help"], ListenerConfigError::InvalidCommand);
+    refused(b"", b"", &[b"start".as_slice(), b"\xff"], ListenerConfigError::InvalidCommand);
 }
 
 #[test]
