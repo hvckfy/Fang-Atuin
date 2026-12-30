@@ -1,0 +1,159 @@
+#![dialect(Rust)]
+
+use atuin_mysql_projection::{ProjectionError, StoreProjection, series_projection};
+use atuin_record_codec::{Error, FangUuidCodec, Field, Kind, RecordDocumentLimit, StatusError,
+    MAX_CEK_BYTES, MAX_DATA_BYTES, MAX_LABEL_BYTES, encode, encode_status};
+
+const CLIENT_ID: [u8; 16] = [
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+    0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+];
+const HOST: [u8; 16] = [
+    0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, 0x99, 0x88,
+    0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x00,
+];
+
+fn ordinary() -> StoreProjection {
+    StoreProjection {
+        client_id: CLIENT_ID.to_vec(),
+        host: HOST.to_vec(),
+        idx: i64::MAX,
+        timestamp: 0,
+        version: b"v0".to_vec(),
+        tag: b"history".to_vec(),
+        data: b"cipher".to_vec(),
+        cek: b"envelope".to_vec(),
+    }
+}
+
+fn positive() {
+    // Literal bytes are independent of the UUID formatter and the mapper.
+    let record = ordinary().into_record().unwrap();
+    assert_eq!(record.id(), &CLIENT_ID);
+    assert_eq!(record.host(), &HOST);
+    assert_eq!(record.idx(), i64::MAX);
+    assert_eq!(record.timestamp(), 0);
+    assert_eq!(record.version(), b"v0");
+    assert_eq!(record.tag(), b"history");
+    assert_eq!(record.ciphertext(), b"cipher");
+    assert_eq!(record.content_key(), b"envelope");
+    let bytes = encode(&[record], &FangUuidCodec).unwrap();
+    let expected = b"{\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"idx\":9223372036854775807,\"host\":{\"id\":\"ffeeddcc-bbaa-9988-7766-554433221100\",\"name\":\"\"},\"timestamp\":0,\"version\":\"v0\",\"tag\":\"history\",\"data\":{\"data\":\"cipher\",\"content_encryption_key\":\"envelope\"}}";
+    // The existing complete encoder supplies the outer batch brackets.
+    let mut batch = b"[".to_vec();
+    batch.extend_from_slice(expected);
+    batch.push(b']');
+    assert_eq!(bytes.as_slice(), batch.as_slice());
+
+    let tag = b"history".to_vec();
+    let tail = series_projection(&HOST, &tag, i64::MAX).unwrap();
+    assert_eq!(tail.host(), &HOST);
+    assert_eq!(tail.tag(), tag.as_slice());
+    assert_eq!(tail.idx(), i64::MAX);
+    let status = encode_status(&[tail], RecordDocumentLimit::new(1024).unwrap()).unwrap();
+    assert_eq!(status.as_slice(), b"{\"hosts\":{\"ffeeddcc-bbaa-9988-7766-554433221100\":{\"history\":9223372036854775807}}}");
+}
+
+fn refusals() {
+    let mut row = ordinary();
+    row.client_id = vec![0u8; 15];
+    assert_eq!(row.into_record().err(), Some(ProjectionError::ClientIdWidth));
+    let mut row = ordinary();
+    row.client_id = vec![0u8; 17];
+    assert_eq!(row.into_record().err(), Some(ProjectionError::ClientIdWidth));
+    let mut row = ordinary();
+    row.client_id = b"00112233-4455-6677-8899-aabbccddeeff".to_vec();
+    assert_eq!(row.into_record().err(), Some(ProjectionError::ClientIdWidth));
+
+    let mut row = ordinary();
+    row.host = vec![0u8; 15];
+    assert_eq!(row.into_record().err(), Some(ProjectionError::HostWidth));
+    assert_eq!(series_projection(&[0u8; 17], b"tag", 0).err(),
+        Some(ProjectionError::HostWidth));
+
+    let mut row = ordinary();
+    row.idx = -1;
+    assert_eq!(row.into_record().err(),
+        Some(ProjectionError::Record(Error::Field(Field::Index, Kind::Range))));
+    let mut row = ordinary();
+    row.timestamp = -1;
+    assert_eq!(row.into_record().err(),
+        Some(ProjectionError::Record(Error::Field(Field::Timestamp, Kind::Range))));
+    assert_eq!(series_projection(&HOST, b"tag", -1).err(),
+        Some(ProjectionError::Status(StatusError::IndexRange)));
+
+    let mut row = ordinary();
+    row.tag = vec![0xff];
+    assert_eq!(row.into_record().err(),
+        Some(ProjectionError::Record(Error::Field(Field::Tag, Kind::Invalid))));
+    let mut row = ordinary();
+    row.data = vec![b'a', 0, b'b'];
+    assert_eq!(row.into_record().err(),
+        Some(ProjectionError::Record(Error::Field(Field::Ciphertext, Kind::Invalid))));
+    assert_eq!(series_projection(&HOST, b"x\0y", 1).err(),
+        Some(ProjectionError::Status(StatusError::Tag)));
+
+    let mut row = ordinary();
+    row.version = vec![b'v'; MAX_LABEL_BYTES + 1];
+    assert_eq!(row.into_record().err(),
+        Some(ProjectionError::Record(Error::Field(Field::Version, Kind::Limit))));
+    let mut row = ordinary();
+    row.data = vec![b'd'; MAX_DATA_BYTES + 1];
+    assert_eq!(row.into_record().err(),
+        Some(ProjectionError::Record(Error::Field(Field::Ciphertext, Kind::Limit))));
+    let mut row = ordinary();
+    row.cek = vec![b'k'; MAX_CEK_BYTES + 1];
+    assert_eq!(row.into_record().err(),
+        Some(ProjectionError::Record(Error::Field(Field::ContentKey, Kind::Limit))));
+}
+
+fn character_boundary() {
+    let mut tag = Vec::new();
+    for _ in 0..256 {
+        // U+1F600: four octets, one Unicode scalar.
+        tag.extend_from_slice(&[0xf0u8, 0x9f, 0x98, 0x80]);
+    }
+    assert_eq!(tag.len(), 1024);
+    let mut row = ordinary();
+    row.version = vec![b'v'; MAX_LABEL_BYTES];
+    row.data = vec![b'd'; MAX_DATA_BYTES];
+    row.cek = vec![b'k'; MAX_CEK_BYTES];
+    row.tag = tag.clone();
+    row.timestamp = i64::MAX;
+    let record = row.into_record().unwrap();
+    assert_eq!(record.tag(), tag.as_slice());
+    assert_eq!(record.timestamp(), i64::MAX);
+    assert!(series_projection(&HOST, &tag, 0).is_ok());
+
+    // A 257-character ASCII tag fits the general byte ceiling but not the
+    // selected MySQL projection. Also exercise a short multibyte overflow.
+    let too_many = vec![b'a'; 257];
+    let mut row = ordinary();
+    row.tag = too_many.clone();
+    assert_eq!(row.into_record().err(), Some(ProjectionError::TagCharacters));
+    assert_eq!(series_projection(&HOST, &too_many, 0).err(),
+        Some(ProjectionError::TagCharacters));
+
+    let mut two_byte = Vec::new();
+    for _ in 0..257 { two_byte.extend_from_slice(&[0xc3u8, 0xa9]); }
+    let mut row = ordinary();
+    row.tag = two_byte.clone();
+    assert_eq!(row.into_record().err(), Some(ProjectionError::TagCharacters));
+    assert_eq!(series_projection(&HOST, &two_byte, 0).err(),
+        Some(ProjectionError::TagCharacters));
+
+    // Zero and an empty tag are not SQL NULL: the caller has already
+    // selected non-null typed inputs.
+    let mut row = ordinary();
+    row.idx = 0;
+    row.tag = Vec::new();
+    assert!(row.into_record().is_ok());
+    assert!(series_projection(&HOST, b"", 0).is_ok());
+}
+
+/// Run the finite synthetic assertions without emitting any output.
+pub fn check() {
+    positive();
+    refusals();
+    character_boundary();
+}

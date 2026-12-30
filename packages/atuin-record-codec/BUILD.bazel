@@ -12,7 +12,7 @@ rattle_binary(
     fallback = False,
     root = "tests/oracle.rt",
     srcs = ["tests/oracle.rt"],
-    deps = [":atuin_record_codec", "@rattle//library/std"],
+    deps = [":atuin_record_codec", ":mysql_projection_checks", "@rattle//library/std"],
 )
 
 # Separate synthetic independent status/query fixture, no HTTP or database.
@@ -23,4 +23,32 @@ rattle_binary(
     srcs = ["tests/status_query_oracle.rt"],
     proofs = [],
     deps = [":atuin_record_codec", "@fang//:fang", "@rattle//library/std"],
+)
+
+# Independent provider-free MySQL projection; no MySQL driver or TLS linkage.
+rattle_library(
+    name = "atuin_mysql_projection",
+    root = "mysql_projection/lib.rt",
+    srcs = ["mysql_projection/lib.rt"],
+    proofs = [],
+    deps = [":atuin_record_codec", "@fang_uuid//:fang_uuid", "@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)
+
+# The ordinary record fixture also calls this output-free assertion library.
+rattle_library(
+    name = "mysql_projection_checks",
+    root = "mysql_projection/checks.rt",
+    srcs = ["mysql_projection/checks.rt"],
+    proofs = [],
+    deps = [":atuin_mysql_projection", ":atuin_record_codec", "@rattle//library/std"],
+)
+
+rattle_binary(
+    name = "mysql_projection_fixture",
+    root = "mysql_projection/consumer.rt",
+    srcs = ["mysql_projection/consumer.rt"],
+    proofs = [],
+    deps = [":mysql_projection_checks", "@rattle//library/std"],
+    fallback = False,
 )

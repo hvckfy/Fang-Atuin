@@ -1,0 +1,79 @@
+#![dialect(Rust)]
+
+//! Optional typed normalization of an ordinary MySQL record projection.
+//! The caller owns column selection and driver-value type checking.
+use atuin_record_codec::{Error as RecordError, Record, StatusError, StatusTail};
+use fang_uuid::Uuid;
+
+pub const MAX_TAG_CHARACTERS: usize = 256;
+
+/// Static categories only; no row contents or values.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProjectionError {
+    ClientIdWidth,
+    HostWidth,
+    TagCharacters,
+    Record(RecordError),
+    Status(StatusError),
+}
+
+/// An already typed, non-null ordinary store result projection.
+/// Binary columns use owned raw octets. Text columns hold UTF-8 bytes from
+/// the driver. This is not a full row or a driver wire-value decoder.
+pub struct StoreProjection {
+    pub client_id: Vec<u8>,
+    pub host: Vec<u8>,
+    pub idx: i64,
+    pub timestamp: i64,
+    pub version: Vec<u8>,
+    pub tag: Vec<u8>,
+    pub data: Vec<u8>,
+    pub cek: Vec<u8>,
+}
+
+impl StoreProjection {
+    /// Move the text fields into the existing checked record representation.
+    /// The internal database row id is deliberately not the client id.
+    pub fn into_record(self) -> Result<Record, ProjectionError> {
+        let id = Uuid::try_from_bytes(&self.client_id)
+            .map_err(|_| ProjectionError::ClientIdWidth)?.into_bytes();
+        let host = Uuid::try_from_bytes(&self.host)
+            .map_err(|_| ProjectionError::HostWidth)?.into_bytes();
+        let record = Record::from_parts(id, self.idx, host, self.timestamp,
+            self.version, self.tag, self.data, self.cek)
+            .map_err(|error| ProjectionError::Record(error))?;
+        // Record::from_parts has already checked UTF-8 and the byte limit.
+        check_tag_characters(record.tag())?;
+        Ok(record)
+    }
+}
+
+/// Convert the three already typed, non-null fields of a series maximum
+/// (or a historical cache observation). Do not compute a maximum, expose
+/// other cache fields or accept NULL as an empty tag or zero index.
+pub fn series_projection<'a>(host: &[u8], tag: &'a [u8], idx: i64)
+    -> Result<StatusTail<'a>, ProjectionError> {
+    let host = Uuid::try_from_bytes(host)
+        .map_err(|_| ProjectionError::HostWidth)?.into_bytes();
+    let tail = StatusTail::new(host, tag, idx)
+        .map_err(|error| ProjectionError::Status(error))?;
+    // StatusTail::new checks the same finite UTF-8 tag profile.
+    check_tag_characters(tail.tag())?;
+    Ok(tail)
+}
+
+// Called only on an already checked, at most 1024-byte UTF-8 tag. Count
+// leading octets (one per scalar), not bytes or display graphemes. This is
+// the VARCHAR(256) character bound, not a MySQL collation implementation.
+fn check_tag_characters(tag: &[u8]) -> Result<(), ProjectionError> {
+    let mut count = 0usize;
+    for &byte in tag {
+        if byte & 0xc0 != 0x80 {
+            count += 1;
+            if count > MAX_TAG_CHARACTERS {
+                return Err(ProjectionError::TagCharacters);
+            }
+        }
+    }
+    Ok(())
+}
