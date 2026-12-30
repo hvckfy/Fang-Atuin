@@ -1,7 +1,7 @@
-"""Run precisely two ordinary synthetic fixtures in distinct private directories.
+"""Run the original and migrated ordinary modes in four private directories.
 
 CI-only: invoke in the pinned hosted workflow; no application database paths.
-Keep the engine diagnostic separate from the unchanged logical byte receipt.
+Keep engine diagnostics separate from the exact per-mode logical byte receipts.
 """
 import hashlib
 import os
@@ -37,15 +37,25 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def run_fixture(program, directory):
+def run_fixture(program, directory, mode=None, existing=False):
     database = directory / "fixture.db"
-    if stat.S_IMODE(directory.stat().st_mode) != 0o700 or database.exists():
-        raise FixtureError("fixture requires a new private directory")
+    if stat.S_IMODE(directory.stat().st_mode) != 0o700 or database.is_symlink():
+        raise FixtureError("fixture requires its private directory")
+    if existing:
+        if not database.is_file():
+            raise FixtureError("fixture requires its stock-prepared database")
+    elif database.exists():
+        raise FixtureError("fixture requires an absent database")
 
-    # Each fixture creates its absent file exclusively; no preexisting DB is
-    # opened. Only these programs receive a DB path, and both are local.
+    # Only the owned, fixed path reaches either fixture. The original and
+    # stock-preparation modes create a new file. The migrated modes open
+    # the caller's actual SQLx-prepared empty ledger, after stock closes.
+    command = [str(program)]
+    if mode is not None:
+        command.append(mode)
+    command.append(str(database))
     with subprocess.Popen(
-        [str(program), str(database)],
+        command,
         cwd=directory,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -83,6 +93,8 @@ def run_fixture(program, directory):
                 process.kill()
                 process.wait()
 
+    if not database.is_file() or database.is_symlink():
+        raise FixtureError("ordinary fixture did not retain its owned database")
     if not stdout:
         raise FixtureError("ordinary fixture produced no receipt")
     raw = bytes(stdout)
@@ -111,12 +123,14 @@ def main():
         root = Path(temporary)
         native_dir = root / "native"
         reference_dir = root / "reference"
-        native_dir.mkdir(mode=0o700)
-        reference_dir.mkdir(mode=0o700)
+        migrated_native_dir = root / "migrated-native"
+        migrated_reference_dir = root / "migrated-reference"
+        for directory in (native_dir, reference_dir, migrated_native_dir, migrated_reference_dir):
+            directory.mkdir(mode=0o700)
         print("Running native ordinary fixture.", flush=True)
         native_raw, native_logical, native_version = run_fixture(native, native_dir)
         print("Running reference ordinary fixture.", flush=True)
-        reference_raw, reference_logical, _ = run_fixture(reference, reference_dir)
+        reference_raw, reference_logical, reference_version = run_fixture(reference, reference_dir)
         # Native library pins this version. The stock version is diagnostic,
         # not required to equal native; nothing here asserts engine parity.
         if native_version != "3.55.0":
@@ -131,6 +145,35 @@ def main():
             check=True,
             timeout=10,
         )
+        # Reuse the same reference binary to prepare actual stock prefix
+        # zero in both additional owned files. Stock closes before either
+        # migrated arm opens its file; never copy only a WAL main file.
+        prepared = []
+        expected_prepare = b"ORDINARY_SQLITE_PREPARED\nLEDGER 0\nORDINARY_SQLITE_PREPARE_COMPLETE\n"
+        for directory in (migrated_native_dir, migrated_reference_dir):
+            raw, logical, engine = run_fixture(reference, directory, "--prepare-migrated")
+            if logical != expected_prepare or engine != reference_version:
+                raise FixtureError("actual stock empty-ledger preparation mismatch")
+            prepared.append(raw)
+
+        print("Running native ordinary migrated fixture.", flush=True)
+        migrated_native_raw, migrated_native_logical, migrated_native_version = run_fixture(
+            native, migrated_native_dir, "--migrated", existing=True)
+        print("Running stock ordinary migrated fixture.", flush=True)
+        migrated_reference_raw, migrated_reference_logical, migrated_reference_version = run_fixture(
+            reference, migrated_reference_dir, "--migrated", existing=True)
+        if migrated_native_version != native_version or migrated_reference_version != reference_version:
+            raise FixtureError("migrated fixture SQLite engine changed")
+        migrated_native_receipt = root / "migrated-native.txt"
+        migrated_reference_receipt = root / "migrated-reference.txt"
+        migrated_native_receipt.write_bytes(migrated_native_logical)
+        migrated_reference_receipt.write_bytes(migrated_reference_logical)
+        subprocess.run(
+            [sys.executable, "-I", str(fixtures / "compare_receipts.py"), "--migrated",
+             str(migrated_native_receipt), str(migrated_reference_receipt)],
+            check=True,
+            timeout=10,
+        )
         if digest(native) != native_hash or digest(reference) != reference_hash:
             raise FixtureError("ordinary executable changed during execution")
         # Only after exact logical comparison and strict header validation:
@@ -139,7 +182,11 @@ def main():
         print(native_raw.decode("ascii"), end="", flush=True)
         print("Reference executable SHA-256:", reference_hash, flush=True)
         print(reference_raw.decode("ascii"), end="", flush=True)
-    print("Both owned ordinary database directories removed.", flush=True)
+        for raw in prepared:
+            print(raw.decode("ascii"), end="", flush=True)
+        print(migrated_native_raw.decode("ascii"), end="", flush=True)
+        print(migrated_reference_raw.decode("ascii"), end="", flush=True)
+    print("All four owned ordinary database directories removed.", flush=True)
 
 
 if __name__ == "__main__":

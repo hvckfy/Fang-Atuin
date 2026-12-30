@@ -1,5 +1,9 @@
 module(name = "atuin_sqlite_ordinary_fixture", version = "0.1.0")
 bazel_dep(name = "fang_sqlite", version = "0.1.0")
+bazel_dep(name = "fang_sqlx_sqlite", version = "0.1.0")
+bazel_dep(name = "fang_sqlx_profile", version = "0.1.0")
+bazel_dep(name = "fang_sha384", version = "0.1.0")
+bazel_dep(name = "fang_openssl_backend", version = "0.1.0")
 bazel_dep(name = "rattle")
 bazel_dep(name = "rules_cc", version = "0.2.18")
 
@@ -49,8 +53,9 @@ register_toolchains(
     dev_dependency = True,
 )
 
-# This optional test root uses the existing Fang package and its own pinned
-# SQLite archive rule. No root Fang-Atuin dependency, no second engine/FFI.
+# This optional test root uses the same Fang SQLite driver blobs and the
+# accepted fixed-stock migration adapter from one exact Fang commit.
+# No root Fang-Atuin dependency, second engine or new foreign declaration.
 git_override(
     module_name = "rattle",
     remote = "https://github.com/anthropics/rattle.git",
@@ -60,6 +65,30 @@ git_override(
 git_override(
     module_name = "fang_sqlite",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",
+    commit = "fe1bd270fb23e78bffb7f790166a90774fb010d8",
     strip_prefix = "packages/fang-sqlite",
+)
+git_override(
+    module_name = "fang_sqlx_sqlite",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "fe1bd270fb23e78bffb7f790166a90774fb010d8",
+    strip_prefix = "packages/fang-sqlx-sqlite",
+)
+git_override(
+    module_name = "fang_sqlx_profile",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "fe1bd270fb23e78bffb7f790166a90774fb010d8",
+    strip_prefix = "packages/fang-sqlx-profile",
+)
+git_override(
+    module_name = "fang_sha384",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "fe1bd270fb23e78bffb7f790166a90774fb010d8",
+    strip_prefix = "packages/fang-sha384",
+)
+git_override(
+    module_name = "fang_openssl_backend",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "fe1bd270fb23e78bffb7f790166a90774fb010d8",
+    strip_prefix = "packages/fang-openssl-backend",
 )

@@ -3,9 +3,12 @@
 // Ordinary disposable SQLite fixture only; no service, authentication or
 // production database. The selected SQL literals reproduce exact pinned Atuin
 // v18.29.0 migration byte spans; see fixtures/migration-inventory.json
-// and LICENSE-ATUIN-MIGRATIONS. No dynamic SQL or generic migration splitter.
+// and LICENSE-ATUIN-MIGRATIONS. The second fixture mode uses the accepted
+// fixed-stock Fang adapter before the same ordinary record operations.
+// No dynamic migration SQL or generic migration splitter.
 
 use fang_sqlite::{Connection, Transaction, Value};
+use fang_sqlx_sqlite::{apply_atuin_v18_29_0, ApplyReport};
 use std::fs::File;
 
 const STORE_TABLE: &str = "create table store (\n\tid text primary key,            -- remember to use uuidv7 for happy indices <3\n  client_id text not null,        -- I am too uncomfortable with the idea of a client-generated primary key, even though it's fine mathematically\n\thost text not null,             -- a unique identifier for the host\n\tidx bigint not null,       -- the index of the record in this store, identified by (host, tag)\n\ttimestamp bigint not null,      -- not a timestamp type, as those do not have nanosecond precision\n\tversion text not null,\n\ttag text not null,              -- what is this? history, kv, whatever. Remember clients get a log per tag per host\n\tdata text not null,            -- store the actual history data, encrypted. I don't wanna know!\n\tcek text not null,            \n\n\tuser_id bigint not null,        -- allow multiple users\n\tcreated_at timestamp not null default current_timestamp\n);";
@@ -19,6 +22,7 @@ const NEXT: &str = "SELECT client_id, host, idx, timestamp, version, tag, data, 
 const STATUS: &str = "SELECT host, tag, MAX(idx) AS idx FROM store WHERE user_id = ? GROUP BY host, tag";
 const SNAPSHOT: &str = "SELECT id, client_id, host, idx, timestamp, version, tag, data, cek, user_id, CAST(created_at AS TEXT), typeof(id), length(id), typeof(client_id), length(client_id), typeof(host), length(host) FROM store ORDER BY host, tag, idx";
 const CATALOG: &str = "SELECT COUNT(*) FROM sqlite_master WHERE type = ? AND name = ?";
+const MIGRATION_LEDGER: &str = "SELECT version, description, installed_on, success, checksum, execution_time FROM main._sqlx_migrations ORDER BY version LIMIT 10";
 
 const FIXTURE_ID: i64 = 7;
 
@@ -65,7 +69,7 @@ fn string(value: &Value) -> &str {
 fn bytes(value: &Value) -> &[u8] {
     match value {
         Value::Blob(b) => b.as_slice(),
-        _ => panic!("wrong ordinary UUID storage"),
+        _ => panic!("wrong ordinary blob storage"),
     }
 }
 
@@ -149,15 +153,58 @@ fn status_point(rows: &[Vec<Value>], host: u8, tag: &str, maximum: i64) {
     assert!(found);
 }
 
+// The migrated mode snapshots all six stock ledger fields on its own
+// database. Timing/default creation times are not compared across arms.
+fn migration_snapshot(db: &mut Connection) -> Vec<Vec<Value>> {
+    let rows = db.query(MIGRATION_LEDGER, &[]).unwrap();
+    assert_eq!(rows.len(), 9);
+    for row in &rows {
+        assert_eq!(row.len(), 6);
+        assert!(integer(&row[0]) > 0);
+        assert!(!string(&row[1]).is_empty());
+        assert!(!string(&row[2]).is_empty());
+        assert_eq!(integer(&row[3]), 1);
+        assert_eq!(bytes(&row[4]).len(), 48);
+        assert_eq!(integer(&row[5]), -1);
+    }
+    rows
+}
+
+fn hex(value: &[u8]) -> String {
+    let digits = b"0123456789abcdef";
+    let mut out = Vec::new();
+    for byte in value {
+        out.push(digits[(*byte >> 4) as usize]);
+        out.push(digits[(*byte & 15) as usize]);
+    }
+    String::from_utf8(out).unwrap()
+}
+
+fn emit_migrations(rows: &[Vec<Value>]) {
+    println!("LEDGER {}", rows.len());
+    for row in rows {
+        println!("MIGRATION {} {} {}", integer(&row[0]), string(&row[1]), hex(bytes(&row[4])));
+    }
+}
+
 fn main() {
-    // The future hosted caller must create and own a disposable private directory.
-    // Exclusively create a previously absent file; never open a supplied database.
+    // The hosted caller owns the private directory. The original mode
+    // creates its absent file; the migrated mode must receive only the
+    // caller's actual SQLx-prepared empty ledger file, never app data.
     let mut args=std::env::args();
     let _program=args.next().unwrap();
-    let path=args.next().unwrap();
+    let first=args.next().unwrap();
+    let migrated=first == "--migrated";
+    let path=if migrated { args.next().unwrap() } else { first };
     assert!(args.next().is_none());
-    drop(File::create_new(path.as_str()).unwrap());
-    let mut db=Connection::file(path.as_str(),20).unwrap();
+    let mut db=if migrated {
+        let owned=Connection::file(path.as_str(),20).unwrap();
+        assert_eq!(apply_atuin_v18_29_0(owned,0), Ok(ApplyReport { confirmed_prefix: 9 }));
+        Connection::file(path.as_str(),20).unwrap()
+    } else {
+        drop(File::create_new(path.as_str()).unwrap());
+        Connection::file(path.as_str(),20).unwrap()
+    };
     // Read the actual engine through this fixture's own connection.
     let engine=db.query("SELECT sqlite_version(), sqlite_source_id()", &[]).unwrap();
     assert_eq!(engine.len(),1);
@@ -171,13 +218,22 @@ fn main() {
         sample(5,15,22,3,"alpha","c3","kc3"),
     ];
 
-    println!("ORDINARY_SQLITE_V1");
-    apply(&mut db,&[STORE_TABLE,STORE_INDEX]);
+    let ledger_before=if migrated {
+        println!("ORDINARY_SQLITE_MIGRATED_V1");
+        let rows=migration_snapshot(&mut db);
+        emit_migrations(&rows);
+        rows
+    } else {
+        println!("ORDINARY_SQLITE_V1");
+        apply(&mut db,&[STORE_TABLE,STORE_INDEX]);
+        Vec::new()
+    };
     let store=catalogue_count(&mut db,"table","store");
     let index=catalogue_count(&mut db,"index","record_uniq");
     assert_eq!(store,1);
     assert_eq!(index,1);
-    println!("SCHEMA initial {} {}",store,index);
+    if migrated { println!("SCHEMA migrated {} {}",store,index); }
+    else { println!("SCHEMA initial {} {}",store,index); }
     {
         let mut tx=db.transaction().unwrap();
         for s in &samples { insert(&mut tx,s); }
@@ -201,22 +257,34 @@ fn main() {
     }
     assert_eq!(snapshot(&mut db,&samples),before);
 
-    // Separate selected ordinary historical cache transition; this is not a
-    // complete stock migration history, and no SQLx ledger is created.
-    apply(&mut db,&[CACHE_TABLE,CACHE_INDEX]);
-    let cache=catalogue_count(&mut db,"table","store_idx_cache");
-    let cache_index=catalogue_count(&mut db,"index","store_idx_cache_uniq");
-    assert_eq!(cache,1);
-    assert_eq!(cache_index,1);
-    println!("SCHEMA cache {} {}",cache,cache_index);
-    assert_eq!(snapshot(&mut db,&samples),before);
-    apply(&mut db,&[DROP_CACHE]);
-    let removed=catalogue_count(&mut db,"table","store_idx_cache");
-    let removed_index=catalogue_count(&mut db,"index","store_idx_cache_uniq");
-    assert_eq!(removed,0);
-    assert_eq!(removed_index,0);
-    println!("SCHEMA dropped {} {}",removed,removed_index);
-    assert_eq!(snapshot(&mut db,&samples),before);
+    if migrated {
+        // The accepted adapter already ran the verified cache migrations.
+        // Do not execute historical SQL again or touch another data surface.
+        let removed=catalogue_count(&mut db,"table","store_idx_cache");
+        let removed_index=catalogue_count(&mut db,"index","store_idx_cache_uniq");
+        assert_eq!(removed,0);
+        assert_eq!(removed_index,0);
+        println!("SCHEMA final-cache {} {}",removed,removed_index);
+        assert_eq!(snapshot(&mut db,&samples),before);
+        assert_eq!(migration_snapshot(&mut db),ledger_before);
+    } else {
+        // Separate selected ordinary historical cache transition; this is not a
+        // complete stock migration history, and no SQLx ledger is created.
+        apply(&mut db,&[CACHE_TABLE,CACHE_INDEX]);
+        let cache=catalogue_count(&mut db,"table","store_idx_cache");
+        let cache_index=catalogue_count(&mut db,"index","store_idx_cache_uniq");
+        assert_eq!(cache,1);
+        assert_eq!(cache_index,1);
+        println!("SCHEMA cache {} {}",cache,cache_index);
+        assert_eq!(snapshot(&mut db,&samples),before);
+        apply(&mut db,&[DROP_CACHE]);
+        let removed=catalogue_count(&mut db,"table","store_idx_cache");
+        let removed_index=catalogue_count(&mut db,"index","store_idx_cache_uniq");
+        assert_eq!(removed,0);
+        assert_eq!(removed_index,0);
+        println!("SCHEMA dropped {} {}",removed,removed_index);
+        assert_eq!(snapshot(&mut db,&samples),before);
+    }
 
     drop(db);
     let mut reopened=Connection::file(path.as_str(),20).unwrap();
@@ -237,6 +305,10 @@ fn main() {
     status_point(&status,21,"alpha",4);
     status_point(&status,21,"beta",1);
     status_point(&status,22,"alpha",3);
+    if migrated {
+        assert_eq!(migration_snapshot(&mut reopened),ledger_before);
+        println!("LEDGER_PRESERVED 9");
+    }
     println!("REOPEN {} 1",after.len());
     drop(reopened);
     println!("ORDINARY_SQLITE_COMPLETE");
