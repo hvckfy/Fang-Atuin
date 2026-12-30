@@ -1,0 +1,69 @@
+name: Ordinary OpenAPI health model reference
+
+on:
+  pull_request:
+    paths:
+      - 'fixtures/openapi-health/**'
+      - '.github/workflows/openapi-health-reference.yml'
+      - 'MODULE.bazel'
+      - 'BUILD.bazel'
+      - '.bazelversion'
+      - '.bazelrc'
+      - 'src/lib.rt'
+      - 'tests/check_module_pins.py'
+  push:
+    branches: [main]
+    paths:
+      - 'fixtures/openapi-health/**'
+      - '.github/workflows/openapi-health-reference.yml'
+      - 'MODULE.bazel'
+      - 'BUILD.bazel'
+      - '.bazelversion'
+      - '.bazelrc'
+      - 'src/lib.rt'
+      - 'tests/check_module_pins.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atuin-openapi-health-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ordinary_health_model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: hvckfy/Rattle-Fang
+          ref: 55216ab5d9c926f5b5957379424a0acb6c180779
+          path: generator
+          persist-credentials: false
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - name: Qualify the pinned generator and the exact ordinary consumer
+        env:
+          EXPECTED_APP_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I -B app/fixtures/openapi-health/qualify.py \
+            "$GITHUB_WORKSPACE/app" "$GITHUB_WORKSPACE/generator" \
+            "$RATTLE_WORKSPACE" "$RUNNER_TEMP/openapi-health-evidence" "$EXPECTED_APP_HEAD"
+      - name: Retain the completed ordinary source and native receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: openapi-health-reference
+          path: ${{ runner.temp }}/openapi-health-evidence
+          if-no-files-found: error
+          retention-days: 2

@@ -18,6 +18,8 @@ Compatibility means an **unmodified** official CLI of the pinned release can reg
 
 ## HTTP and negotiation
 
+The proposed [ordinary OpenAPI health model reference](../fixtures/openapi-health/README.md) checks an actual generated closed scalar DTO against the existing literal health body on the current Fang pin. This is separate from the existing HTTP wire checks and does not change validation, route behavior or status semantics. Fresh isolated hosted generation and native consumer evidence are required before claiming that pilot passed.
+
 All application routes are relative to the configured path prefix (empty by default). Both root and prefixed runs are required. The router wraps all responses, including health, capabilities, public endpoints, handler errors and fallback, with these exact values (header names are case-insensitive):
 - `Atuin-Version: 18.29.0`
 - `X-Clacks-Overhead: GNU Terry Pratchett, Kris Nova`

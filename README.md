@@ -28,6 +28,8 @@ In the [hosted release repeat](benchmarks/stage3-52423002735/README.md) on revis
 
 ## Documentation
 
+The proposed [ordinary OpenAPI health model reference](fixtures/openapi-health/README.md) qualifies the independently pinned code generator as a build-time tool and its actual generated consumer on the existing coherent Fang pin. It uses a separate test-only lane, not a generated running route, and awaits fresh hosted and independent evidence.
+
 The [test-only decoded listener-field reference](docs/DEPLOYMENT.md#already-decoded-file-field-reference-test-only) prepares a small Stage 4 configuration boundary from the pinned stock defaults, without reading files or changing the running service. It requires fresh ordinary hosted native evidence; it is not full stock configuration or deployment parity.
 
 [Plan](PLAN.md) | [Engineering rules](AGENTS.md) | [Contributing](CONTRIBUTING.md) | [Protocol inventory](docs/PROTOCOL.md) | [Compatibility contract and fixture design](docs/COMPATIBILITY.md) | [PostgreSQL setup](docs/STAGE3.md) | [Deployment configuration and health quickstart](docs/DEPLOYMENT.md) | [Benchmarks](benchmarks/README.md)

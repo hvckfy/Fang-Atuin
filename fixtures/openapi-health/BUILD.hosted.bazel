@@ -1,0 +1,29 @@
+# Staged only in the documented disposable ordinary consumer worktree,
+# after the actual pinned generator produces generated/health.rt.
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+
+rattle_library(
+    name = "openapi_health_model",
+    root = "generated/health.rt",
+    srcs = ["generated/health.rt"],
+    proofs = [],
+    deps = ["@fang//:fang", "@rattle//library/std"],
+    testonly = True,
+    visibility = ["//visibility:private"],
+)
+
+rattle_binary(
+    name = "openapi_health_fixture",
+    root = "consumer.rt",
+    srcs = ["consumer.rt"],
+    proofs = [],
+    deps = [
+        ":openapi_health_model",
+        "//:fang_atuin_core",
+        "@fang//:fang",
+        "@rattle//library/std",
+    ],
+    fallback = False,
+    testonly = True,
+    visibility = ["//visibility:private"],
+)
