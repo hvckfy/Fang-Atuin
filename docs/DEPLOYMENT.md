@@ -3,14 +3,15 @@
 [#5](https://github.com/hvckfy/Fang-Atuin/issues/5) tracks operational parity
 with [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0).
 Fang-Atuin is an experimental loopback service, not a production configuration
-replacement. This inventory separates the current executable profiles, the test-only
-prerequisite for the explicit start command, and remaining operational work.
+replacement. This inventory separates the current executable profiles, the
+source-integrated bounded loopback start command, and remaining operational work.
 
 ## Current executable
 
 The existing health entry point defaults to `127.0.0.1:8888`. The same
 command can select the already documented [PostgreSQL sync profile](STAGE3.md).
-An argument-based listener configuration is not implemented by this slice.
+The explicit `start` subset selects a bounded loopback port using the same
+listener path; fresh process-level qualification is pending.
 
 | Setting | Existing bounded profile |
 | --- | --- |
@@ -32,7 +33,7 @@ health endpoint is not a database readiness probe.
 | Explicit PostgreSQL sync profile | Selected by `FANG_ATUIN_SYNC_DIR` under the documented [isolated PostgreSQL 17.6 setup](STAGE3.md). The [Stage 3 hosted exercise](../benchmarks/stage3-52232371509/README.md) and [hosted release repeat](../benchmarks/stage3-52423002735/README.md) establish the specific measured sync workloads, not a general production configuration or Stage 5 parity. The default writer and opt-in `FANG_ATUIN_SCOPED_INSERTS=1` writer remain separate profiles. |
 | SQLite | [#78 selected-record witness](../packages/atuin-sqlite-ordinary/README.md#exact-hosted-result) passed on separate owned synthetic databases. It is an optional test root, not a selectable sync backend. |
 | MySQL | Ordinary backend and deployment compatibility remain under [#6](https://github.com/hvckfy/Fang-Atuin/issues/6); no service backend result is claimed. |
-| Explicit start arguments | The bounded listener parser below is a test-only prerequisite, not a live process option. |
+| Explicit start arguments | The bounded listener parser below is integrated into the executable's explicit `start` path; fresh process-level qualification remains pending. |
 
 These are separate evidence scopes, not alternative server binaries. The
 ordinary health invocation remains available without the sync profile.
@@ -87,11 +88,11 @@ port, then default. Only `--host 127.0.0.1` and `--port PORT` (or
 `-p PORT`) are accepted, each at most once in either order as separate
 argument tokens. The existing canonical positive decimal port range
 1–65535 is retained. Joined spellings, other hosts, port zero, repeated
-options, malformed bytes and additional explicit start options (including
-subcommand help) are outside this bounded subset and refused. This is
-not general Clap, server.toml or complete upstream CLI parity.
-Top-level help/version remains the separate presentation path described
-below.
+options, malformed bytes and additional explicit start options are
+outside this bounded subset and refused. Exact non-serving `start --help`
+and `start -h` are intercepted before this parser; mixed presentation
+flags are not admitted. This is not general Clap, server.toml or complete
+upstream CLI parity. The separate presentation path is described below.
 
 The [entry-point adapter](../cmd/main.rt) uses pinned Rattle's
 [byte-preserving argument API](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/std/src/env.rt).
@@ -138,10 +139,12 @@ Replicating every upstream command or the complete generated help text is
 outside this slice.
 
 The [pure presentation helper](../src/cli_presentation.rt) accepts one
-borrowed argument (excluding the executable name), choosing help for
-`-h` or `--help` and reference-version presentation for `-V` or
-`--version`. It returns complete stdout bytes without reading process
-state, performing I/O or echoing argument text. The version uses the
+borrowed argument (excluding the executable name), choosing top-level
+help for `-h` or `--help` and reference-version presentation for `-V` or
+`--version`. It also accepts exactly two arguments, `start --help` or
+`start -h`, for non-serving help about the supported start subset.
+It returns complete stdout bytes without reading process state,
+performing I/O or echoing argument text. The version uses the
 existing public reference-version constant; it identifies Fang-Atuin,
 not a released original Atuin binary:
 
@@ -151,26 +154,30 @@ fang_atuin (Atuin reference 18.29.0)
 
 The narrow [entry-point integration](../cmd/main.rt) uses pinned Rattle's
 [byte-preserving argument API](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/std/src/env.rt).
-It skips the executable name, examines at most two subsequent arguments
+It skips the executable name, examines at most three subsequent arguments
 and returns with a complete stdout write only for an exact recognized
-singleton. It does not interpret UTF-8 or collect the argument list.
+singleton or exact start-help pair. A third argument disqualifies the
+pair. It does not interpret UTF-8 or collect the argument list.
 All other argument rosters, including no arguments, preserve the
 previous entry-point path. The earlier listener parser and live serving
 configuration are untouched; this is not general command dispatch.
 
-The help text lists only these top-level flags and the existing
-no-argument entry point, not unavailable subcommands. The
+The existing top-level help and version bytes remain unchanged. The new
+start help lists the actual separated loopback host and canonical port
+options, rather than unsupported commands or broader stock behavior. The
 [ordinary test fixture](../src/cli_presentation_tests.rt) checks the
 short and long flags, intentionally unrecognized argument rosters,
 and independent literal output bytes. The
 [help](../fixtures/cli-presentation/expected-help.txt) and
-[version](../fixtures/cli-presentation/expected-version.txt) files
-provide complete independent expected stdout for a later ordinary
-process comparison. Each of the four singleton commands must exit
-successfully with exactly those bytes and no stderr on a successful
-write; none should reach service setup. Invalid or combined forms are
-outside this narrow presentation profile and are not given new
-semantics here.
+[version](../fixtures/cli-presentation/expected-version.txt) and
+[start help](../fixtures/cli-presentation/expected-start-help.txt) files
+provide complete independent expected stdout for an ordinary process
+comparison. Each of the four singleton commands and two exact start-help
+commands must exit successfully with exactly those bytes and no stderr on
+a successful write; none should reach service setup. Invalid or combined
+forms remain outside this presentation subset and preserve their prior
+handling; in particular, mixed explicit start options or help flags are
+not accepted as a non-serving presentation.
 
 The pure tests are included by the existing health test target. No
 workflow, wire test or serving branch is changed. Fresh hosted native
@@ -205,5 +212,7 @@ and [#382](https://github.com/hvckfy/Rattle-Fang/issues/382); the bounded
 nonblocking log adapter remains [#138](https://github.com/hvckfy/Rattle-Fang/issues/138).
 The optional outbound client needed for a real configured HTTPS webhook
 remains [#288](https://github.com/hvckfy/Rattle-Fang/issues/288). No metrics
-listener, log configuration or webhook delivery is claimed here. The test-only
-listener prerequisite does not introduce a runtime network or dependency change.
+listener, log configuration or webhook delivery is claimed here. The
+source-integrated explicit start subset retains the existing loopback listener
+and does not introduce a new dependency or broader binding; process-level
+qualification remains pending.

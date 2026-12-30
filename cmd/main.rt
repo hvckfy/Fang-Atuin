@@ -46,16 +46,21 @@ fn explicit_start_port(host: &[u8], env_port: &[u8]) -> io::Result<Option<u32>> 
 }
 
 fn main() -> io::Result<()> {
-    // Only the four exact singleton presentation flags return before the
-    // existing entry point. Do not interpret or reject any other argument.
+    // Only the exact top-level presentation flags and start-help pair
+    // return before the existing entry point. Other argv is unchanged.
     {
         let mut args = std::env::args();
         let _ = args.next_bytes();
-        if let Some(flag) = args.next_bytes() {
-            if args.next_bytes().is_none() {
-                if let Some(output) = fang_atuin_core::cli_presentation::render_args(&[flag]) {
-                    return io::write_all(1, &output);
-                }
+        if let Some(first) = args.next_bytes() {
+            let output = if let Some(second) = args.next_bytes() {
+                if args.next_bytes().is_none() {
+                    fang_atuin_core::cli_presentation::render_args(&[first, second])
+                } else { None }
+            } else {
+                fang_atuin_core::cli_presentation::render_args(&[first])
+            };
+            if let Some(output) = output {
+                return io::write_all(1, &output);
             }
         }
     }

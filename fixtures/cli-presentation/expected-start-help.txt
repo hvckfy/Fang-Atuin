@@ -1,0 +1,11 @@
+Fang-Atuin start
+Start the existing loopback server.
+
+Usage: fang_atuin start [OPTIONS]
+
+  --host 127.0.0.1  Supported listen host (loopback only)
+  -p, --port PORT   Canonical positive decimal port, 1-65535
+  -h, --help        Print this help
+
+Use separate option tokens, each at most once.
+An explicit port overrides a valid ATUIN_PORT value.
