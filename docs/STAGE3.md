@@ -274,3 +274,31 @@ The [client fixture](../fixtures/upstream-client-reference/integration.py)
 compares the PostgreSQL sessions before and after refusals with both
 writers, and terminates sessions to show that none of them is reused. It
 also removes and restores the role settings of the scoped writer.
+
+## Shared package comparison
+
+The dedicated [repeat launcher](../fixtures/upstream-client-reference/repeat.py)
+uses the same disposable database and the unchanged Atuin 18.29.0 client as
+the integration fixture. It runs only with explicit `--compare --matrix`
+arguments. It requires the exact original and dependency-only executables
+in `bazel-bin/original` and `bazel-bin/pinned`, alongside `bazel-bin/fang_atuin`.
+Prepare a fresh loopback fixture as in the
+[disposable setup](../.github/workflows/ci.yml) and remove that exact container
+and private state after use. The launcher truncates its dedicated tables.
+Never attach it to an existing database.
+
+Each of six blocks uses a different permutation of the three application
+builds. Alternate the strict and scoped writer order and place upstream
+first or last in alternating blocks. For each workload this gives six
+matched observations per target. Each trial starts a fresh process, checks
+every HTTP response and verifies the stored row counts after timing.
+Use vCPU 0–1 for the server, 2–6 for PostgreSQL and 7 for the generator.
+The generator measures its own process CPU. PostgreSQL CPU comes from the
+dedicated container's cgroup v2 usage counter. Application RSS samples
+are taken about every five milliseconds and may miss short peaks.
+
+Only the subsequent serial diagnostic processes enable stage traces.
+Each writer gets eight warmups and 32 observations per operation. The
+counters describe driver exchanges, prepared query hits, TLS reads and
+session resets. A TLS read can consume buffered bytes. It does not imply
+a kernel read or a network round trip.
