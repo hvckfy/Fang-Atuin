@@ -5,7 +5,7 @@ from the candidate root with bazel-bin/original and bazel-bin/fang_atuin.
 Use the fresh loopback fixture, RUNNER_TEMP and GITHUB_SHA from repeat.py.
 This truncates the fixture tables between targets. No ordinary CI entry point.
 Use --compare --long-batches on a second fresh fixture for a separate
-1024-request control at each of the two larger batch sizes.
+4096-request single-upload control and 1024 requests at each larger size.
 
 Each results.json row represents four streams. RPS and latency count HTTP
 operations. records_per_second counts only inserted records, excluding the
@@ -84,7 +84,7 @@ def workload(source, mode, batch, samples):
 def main():
     long_run = sys.argv[1:] == ["--compare", "--long-batches"]
     need(long_run or sys.argv[1:] == ["--compare", "--batches"], "explicit batch comparison required")
-    cases = (("upload", 10, 256), ("upload", 100, 256)) if long_run else WORKLOADS
+    cases = (("upload", 1, 1024), ("upload", 10, 256), ("upload", 100, 256)) if long_run else WORKLOADS
     files = {"original": Path("bazel-bin/original").resolve(strict=True), "candidate": app.CANDIDATE}
     cores = sorted(os.sched_getaffinity(0))
     need(len(cores) == 8 and bench.STREAMS == 4, "expected eight CPUs and four streams")
@@ -129,7 +129,7 @@ def main():
                 repeat.save("results.json", rows)
     need(len(rows) == len(cases) * len(ORDERS) * len(TARGETS), "incomplete matched blocks")
     if long_run:
-        print("Completed 30 longer matched upload trials", flush=True)
+        print("Completed 45 longer matched upload trials", flush=True)
         return
 
     # Only the separate serial diagnostic processes enable traces.
