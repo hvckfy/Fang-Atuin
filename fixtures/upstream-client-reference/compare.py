@@ -123,7 +123,16 @@ def trial(proc, port, target, pair, mode, source, *, database_cpu=None):
                         conn.close()
                 except Exception as error:
                     if not errors:
-                        print("failed operation", target, mode, n, index, type(error).__name__, flush=True)
+                        # Only fixed assertions from execute() and numeric HTTP statuses.
+                        # Never print arbitrary exceptions or server response bodies.
+                        label = str(error) if isinstance(error, ref.Refused) else ""
+                        if not (label in {"unexpected connection close", "wrong protocol version",
+                                          "encrypted page mismatch", "page changed during workload",
+                                          "unexpected upload response"} or
+                                (label.startswith("HTTP status ") and label[12:].isdigit())):
+                            label = ""
+                        print("failed operation", target, mode, n, index, type(error).__name__,
+                              label, flush=True)
                     errors += 1
                     conn.close()
                 samples.append(time.perf_counter_ns()-begin)

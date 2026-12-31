@@ -321,14 +321,20 @@ fn dispatch(service:&Service,queue:&Submitter<Pending>,route:Route,req:&Request,
     // Keep one budget across transient lock contention and the queue wait.
     // A capacity refusal is final and returns the original completion sender.
     let mut remaining=WAIT;
-    // Never spin for the whole queue timeout on a serving thread.
-    for _ in 0..64 {
+    // A descheduled mutex owner can outlast many consecutive yields.
+    // Back off only for Contended. Full, closed or over-budget queues refuse immediately.
+    for attempt in 0..64 {
         match queue.try_submit(pending,1,remaining){
             Ok(_)=>return Ok(()),
             Err(SubmissionError::Contended(returned,_))=>pending=returned,
             Err(error)=>return error.into_job().reject(),
         }
-        thread::yield_now();
+        if attempt==63 || pending.0.as_ref().map(|j|j.sender.is_cancelled()).unwrap_or(true){break;}
+        if attempt<4 {
+            thread::yield_now();
+        } else {
+            thread::sleep(Duration::from_micros(100));
+        }
         remaining=WAIT.checked_sub(start.elapsed()).unwrap_or(Duration::ZERO);
         if remaining.is_zero(){break;}
     }
