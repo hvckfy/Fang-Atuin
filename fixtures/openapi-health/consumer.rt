@@ -1,12 +1,11 @@
 #![dialect(Rust)]
 
-// Independent fixture for the actual scalar codec to be generated later.
-// This source is intentionally not an active build target until that
-// generated source has been produced and verified.
+// The isolated target links the freshly generated model only after both
+// generator runs match the committed reference byte for byte.
 use fang::{JsonError, JsonLimits};
 use fang_atuin_core::HEALTH_BODY;
 use openapi_health_model::{Model_Health, OpenApiCodecError};
-use std::io::{self, Write};
+use std::io;
 
 const DOCUMENT_BYTES: usize = 65_536;
 const EXPECTED: &[u8] = b"{\"status\":\"healthy\"}";
@@ -44,6 +43,7 @@ fn refusals() {
         b"{\"status\":17}",
         b"{\"status\":[]}",
         b"{\"status\":{}}",
+        b"{\"status\":\"\xff\"}",
         b"{\"status\":\"healthy\",\"extra\":1}",
         b"{\"status\":\"healthy\",\"status\":\"degraded\"}",
         b"{\"status\":\"healthy\",\"\\u0073tatus\":\"healthy\"}",
@@ -89,5 +89,5 @@ fn main() -> io::Result<()> {
     refusals();
     bounds();
     // Exactly the independent expected-health.json bytes, without newline.
-    io::stdout().write_all(&output)
+    io::write_all(1, &output)
 }

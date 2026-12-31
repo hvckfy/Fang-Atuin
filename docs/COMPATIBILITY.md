@@ -18,7 +18,7 @@ Compatibility means an **unmodified** official CLI of the pinned release can reg
 
 ## HTTP and negotiation
 
-The proposed [ordinary OpenAPI health model reference](../fixtures/openapi-health/README.md) checks an actual generated closed scalar DTO against the existing literal health body on the current Fang pin. This is separate from the existing HTTP wire checks and does not change validation, route behavior or status semantics. Fresh isolated hosted generation and native consumer evidence are required before claiming that pilot passed.
+The [OpenAPI health fixture](../fixtures/openapi-health/README.md) compares two runs of the pinned generator with the committed Rattle source, then compiles the fresh output in a test-only target. The consumer must reproduce the existing 20-byte health body exactly. The server still returns its literal response. The HTTP tests cover methods, status and headers separately.
 
 All application routes are relative to the configured path prefix (empty by default). Both root and prefixed runs are required. The router wraps all responses, including health, capabilities, public endpoints, handler errors and fallback, with these exact values (header names are case-insensitive):
 - `Atuin-Version: 18.29.0`

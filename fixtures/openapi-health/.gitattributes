@@ -1,0 +1,3 @@
+# The generator emits a final blank line. Preserve the byte-for-byte reference.
+health.expected.rt.txt -text whitespace=-blank-at-eof
+expected-health.json -text

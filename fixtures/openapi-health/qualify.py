@@ -13,6 +13,7 @@ TOOL_HEAD = "d5c91a7e747cf04868068aad6b9d94c40efdba9e"
 TOOL_REPO_TREE = "4ede39f9ac3c14d4eb18fd640d003b299e19b03e"
 RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 PREFIX = "fixtures/openapi-health/"
+REFERENCE = "health.expected.rt.txt"
 DOCUMENT_CAP = 65_536
 
 
@@ -82,6 +83,8 @@ def main():
             read_small(generator_root / ".bazelversion") ==
             read_small(rattle / ".bazelversion") == b"9.3.1\n", "ordinary Bazel pin")
     schema = read_small(app / PREFIX / "schema.json")
+    reference_blob = git(app, "rev-parse", "HEAD:" + PREFIX + REFERENCE)
+    expected_source = read_small(app / PREFIX / REFERENCE)
     expected_wire = read_small(app / PREFIX / "expected-health.json")
     require(expected_wire == b'{"status":"healthy"}', "ordinary expected wire")
 
@@ -94,6 +97,7 @@ def main():
         generated = native([generator, "--json-codecs"], schema, scratch, "first")
         repeated = native([generator, "--json-codecs"], schema, scratch, "second")
         require(generated and generated == repeated, "ordinary generation mismatch")
+        require(generated == expected_source, "generated source differs from the committed reference")
 
         consumer = scratch / "consumer"
         subprocess.run(["git", "-C", str(app), "worktree", "add", "--detach",
@@ -102,6 +106,7 @@ def main():
             require(git(consumer, "rev-parse", "HEAD") == expected,
                     "consumer worktree identity")
             fixture = consumer / PREFIX
+            require(read_small(fixture / REFERENCE) == generated, "consumer reference mismatch")
             require(not (fixture / "BUILD.bazel").exists()
                     and not (fixture / "generated").exists(), "unexpected generated target")
             (fixture / "generated").mkdir()
@@ -144,6 +149,7 @@ def main():
                "existing_pin_check": "passed", "rattle": RATTLE, "bazel": "9.3.1",
                "tool_head": TOOL_HEAD, "tool_repo_tree": TOOL_REPO_TREE,
                "schema_sha256": sha(schema), "generated_bytes": len(generated),
+               "reference_blob": reference_blob, "reference_sha256": sha(expected_source),
                "generated_sha256": sha(generated), "generation_runs": 2,
                "wire_bytes": len(actual), "wire_sha256": sha(actual),
                "owned_worktree_removed": True}
