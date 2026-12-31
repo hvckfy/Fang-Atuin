@@ -44,6 +44,76 @@ The limits are an explicit initial safe subset, not upstream's default 1 GiB per
 
 Construct `RecordDocumentLimit::new(max_bytes)` to opt in to an exact 2-byte through 1 MiB complete document budget. Decoding uses Fang JsonTree. Encoding writes the fixed record shape into one bounded page buffer. Printable ASCII without quotes or backslashes goes in directly. Other values use Fang quote_json_string_with_limits. The previous nested writer remains a byte-level test oracle. No duplicated JSON escaper or post-hoc output trimming. The page writer enforces actual keys, quotes, delimiters, escaping and closing bytes before appends, and the application verifies complete bytes; one byte too large returns a whole-document error. The standard APIs stay at 64 KiB. Existing 128 records, per-field lengths, indexed-value/depth and signed BIGINT/UUID/alias rules stay unchanged. This package-level codec supports profiles such as 100 small records while refusing oversized or highly escaped pages; it does not open a route or change the Fang HTTP parser/response cap.
 
+## JsonBuffer adoption witness (#74 / Fang #672)
+
+The existing specialized owned page writer remains the production encoder.
+The [ordinary test source](src/tests.rt) adds a separate, test-only
+`buffer_reference_encode` using the pinned public Fang `JsonBuffer`,
+the actual typed `Record` and `FangUuidCodec`. It keeps the same field
+order, nested host and data objects, signed integer values, UUID spelling,
+complete document budget and the existing owned-page capacity estimate
+`2 + sum(256 + four text lengths)` clamped by the selected limit. No raw
+JSON or caller-supplied classification is used.
+
+The existing page test invokes the witness for a shared empty-array
+control and one/100-record plain and escaped valid UTF-8 profiles. Each
+nonempty cell compares actual `PageWriter`, `JsonBuffer` and the
+preserved nested `JsonWriter` oracle under the same 1 MiB budget and
+exact encoded length, with one-byte-short rejection. The 100-record
+profiles exceed the standard 64 KiB budget; both actual owned writer
+and generic witness must refuse that budget. An independent one-record
+literal with empty text fields verifies the complete wire order. All
+inputs are synthetic admitted records; invalid raw input handling stays
+in the existing record codec tests, not in this typed serialization
+witness. No new test declaration or workflow is introduced. Fresh hosted
+evidence remains pending.
+
+This is different from Fang's [representative page diagnostic (#678)](https://github.com/hvckfy/Rattle-Fang/blob/4fc252f1f62ca2c49ca06762841a72f6fb838104/benchmarks/json-page/README.md):
+that fixed writer intentionally omits actual Atuin UUID conversion and
+record admission. The [quoting pair (#683)](https://github.com/hvckfy/Rattle-Fang/blob/4fc252f1f62ca2c49ca06762841a72f6fb838104/benchmarks/json-page-pair/README.md)
+measures a public string-copy optimization, not the application migration.
+Do not mix that later Fang revision into a comparison of the current
+pinned codec. Input traversal stays separate under [#591](https://github.com/hvckfy/Rattle-Fang/issues/591)
+and [#564](https://github.com/hvckfy/Rattle-Fang/issues/564).
+
+### Separate later paired measurements
+
+For the primary owned-output lane, build a single isolated exact-revision
+native executable that compares the actual specialized encoder to this
+public-`JsonBuffer` witness, with the exact current Fang/Rattle pins.
+Prepare the same typed records before measurement, run both writers with
+the same document limit, capacity hint and UUID codec, check complete
+returned bytes against the independent nested oracle before timing, and
+consume/drop the result equally in both timed operations. If byte equality
+is checked inside timing, do it identically and disclose that cost.
+Keep only the five distinct cells (zero, one/100 with each plain/escaped
+profile); use fresh processes, equal warmups and fixed iteration counts,
+balanced A/A controls and paired A/B order, common affinity and multiple
+comparable Linux runner samples. Retain actual exact source/build and raw
+measurements; report per-document process CPU, throughput and latency
+distribution within each profile, not server RPS. Exclude fixture
+construction, parsing, network and database work from this lane. Repeat
+both arms on a coherent updated pin independently if adopted later.
+
+The borrowed-page lane must compare the same borrowed field values,
+application admission checks and output growth policy on both arms.
+The existing `BorrowedPage` validates incoming fields and reuses their
+classification; the generic typed-record witness does not perform that
+admission inside its serializer. Do not rank the two unequal workloads
+or infer borrowed-path savings from the owned lane. Separately test
+growth or retained-buffer reuse only as paired controlled factors,
+with byte-equivalence checked first.
+
+Allocation counts and requested bytes require independent calibrated,
+nonprivileged instrumentation for the same exact executable and both
+arms. Measure them separately from CPU timing, report unavailable metrics
+rather than zero, and distinguish returned vector capacity or peak RSS
+from actual allocation traffic. This source-only witness has not been
+built, run or timed; no CPU, allocation, performance gain or production
+migration is claimed. Do not retire a working writer until both real
+byte equivalence and the relevant measured tradeoff are established.
+
+
 ## Bounded record status and decoded next-query profile
 
 The proposed status/query extension reuses the same pinned Fang UUID and JSON modules; no dependency, FFI, database adapter or HTTP route is added. Upstream [RecordStatus and RecordIdx](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-domain/src/record/mod.rs), [RecordTag](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-domain/src/record/tag.rs) and [NextParams](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/handlers/v0/record.rs) define the nested host/tag/max-idx response and typed query fields.
