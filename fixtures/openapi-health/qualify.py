@@ -9,8 +9,8 @@ import subprocess
 import sys
 import tempfile
 
-TOOL_HEAD = "55216ab5d9c926f5b5957379424a0acb6c180779"
-TOOL_REPO_TREE = "a20d740ba3ca7b892766a1cfb0955aaf011c9327"
+TOOL_HEAD = "d5c91a7e747cf04868068aad6b9d94c40efdba9e"
+TOOL_REPO_TREE = "4ede39f9ac3c14d4eb18fd640d003b299e19b03e"
 RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 PREFIX = "fixtures/openapi-health/"
 DOCUMENT_CAP = 65_536

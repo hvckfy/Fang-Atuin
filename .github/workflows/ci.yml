@@ -178,11 +178,11 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: hvckfy/Rattle-Fang
-          ref: 3ff181b7f5d45a7ae5ef292235bf886aa212ddbc
+          ref: d5c91a7e747cf04868068aad6b9d94c40efdba9e
           path: fang-reference
           persist-credentials: false
       - run: |
-          test "$(git -C fang-reference rev-parse HEAD)" = 3ff181b7f5d45a7ae5ef292235bf886aa212ddbc
+          test "$(git -C fang-reference rev-parse HEAD)" = d5c91a7e747cf04868068aad6b9d94c40efdba9e
           python3 -I benchmarks/prepare_client.py fang-reference/benchmarks/client/main.go "$RUNNER_TEMP/health-client.go"
           grep -q 'case "atuin-health"' "$RUNNER_TEMP/health-client.go"
 

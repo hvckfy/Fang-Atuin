@@ -16,12 +16,12 @@ import stat
 import subprocess
 import tempfile
 
-FANG="3ff181b7f5d45a7ae5ef292235bf886aa212ddbc"
-ROOT_TREE="abfab52eed3bc1febd205cfd424d3c7712115675"
+FANG="d5c91a7e747cf04868068aad6b9d94c40efdba9e"
+ROOT_TREE="4ede39f9ac3c14d4eb18fd640d003b299e19b03e"
 FACES=(
-    ("fang-postgres","fang_postgres+","d66d226307ca00832084c7eda83b76fa0668698e",32),
+    ("fang-postgres","fang_postgres+","2ed10a0b9e94bcf1306fdd025e3b11badd9a27b3",35),
     ("fang-sqlx-profile","fang_sqlx_profile+","3357f7edac75f0b3c122efd3a26196998e1c75fc",13),
-    ("fang-sqlx-postgres","fang_sqlx_postgres+","f8365f51e560e15673ec03f3ffcf496c9f704564",16),
+    ("fang-sqlx-postgres","fang_sqlx_postgres+","760f0dc1e260f09531c215ec06e74391037daaa2",16),
 )
 def require(value,reason):
     if not value:raise AssertionError(reason)

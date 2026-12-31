@@ -3,7 +3,7 @@ import ast
 from pathlib import Path
 import subprocess
 
-FANG = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc"
+FANG = "d5c91a7e747cf04868068aad6b9d94c40efdba9e"
 RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 
 

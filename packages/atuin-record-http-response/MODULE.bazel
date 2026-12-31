@@ -22,17 +22,17 @@ git_override(
 git_override(
     module_name = "fang",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",
+    commit = "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
 )
 git_override(
     module_name = "fang_uuid",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",
+    commit = "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
     strip_prefix = "packages/fang-uuid",
 )
 git_override(
     module_name = "fang_postgres",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",
+    commit = "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
     strip_prefix = "packages/fang-postgres",
 )
