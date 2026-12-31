@@ -53,7 +53,7 @@ def scoped_role():
 
 
 @contextlib.contextmanager
-def process(stock, port, scoped=True):
+def process(stock, port, scoped=True, *, trace_file=None):
     home = ROOT / ("stock" if stock else "candidate")
     home.mkdir(mode=0o700, exist_ok=True)
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
@@ -71,10 +71,10 @@ def process(stock, port, scoped=True):
         env.update(database_env(), ATUIN_PORT=str(port))
         if scoped:
             env["FANG_ATUIN_SCOPED_INSERTS"] = "1"
-        if "--compare" not in sys.argv:
+        if trace_file is not None or "--compare" not in sys.argv:
             env["FANG_ATUIN_TRACE_STAGES"] = "1"
         args = [str(CANDIDATE)]
-    with subprocess.Popen(args, cwd=home, env=env, stdout=None if "FANG_ATUIN_TRACE_STAGES" in env else subprocess.DEVNULL,
+    with subprocess.Popen(args, cwd=home, env=env, stdout=trace_file if "FANG_ATUIN_TRACE_STAGES" in env else subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL) as proc:
         try:
             ref.wait_ready(proc, port)
@@ -227,6 +227,7 @@ def main():
         import compare
         need(len(source) == 100, "missing accepted source page")
         compare.compare(source)
+    return source
 
 
 if __name__ == "__main__":

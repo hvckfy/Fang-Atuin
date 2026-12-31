@@ -63,7 +63,7 @@ def plan(source, mode, stream):
     return seq, idx
 
 
-def trial(proc, port, target, pair, mode, source):
+def trial(proc, port, target, pair, mode, source, *, database_cpu=None):
     # The server has only answered its readiness probe at this point.
     idle = rss(proc.pid)
     plans = [plan(source, mode, n) for n in range(STREAMS)]
@@ -140,16 +140,22 @@ def trial(proc, port, target, pair, mode, source):
                     raise error
             raise
         peak = rss(proc.pid)
+        rss_total, rss_count = peak, 1
+        db_start = database_cpu() if database_cpu else None
         baseline = cpu(proc.pid)
         generator = time.process_time()
         begin = time.perf_counter()
         start.wait()
         while not all(f.done() for f in futures):
-            peak = max(peak, rss(proc.pid))
+            current = rss(proc.pid)
+            peak = max(peak, current)
+            rss_total += current
+            rss_count += 1
             time.sleep(.005)
         elapsed = time.perf_counter()-begin
         client_seconds = time.process_time()-generator
         seconds = cpu(proc.pid)-baseline
+        db_end = database_cpu() if database_cpu else None
         results = [f.result() for f in futures]
     samples = [v for series, _ in results for v in series]
     errors = sum(e for _, e in results)
@@ -159,6 +165,9 @@ def trial(proc, port, target, pair, mode, source):
                p999_ms=quantile(samples, .999)/1e6, cpu_us_per_op=1e6*seconds/count,
                generator_cores=client_seconds/elapsed, peak_rss_bytes=peak,
                idle_rss_bytes=idle, errors=errors)
+    if database_cpu:
+        row.update(p50_ms=quantile(samples, .50)/1e6, p95_ms=quantile(samples, .95)/1e6,
+                   mean_rss_bytes=rss_total/rss_count, pg_cpu_us_per_op=(db_end-db_start)/count)
     print(json.dumps(row), flush=True)
     file = app.EVIDENCE / f"{pair}-{mode}-{target}.json"
     file.write_text(json.dumps(dict(row, latency_ns_by_stream=[r[0] for r in results])))
