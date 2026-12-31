@@ -8,6 +8,10 @@ The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh
 
 ## Comparison with Atuin 18.29.0
 
+The [0.0.2 repeat](benchmarks/stage3-shared/README.md) measured 258,048 requests on a Debian VM with zero errors. With the default strict writer, throughput was 8.55% lower on upload, 91.70% higher on download and 0.91% higher on mixed traffic relative to Atuin. With the [audited scoped writer](docs/STAGE3.md#optional-scoped-upload-experiment), upload was near parity (+0.25%), download was 85.77% higher and mixed throughput was 20.19% higher. The gain over 0.0.1 was much smaller. See the [paired changes and tail latencies](benchmarks/stage3-shared/tables.md).
+
+### Earlier comparison
+
 These measurements predate the [shared Fang package changes](#shared-fang-packages). On a separate Linux machine, downloads reached about 1.5 times the throughput of the original server with a lower P99. Upload throughput and P99 showed no clear difference. Server CPU and memory use were lower on all three workloads. The scoped writer improved mixed throughput by different amounts across runs. The default writer was about 10% slower on mixed traffic.
 
 | Load | RPS | P99 ms | Server CPU µs/op | Peak RSS MiB | RPS change, scoped writer | RPS change, default writer |
@@ -28,7 +32,7 @@ In the [hosted release repeat](benchmarks/stage3-52423002735/README.md) on revis
 
 ## Documentation
 
-The proposed [ordinary OpenAPI health model reference](fixtures/openapi-health/README.md) qualifies the independently pinned code generator as a build-time tool and its actual generated consumer on the existing coherent Fang pin. It uses a separate test-only lane, not a generated running route, and awaits fresh hosted and independent evidence.
+The [OpenAPI health fixture](fixtures/openapi-health/README.md) compares two generator runs with a checked-in reference. Its isolated consumer also checks the exact 20 bytes returned by the health handler. Both checks passed on Debian. The running server continues to serve a constant response.
 
 The [test-only decoded listener-field reference](docs/DEPLOYMENT.md#already-decoded-file-field-reference-test-only) prepares a small Stage 4 configuration boundary from the pinned stock defaults, without reading files or changing the running service. It requires fresh ordinary hosted native evidence; it is not full stock configuration or deployment parity.
 
@@ -50,7 +54,7 @@ Page and status queries [check the session in the statement that reads records](
 
 ### Shared Fang packages
 
-The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) pins the service and its package consumers to [Fang `d5c91a7e`](https://github.com/hvckfy/Rattle-Fang/commit/d5c91a7e747cf04868068aad6b9d94c40efdba9e). The previous [`3ff181b7` comparison](docs/STAGE3.md#fang-3ff181b7-repeat) remains a baseline. Fresh client, PostgreSQL and benchmark results are pending.
+The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) pins the service and its package consumers to [Fang `d5c91a7e`](https://github.com/hvckfy/Rattle-Fang/commit/d5c91a7e747cf04868068aad6b9d94c40efdba9e). The previous [`3ff181b7` comparison](docs/STAGE3.md#fang-3ff181b7-repeat) remains a baseline. The [new comparison](benchmarks/stage3-shared/README.md) includes the old server, a dependency-only control, both writers and the upstream release.
 
 - **Private files.** Use an absolute `FANG_ATUIN_SYNC_DIR` under trusted directories. The Linux service must own each private file by effective UID. Use regular files with one link, mode `0400` or `0600`, and no symlinks in any path component. Startup requires Linux `openat2` and trusted access to `/proc/self/fd`. The loader preserves every byte. Supply exactly 64 bytes for each password and 32 bytes for `session-key`. Keep `service-password` available only for empty-database initialization. The TLS provider reads `ca.pem` separately.
 - **Request handling.** Fang schedules up to 32 queued jobs. The service keeps account serialization, authorizes requests and chooses HTTP responses. The [record codec](packages/atuin-record-codec/README.md) uses Fang's bounded JSON writer. Uploads use one JSON index and a single UUIDv7 batch per nonempty upload.

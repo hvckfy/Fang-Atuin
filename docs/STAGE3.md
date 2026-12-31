@@ -277,6 +277,8 @@ also removes and restores the role settings of the scoped writer.
 
 ## Shared package comparison
 
+See the [dedicated Debian results and raw samples](../benchmarks/stage3-shared/README.md).
+
 The dedicated [repeat launcher](../fixtures/upstream-client-reference/repeat.py)
 uses the same disposable database and the unchanged Atuin 18.29.0 client as
 the integration fixture. It runs only with explicit `--compare --matrix`

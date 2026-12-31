@@ -22,7 +22,7 @@ The [standalone listener environment subset](cmd/main.rt) is a source candidate 
 
 ## Shared Fang packages
 
-[Issue #74](https://github.com/hvckfy/Fang-Atuin/issues/74) tracks this source integration. The following table describes the candidate. Acceptance on its exact revision is pending.
+[Issue #74](https://github.com/hvckfy/Fang-Atuin/issues/74) tracks this source integration. The [Debian comparison](benchmarks/stage3-shared/README.md) records the dedicated integration run. Full hosted acceptance remains pending.
 
 | Component | Shared API in use | What stays in Fang-Atuin |
 |---|---|---|
@@ -31,6 +31,8 @@ The [standalone listener environment subset](cmd/main.rt) is a source candidate 
 | [Record pages](packages/atuin-record-codec/README.md#borrowed-page-encoding) and [uploads](packages/atuin-record-http-response/src/upload.rt) | `JsonBuffer`, `JsonStringRef` and `Request::indexed_json` | Field order, aliases, limits, typed errors and conflict rules |
 | [Internal IDs](cmd/store.rt) | `fang_uuid_random::generate_batch_at` | One clock sample per record, duplicate checks and database collision handling |
 | [Startup](cmd/account.rt) | Secure PostgreSQL `readiness::probe` and a separate read-only `SessionLease::transaction` | Session-table access, scoped writer checks and the decision to start serving |
+
+The worker queue still relies on an application retry policy for temporary lock contention. [Fang #793](https://github.com/hvckfy/Rattle-Fang/issues/793) tracks a shared solution.
 
 Three driver capabilities remain open.
 

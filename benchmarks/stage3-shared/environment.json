@@ -1,0 +1,33 @@
+{
+  "commit": "af09e1d550b07b99dd02ab450a7d513f761dc7b0",
+  "kernel": "6.12.121+deb13-amd64",
+  "server": [
+    0,
+    1
+  ],
+  "postgres": [
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "generator": [
+    7
+  ],
+  "client": "18.29.0",
+  "pg_image": "postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3",
+  "pool_limit": 100,
+  "requests_per_connection": 64,
+  "sessions": 4,
+  "pairs": 6,
+  "tick_hz": 100,
+  "fixture_sha256": "4b19b103609549b98659f5973bd5dd3cd3fc930323c3b80148785076cae18d18",
+  "samples_per_stream": 512,
+  "binary_sha256": {
+    "original": "2e7efc69e271be25ceec549147a3e30210157d31eb743eb621f5edf4804cd978",
+    "pinned": "4896ca3f92dd75c6926e64ea8ff8f47be5492511d524de1a7f63fc5e3353c99a",
+    "candidate": "7a19586e296bc940c9fd2a135de3e9eb35574e67d06782f508e59cc78ec7ef30"
+  },
+  "upstream_sha256": "4c10d9a923388adea91ccb6414bcca36c7c171981778ba3cf076520d0c541aa4"
+}

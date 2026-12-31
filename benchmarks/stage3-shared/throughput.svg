@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="402" viewBox="0 0 900 402" role="img" aria-labelledby="title description">
+<title id="title">Median requests per second</title>
+<desc id="description">Upload, download and mixed throughput on a common zero-based scale. Candidate rows are bold. Exact medians appear in the accompanying tables.</desc>
+<rect width="900" height="402" fill="#ffffff"/>
+<g font-family="system-ui, sans-serif" font-size="15" fill="#182739">
+<text x="20" y="33" font-size="22" font-weight="700">Requests per second</text>
+<text x="20" y="58" fill="#475569">Median of six trials · Common scale from zero · Higher is better</text>
+<text x="181" y="94" font-weight="600">Upload</text>
+<text x="417" y="94" font-weight="600">Download</text>
+<text x="653" y="94" font-weight="600">Mixed</text>
+<g font-weight="400">
+<text x="20" y="129">upstream</text>
+<rect x="181" y="117" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="181" y="117" width="37.40" height="14" rx="2" fill="#355a91"/>
+<text x="403" y="129" text-anchor="end">722.9</text>
+<rect x="417" y="117" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="417" y="117" width="80.20" height="14" rx="2" fill="#355a91"/>
+<text x="639" y="129" text-anchor="end">1,550.3</text>
+<rect x="653" y="117" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="653" y="117" width="49.40" height="14" rx="2" fill="#355a91"/>
+<text x="875" y="129" text-anchor="end">955.0</text>
+</g>
+<path d="M20 147H880" stroke="#dbe3eb"/>
+<g font-weight="400">
+<text x="20" y="176">original-strict</text>
+<rect x="181" y="164" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="181" y="164" width="33.61" height="14" rx="2" fill="#8496ae"/>
+<text x="403" y="176" text-anchor="end">649.6</text>
+<rect x="417" y="164" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="417" y="164" width="148.92" height="14" rx="2" fill="#8496ae"/>
+<text x="639" y="176" text-anchor="end">2,878.7</text>
+<rect x="653" y="164" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="653" y="164" width="49.85" height="14" rx="2" fill="#8496ae"/>
+<text x="875" y="176" text-anchor="end">963.6</text>
+</g>
+<g font-weight="400">
+<text x="20" y="214">pinned-strict</text>
+<rect x="181" y="202" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="181" y="202" width="33.86" height="14" rx="2" fill="#8496ae"/>
+<text x="403" y="214" text-anchor="end">654.6</text>
+<rect x="417" y="202" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="417" y="202" width="147.02" height="14" rx="2" fill="#8496ae"/>
+<text x="639" y="214" text-anchor="end">2,841.9</text>
+<rect x="653" y="202" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="653" y="202" width="49.89" height="14" rx="2" fill="#8496ae"/>
+<text x="875" y="214" text-anchor="end">964.3</text>
+</g>
+<g font-weight="700">
+<text x="20" y="252">candidate-strict</text>
+<rect x="181" y="240" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="181" y="240" width="33.93" height="14" rx="2" fill="#00766b"/>
+<text x="403" y="252" text-anchor="end">655.8</text>
+<rect x="417" y="240" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="417" y="240" width="147.43" height="14" rx="2" fill="#00766b"/>
+<text x="639" y="252" text-anchor="end">2,850.0</text>
+<rect x="653" y="240" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="653" y="240" width="49.87" height="14" rx="2" fill="#00766b"/>
+<text x="875" y="252" text-anchor="end">964.0</text>
+</g>
+<path d="M20 270H880" stroke="#dbe3eb"/>
+<g font-weight="400">
+<text x="20" y="299">original-scoped</text>
+<rect x="181" y="287" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="181" y="287" width="36.86" height="14" rx="2" fill="#8496ae"/>
+<text x="403" y="299" text-anchor="end">712.6</text>
+<rect x="417" y="287" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="417" y="287" width="143.54" height="14" rx="2" fill="#8496ae"/>
+<text x="639" y="299" text-anchor="end">2,774.6</text>
+<rect x="653" y="287" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="653" y="287" width="59.47" height="14" rx="2" fill="#8496ae"/>
+<text x="875" y="299" text-anchor="end">1,149.5</text>
+</g>
+<g font-weight="400">
+<text x="20" y="337">pinned-scoped</text>
+<rect x="181" y="325" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="181" y="325" width="37.12" height="14" rx="2" fill="#8496ae"/>
+<text x="403" y="337" text-anchor="end">717.6</text>
+<rect x="417" y="325" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="417" y="325" width="148.94" height="14" rx="2" fill="#8496ae"/>
+<text x="639" y="337" text-anchor="end">2,879.1</text>
+<rect x="653" y="325" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="653" y="325" width="60.08" height="14" rx="2" fill="#8496ae"/>
+<text x="875" y="337" text-anchor="end">1,161.4</text>
+</g>
+<g font-weight="700">
+<text x="20" y="375">candidate-scoped</text>
+<rect x="181" y="363" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="181" y="363" width="37.48" height="14" rx="2" fill="#00766b"/>
+<text x="403" y="375" text-anchor="end">724.5</text>
+<rect x="417" y="363" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="417" y="363" width="149.00" height="14" rx="2" fill="#00766b"/>
+<text x="639" y="375" text-anchor="end">2,880.3</text>
+<rect x="653" y="363" width="149" height="14" rx="2" fill="#edf1f6"/>
+<rect x="653" y="363" width="59.58" height="14" rx="2" fill="#00766b"/>
+<text x="875" y="375" text-anchor="end">1,151.7</text>
+</g>
+</g></svg>

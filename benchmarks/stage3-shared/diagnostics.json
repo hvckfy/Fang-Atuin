@@ -1,0 +1,254 @@
+{
+  "original-strict": {
+    "upload": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 7,
+        "hits": 1,
+        "tls_reads": 7,
+        "resets": 1,
+        "exchange_ns": 4252848.6875
+      },
+      "stage_median_us": {
+        "queue": 26.0,
+        "checkout": 6.0,
+        "authorize": 311.0,
+        "stripe": 2.0,
+        "reauthorize": 212.5,
+        "prepare": 6.0,
+        "begin": 159.0,
+        "settings_first_id": 243.0,
+        "insert": 226.5,
+        "commit": 2811.0,
+        "operation": 9.0,
+        "release": 290.0
+      }
+    },
+    "download": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 1,
+        "hits": 1,
+        "tls_reads": 10,
+        "resets": 0,
+        "exchange_ns": 617821.125
+      },
+      "stage_median_us": {
+        "queue": 28.0,
+        "checkout": 8.0,
+        "operation": 622.5,
+        "release": 8.0
+      }
+    }
+  },
+  "original-scoped": {
+    "upload": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 5,
+        "hits": 2,
+        "tls_reads": 5,
+        "resets": 0,
+        "exchange_ns": 6007552.65625
+      },
+      "stage_median_us": {
+        "queue": 36.5,
+        "checkout": 9.0,
+        "authorize": 270.5,
+        "stripe": 3.5,
+        "reauthorize": 2.0,
+        "prepare": 9.0,
+        "begin": 188.0,
+        "settings_first_id": 187.5,
+        "insert": 239.0,
+        "commit": 2834.5,
+        "operation": 10.5,
+        "release": 8.0
+      }
+    },
+    "download": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 1,
+        "hits": 1,
+        "tls_reads": 10,
+        "resets": 0,
+        "exchange_ns": 679137.25
+      },
+      "stage_median_us": {
+        "queue": 29.0,
+        "checkout": 9.0,
+        "operation": 725.0,
+        "release": 9.0
+      }
+    }
+  },
+  "pinned-strict": {
+    "upload": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 7,
+        "hits": 1,
+        "tls_reads": 7,
+        "resets": 1,
+        "exchange_ns": 4473054.75
+      },
+      "stage_median_us": {
+        "queue": 24.5,
+        "checkout": 5.0,
+        "authorize": 285.5,
+        "stripe": 3.0,
+        "reauthorize": 226.0,
+        "prepare": 7.0,
+        "begin": 174.5,
+        "settings_first_id": 264.0,
+        "insert": 255.0,
+        "commit": 2856.0,
+        "operation": 10.0,
+        "release": 343.5
+      }
+    },
+    "download": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 1,
+        "hits": 1,
+        "tls_reads": 10,
+        "resets": 0,
+        "exchange_ns": 664505.84375
+      },
+      "stage_median_us": {
+        "queue": 28.0,
+        "checkout": 8.0,
+        "operation": 670.0,
+        "release": 9.0
+      }
+    }
+  },
+  "pinned-scoped": {
+    "upload": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 5,
+        "hits": 2,
+        "tls_reads": 5,
+        "resets": 0,
+        "exchange_ns": 3681758.3125
+      },
+      "stage_median_us": {
+        "queue": 30.0,
+        "checkout": 6.5,
+        "authorize": 223.5,
+        "stripe": 3.0,
+        "reauthorize": 1.0,
+        "prepare": 5.5,
+        "begin": 184.0,
+        "settings_first_id": 181.0,
+        "insert": 239.0,
+        "commit": 2820.0,
+        "operation": 10.0,
+        "release": 9.0
+      }
+    },
+    "download": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 1,
+        "hits": 1,
+        "tls_reads": 10,
+        "resets": 0,
+        "exchange_ns": 593007.875
+      },
+      "stage_median_us": {
+        "queue": 28.0,
+        "checkout": 9.0,
+        "operation": 591.5,
+        "release": 8.0
+      }
+    }
+  },
+  "candidate-strict": {
+    "upload": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 7,
+        "hits": 1,
+        "tls_reads": 7,
+        "resets": 1,
+        "exchange_ns": 4427085.28125
+      },
+      "stage_median_us": {
+        "queue": 40.0,
+        "checkout": 8.0,
+        "authorize": 353.5,
+        "stripe": 3.0,
+        "reauthorize": 199.0,
+        "prepare": 7.0,
+        "begin": 159.0,
+        "settings_first_id": 244.5,
+        "insert": 222.5,
+        "commit": 2826.5,
+        "operation": 9.0,
+        "release": 292.0
+      }
+    },
+    "download": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 1,
+        "hits": 1,
+        "tls_reads": 10,
+        "resets": 0,
+        "exchange_ns": 559164.9375
+      },
+      "stage_median_us": {
+        "queue": 34.5,
+        "checkout": 9.0,
+        "operation": 549.0,
+        "release": 7.5
+      }
+    }
+  },
+  "candidate-scoped": {
+    "upload": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 5,
+        "hits": 2,
+        "tls_reads": 5,
+        "resets": 0,
+        "exchange_ns": 3685117.46875
+      },
+      "stage_median_us": {
+        "queue": 37.0,
+        "checkout": 7.0,
+        "authorize": 282.0,
+        "stripe": 3.0,
+        "reauthorize": 1.0,
+        "prepare": 6.0,
+        "begin": 172.5,
+        "settings_first_id": 171.0,
+        "insert": 220.0,
+        "commit": 2837.0,
+        "operation": 10.0,
+        "release": 8.0
+      }
+    },
+    "download": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 1,
+        "hits": 1,
+        "tls_reads": 10,
+        "resets": 0,
+        "exchange_ns": 595959.1875
+      },
+      "stage_median_us": {
+        "queue": 32.0,
+        "checkout": 8.0,
+        "operation": 560.5,
+        "release": 8.5
+      }
+    }
+  }
+}

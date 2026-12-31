@@ -1,0 +1,88 @@
+{
+  "match1": {
+    "exit_code": 1,
+    "observations": [
+      "failed operation candidate-scoped download 1 260 Refused"
+    ],
+    "trials": [
+      {
+        "target": "candidate-scoped",
+        "pair": 2,
+        "mode": "download",
+        "seconds": 0.7465416829800233,
+        "operations": 2048,
+        "rps": 2741.976833535731,
+        "p99_ms": 2.574775,
+        "p999_ms": 3.213116,
+        "cpu_us_per_op": 512.6953124999999,
+        "generator_cores": 0.6874617622841233,
+        "peak_rss_bytes": 14647296,
+        "idle_rss_bytes": 9703424,
+        "errors": 1,
+        "p50_ms": 1.370005,
+        "p95_ms": 2.164387,
+        "mean_rss_bytes": 14598851.223021584,
+        "pg_cpu_us_per_op": 456.908203125
+      }
+    ]
+  },
+  "repro": {
+    "exit_code": 1,
+    "observations": [
+      "failed operation repro download 2 5725 Refused HTTP status 503"
+    ],
+    "trials": [
+      {
+        "target": "repro",
+        "pair": 0,
+        "mode": "download",
+        "seconds": 9.107495744014159,
+        "operations": 32768,
+        "rps": 3597.8056889607547,
+        "p99_ms": 2.202623,
+        "p999_ms": 3.264006,
+        "cpu_us_per_op": 404.052734375,
+        "generator_cores": 0.6802398832930345,
+        "peak_rss_bytes": 17252352,
+        "idle_rss_bytes": 11960320,
+        "errors": 1
+      }
+    ]
+  },
+  "retest": {
+    "exit_code": 0,
+    "observations": [],
+    "trials": [
+      {
+        "target": "repro",
+        "pair": 0,
+        "mode": "download",
+        "seconds": 9.894796212029178,
+        "operations": 32768,
+        "rps": 3311.639704126872,
+        "p99_ms": 2.628987,
+        "p999_ms": 4.271526,
+        "cpu_us_per_op": 421.44775390624994,
+        "generator_cores": 0.6589883369273348,
+        "peak_rss_bytes": 14544896,
+        "idle_rss_bytes": 9666560,
+        "errors": 0
+      },
+      {
+        "target": "repro",
+        "pair": 1,
+        "mode": "download",
+        "seconds": 9.65360178204719,
+        "operations": 32768,
+        "rps": 3394.380744080274,
+        "p99_ms": 2.021741,
+        "p999_ms": 2.517458,
+        "cpu_us_per_op": 431.21337890625,
+        "generator_cores": 0.6726895729298332,
+        "peak_rss_bytes": 14991360,
+        "idle_rss_bytes": 9633792,
+        "errors": 0
+      }
+    ]
+  }
+}
