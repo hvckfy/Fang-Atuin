@@ -20,6 +20,12 @@ The merged [outer HTTP response envelope](src/http_response.rt) moves the existi
 
 The [standalone listener environment subset](cmd/main.rt) is a source candidate for [#5](https://github.com/hvckfy/Fang-Atuin/issues/5): preserve the default IPv4 loopback health endpoint, allow only a bounded numeric stock-named `ATUIN_PORT`, refuse non-loopback `ATUIN_HOST` and malformed values, and retain the benchmark backlog range without a non-UTF-8 fallback. It uses the existing ordinary [health command fixture](tests/health.sh), not a new check family. No production listener, secret, TOML file, proxy, metric, webhook or database configuration is introduced. Upstream service-link and full deployment compatibility remain unimplemented; fresh hosted evidence is pending and #5 remains open.
 
+## PostgreSQL upload comparison
+
+For [#3](https://github.com/hvckfy/Fang-Atuin/issues/3) and [#7](https://github.com/hvckfy/Fang-Atuin/issues/7), keep Fang pinned and compare [the two writers](docs/STAGE3.md#upload-batches) with 0.0.2 and Atuin 18.29.0. Measure 1, 10 and 100 records per POST alongside read and mixed controls. Recheck permissions after waiting for the account lock, verify all generated IDs, and acknowledge only a confirmed commit. The [dedicated report](benchmarks/postgres-upload/README.md) separates server, database and generator costs.
+
+The remaining driver work includes [reusing audited inserts](https://github.com/hvckfy/Rattle-Fang/issues/794) and [sending BEGIN with the first bounded read](https://github.com/hvckfy/Rattle-Fang/issues/795). [Borrowed JSON strings](https://github.com/hvckfy/Rattle-Fang/issues/796) would move the validated fast path into Fang. [Indexed traversal](https://github.com/hvckfy/Rattle-Fang/issues/591) is tracked separately.
+
 ## Shared Fang packages
 
 [Issue #74](https://github.com/hvckfy/Fang-Atuin/issues/74) tracks this source integration. The [Debian comparison](benchmarks/stage3-shared/README.md) records the dedicated integration run. Full hosted acceptance remains pending.
@@ -29,12 +35,12 @@ The [standalone listener environment subset](cmd/main.rt) is a source candidate 
 | [Work queue](cmd/main.rt) | `fang_workers::Executor` and `try_submit` | Worker configuration, 32 queued jobs, overload response, account locks and cancellation checks |
 | [Private files](README.md#shared-fang-packages) | `fang_secrets::Secret` for startup files, nonempty credentials and owned request data | Exact lengths, explicit empty values and file provisioning |
 | [Record pages](packages/atuin-record-codec/README.md#borrowed-page-encoding) and [uploads](packages/atuin-record-http-response/src/upload.rt) | `JsonBuffer`, `JsonStringRef` and `Request::indexed_json` | Field order, aliases, limits, typed errors and conflict rules |
-| [Internal IDs](cmd/store.rt) | `fang_uuid_random::generate_batch_at` | One clock sample per record, duplicate checks and database collision handling |
+| [Internal IDs](cmd/store.rt) | `fang_uuid_random::generate_at` and `generate_batch_at` | One clock sample per record, duplicate checks and database collision handling |
 | [Startup](cmd/account.rt) | Secure PostgreSQL `readiness::probe` and a separate read-only `SessionLease::transaction` | Session-table access, scoped writer checks and the decision to start serving |
 
 The worker queue still relies on an application retry policy for temporary lock contention. [Fang #793](https://github.com/hvckfy/Rattle-Fang/issues/793) tracks a shared solution.
 
-Three driver capabilities remain open.
+The shared package migration also identified three gaps.
 
 - [Fang #790](https://github.com/hvckfy/Rattle-Fang/issues/790) tracks explicit retirement of a managed transaction's lease. [Record writes and resets](packages/atuin-postgres-records/src/write.rt) keep the caller in control of disposal. A rejected writer configuration requires retirement even when rollback restores an idle connection.
 - [Fang #791](https://github.com/hvckfy/Rattle-Fang/issues/791) tracks a readiness check on a lease the caller retains. The [secure startup fixture](packages/atuin-secure-startup/src/service_pool.rt) needs the identity of each held backend. The shared probe releases its slot by closing the observed connection.

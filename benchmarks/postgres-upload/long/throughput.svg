@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="340" viewBox="0 0 1060 340" role="img" aria-labelledby="title description">
+<title id="title">Median HTTP requests per second</title>
+<desc id="description">Each workload column has an independent zero-based scale. Upload sizes count records per request. Candidate rows are bold.</desc>
+<rect width="1060" height="340" fill="#ffffff"/>
+<g font-family="system-ui, sans-serif" font-size="15" fill="#182739">
+<text x="20" y="34" font-size="22" font-weight="700">HTTP requests per second</text>
+<text x="20" y="61" fill="#475569">Median of three trials · Higher is better · Compare bars within each column · Upload sizes are records per request</text>
+<text x="178" y="99" font-weight="600">Upload ×1</text>
+<g font-weight="400">
+<text x="20" y="136">Atuin</text>
+<rect x="178" y="124" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="178" y="124" width="205.06" height="14" rx="2" fill="#355a91"/>
+<text x="454" y="136" text-anchor="end">702.9</text></g>
+<g font-weight="400">
+<path d="M20 159H1040" stroke="#dbe3eb"/>
+<text x="20" y="186">Original strict</text>
+<rect x="178" y="174" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="178" y="174" width="186.96" height="14" rx="2" fill="#8496ae"/>
+<text x="454" y="186" text-anchor="end">640.9</text></g>
+<g font-weight="700">
+<text x="20" y="228">Candidate strict</text>
+<rect x="178" y="216" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="178" y="216" width="202.98" height="14" rx="2" fill="#00766b"/>
+<text x="454" y="228" text-anchor="end">695.8</text></g>
+<g font-weight="400">
+<path d="M20 243H1040" stroke="#dbe3eb"/>
+<text x="20" y="270">Original scoped</text>
+<rect x="178" y="258" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="178" y="258" width="210.00" height="14" rx="2" fill="#8496ae"/>
+<text x="454" y="270" text-anchor="end">719.9</text></g>
+<g font-weight="700">
+<text x="20" y="312">Candidate scoped</text>
+<rect x="178" y="300" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="178" y="300" width="203.86" height="14" rx="2" fill="#00766b"/>
+<text x="454" y="312" text-anchor="end">698.8</text></g>
+<text x="469" y="99" font-weight="600">Upload ×10</text>
+<g font-weight="400">
+<rect x="469" y="124" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="469" y="124" width="179.09" height="14" rx="2" fill="#355a91"/>
+<text x="745" y="136" text-anchor="end">376.4</text></g>
+<g font-weight="400">
+<rect x="469" y="174" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="469" y="174" width="166.25" height="14" rx="2" fill="#8496ae"/>
+<text x="745" y="186" text-anchor="end">349.4</text></g>
+<g font-weight="700">
+<rect x="469" y="216" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="469" y="216" width="207.84" height="14" rx="2" fill="#00766b"/>
+<text x="745" y="228" text-anchor="end">436.8</text></g>
+<g font-weight="400">
+<rect x="469" y="258" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="469" y="258" width="205.99" height="14" rx="2" fill="#8496ae"/>
+<text x="745" y="270" text-anchor="end">432.9</text></g>
+<g font-weight="700">
+<rect x="469" y="300" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="469" y="300" width="210.00" height="14" rx="2" fill="#00766b"/>
+<text x="745" y="312" text-anchor="end">441.3</text></g>
+<text x="760" y="99" font-weight="600">Upload ×100</text>
+<g font-weight="400">
+<rect x="760" y="124" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="760" y="124" width="77.07" height="14" rx="2" fill="#355a91"/>
+<text x="1036" y="136" text-anchor="end">102.6</text></g>
+<g font-weight="400">
+<rect x="760" y="174" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="760" y="174" width="198.56" height="14" rx="2" fill="#8496ae"/>
+<text x="1036" y="186" text-anchor="end">264.3</text></g>
+<g font-weight="700">
+<rect x="760" y="216" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="760" y="216" width="203.48" height="14" rx="2" fill="#00766b"/>
+<text x="1036" y="228" text-anchor="end">270.9</text></g>
+<g font-weight="400">
+<rect x="760" y="258" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="760" y="258" width="192.42" height="14" rx="2" fill="#8496ae"/>
+<text x="1036" y="270" text-anchor="end">256.1</text></g>
+<g font-weight="700">
+<rect x="760" y="300" width="210" height="14" rx="2" fill="#edf1f6"/>
+<rect x="760" y="300" width="210.00" height="14" rx="2" fill="#00766b"/>
+<text x="1036" y="312" text-anchor="end">279.5</text></g>
+</g></svg>

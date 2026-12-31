@@ -1,0 +1,366 @@
+{
+  "original-strict": {
+    "upload": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 7,
+        "hits": 1,
+        "tls_reads": 7,
+        "resets": 1,
+        "exchange_ns": 4393001.3125
+      },
+      "stage_median_us": {
+        "queue": 27.5,
+        "checkout": 5.0,
+        "authorize": 273.0,
+        "stripe": 3.0,
+        "reauthorize": 206.0,
+        "prepare": 7.0,
+        "begin": 155.0,
+        "settings_first_id": 239.0,
+        "insert": 218.5,
+        "commit": 2844.0,
+        "operation": 9.0,
+        "release": 293.0
+      }
+    },
+    "download": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 1,
+        "hits": 1,
+        "tls_reads": 10,
+        "resets": 0,
+        "exchange_ns": 567673.8125
+      },
+      "stage_median_us": {
+        "queue": 32.0,
+        "checkout": 8.5,
+        "operation": 575.0,
+        "release": 8.0
+      }
+    },
+    "upload-10": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 8,
+        "hits": 1,
+        "tls_reads": 8,
+        "resets": 1,
+        "exchange_ns": 5971400.28125
+      },
+      "stage_median_us": {
+        "queue": 32.0,
+        "checkout": 5.5,
+        "authorize": 303.5,
+        "stripe": 3.0,
+        "reauthorize": 234.0,
+        "prepare": 13.5,
+        "begin": 173.5,
+        "settings_first_id": 277.5,
+        "remaining_ids": 283.5,
+        "insert": 541.0,
+        "commit": 3077.5,
+        "operation": 9.0,
+        "release": 289.5
+      }
+    },
+    "upload-100": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 8,
+        "hits": 1,
+        "tls_reads": 8,
+        "resets": 1,
+        "exchange_ns": 8130789.4375
+      },
+      "stage_median_us": {
+        "queue": 37.0,
+        "checkout": 7.0,
+        "authorize": 338.5,
+        "stripe": 3.0,
+        "reauthorize": 232.5,
+        "prepare": 70.0,
+        "begin": 190.0,
+        "settings_first_id": 285.0,
+        "remaining_ids": 411.5,
+        "insert": 2269.0,
+        "commit": 3861.5,
+        "operation": 10.0,
+        "release": 318.0
+      }
+    }
+  },
+  "original-scoped": {
+    "upload": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 5,
+        "hits": 2,
+        "tls_reads": 5,
+        "resets": 0,
+        "exchange_ns": 3687639.40625
+      },
+      "stage_median_us": {
+        "queue": 35.5,
+        "checkout": 7.0,
+        "authorize": 248.0,
+        "stripe": 3.0,
+        "reauthorize": 2.0,
+        "prepare": 6.0,
+        "begin": 171.0,
+        "settings_first_id": 177.0,
+        "insert": 224.5,
+        "commit": 2829.5,
+        "operation": 9.0,
+        "release": 8.0
+      }
+    },
+    "download": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 1,
+        "hits": 1,
+        "tls_reads": 10,
+        "resets": 0,
+        "exchange_ns": 576454.5625
+      },
+      "stage_median_us": {
+        "queue": 30.0,
+        "checkout": 8.0,
+        "operation": 578.0,
+        "release": 7.0
+      }
+    },
+    "upload-10": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 6,
+        "hits": 3,
+        "tls_reads": 6,
+        "resets": 0,
+        "exchange_ns": 4247322.28125
+      },
+      "stage_median_us": {
+        "queue": 34.0,
+        "checkout": 7.0,
+        "authorize": 228.5,
+        "stripe": 2.5,
+        "reauthorize": 1.0,
+        "prepare": 11.0,
+        "begin": 174.5,
+        "settings_first_id": 177.0,
+        "remaining_ids": 171.0,
+        "insert": 477.0,
+        "commit": 2992.0,
+        "operation": 9.0,
+        "release": 8.0
+      }
+    },
+    "upload-100": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 6,
+        "hits": 3,
+        "tls_reads": 6,
+        "resets": 0,
+        "exchange_ns": 7679241.875
+      },
+      "stage_median_us": {
+        "queue": 39.5,
+        "checkout": 6.5,
+        "authorize": 233.5,
+        "stripe": 3.0,
+        "reauthorize": 2.0,
+        "prepare": 69.0,
+        "begin": 185.0,
+        "settings_first_id": 197.0,
+        "remaining_ids": 262.0,
+        "insert": 2263.5,
+        "commit": 3865.5,
+        "operation": 9.5,
+        "release": 8.0
+      }
+    }
+  },
+  "candidate-strict": {
+    "upload": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 6,
+        "hits": 0,
+        "tls_reads": 6,
+        "resets": 1,
+        "exchange_ns": 4204487.28125
+      },
+      "stage_median_us": {
+        "queue": 36.5,
+        "checkout": 7.0,
+        "authorize": 362.0,
+        "stripe": 3.0,
+        "reauthorize": 1.0,
+        "prepare": 6.0,
+        "begin": 173.0,
+        "settings_first_id": 303.5,
+        "insert": 233.5,
+        "commit": 2848.0,
+        "operation": 11.0,
+        "release": 319.5
+      }
+    },
+    "download": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 1,
+        "hits": 1,
+        "tls_reads": 10,
+        "resets": 0,
+        "exchange_ns": 566671.9375
+      },
+      "stage_median_us": {
+        "queue": 29.0,
+        "checkout": 8.0,
+        "operation": 553.5,
+        "release": 7.0
+      }
+    },
+    "upload-10": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 6,
+        "hits": 0,
+        "tls_reads": 6,
+        "resets": 1,
+        "exchange_ns": 4816400.25
+      },
+      "stage_median_us": {
+        "queue": 28.5,
+        "checkout": 6.0,
+        "authorize": 279.5,
+        "stripe": 2.0,
+        "reauthorize": 1.0,
+        "prepare": 10.0,
+        "begin": 173.0,
+        "settings_first_id": 335.0,
+        "insert": 505.5,
+        "commit": 3024.5,
+        "operation": 10.0,
+        "release": 316.0
+      }
+    },
+    "upload-100": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 6,
+        "hits": 0,
+        "tls_reads": 6,
+        "resets": 1,
+        "exchange_ns": 7498960.75
+      },
+      "stage_median_us": {
+        "queue": 37.5,
+        "checkout": 6.0,
+        "authorize": 308.5,
+        "stripe": 3.0,
+        "reauthorize": 2.0,
+        "prepare": 66.0,
+        "begin": 191.5,
+        "settings_first_id": 490.5,
+        "insert": 2154.0,
+        "commit": 3851.0,
+        "operation": 9.0,
+        "release": 334.5
+      }
+    }
+  },
+  "candidate-scoped": {
+    "upload": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 5,
+        "hits": 2,
+        "tls_reads": 5,
+        "resets": 0,
+        "exchange_ns": 3721223.21875
+      },
+      "stage_median_us": {
+        "queue": 46.5,
+        "checkout": 8.0,
+        "authorize": 237.5,
+        "stripe": 3.0,
+        "reauthorize": 2.0,
+        "prepare": 6.5,
+        "begin": 186.0,
+        "settings_first_id": 183.0,
+        "insert": 221.0,
+        "commit": 2843.0,
+        "operation": 10.0,
+        "release": 8.0
+      }
+    },
+    "download": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 1,
+        "hits": 1,
+        "tls_reads": 10,
+        "resets": 0,
+        "exchange_ns": 601526.8125
+      },
+      "stage_median_us": {
+        "queue": 31.0,
+        "checkout": 8.0,
+        "operation": 590.0,
+        "release": 8.0
+      }
+    },
+    "upload-10": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 5,
+        "hits": 2,
+        "tls_reads": 5,
+        "resets": 0,
+        "exchange_ns": 6372056.9375
+      },
+      "stage_median_us": {
+        "queue": 35.0,
+        "checkout": 7.0,
+        "authorize": 279.5,
+        "stripe": 2.5,
+        "reauthorize": 1.0,
+        "prepare": 10.0,
+        "begin": 152.5,
+        "settings_first_id": 187.0,
+        "insert": 480.0,
+        "commit": 3023.5,
+        "operation": 9.0,
+        "release": 8.0
+      }
+    },
+    "upload-100": {
+      "samples": 32,
+      "mean": {
+        "exchanges": 5,
+        "hits": 2,
+        "tls_reads": 5,
+        "resets": 0,
+        "exchange_ns": 7103531.53125
+      },
+      "stage_median_us": {
+        "queue": 38.0,
+        "checkout": 6.0,
+        "authorize": 226.0,
+        "stripe": 3.0,
+        "reauthorize": 1.0,
+        "prepare": 62.5,
+        "begin": 179.5,
+        "settings_first_id": 302.5,
+        "insert": 2351.5,
+        "commit": 3844.5,
+        "operation": 9.0,
+        "release": 9.0
+      }
+    }
+  }
+}

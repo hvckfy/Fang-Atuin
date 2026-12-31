@@ -12,6 +12,7 @@ from statistics import median
 # HTTP operations per trial across four streams.
 CASES = {("upload", 1): 2048, ("upload", 10): 512, ("upload", 100): 128,
          ("download", 0): 2048, ("mixed", 1): 2048}
+LONG_CASES = {("upload", 1): 4096, ("upload", 10): 1024, ("upload", 100): 1024}
 TARGETS = ("upstream", "original-strict", "candidate-strict", "original-scoped", "candidate-scoped")
 BLOCKS = range(3)
 METRICS = ("rps", "records_per_second", "p50_ms", "p95_ms", "p99_ms", "p999_ms",
@@ -37,16 +38,16 @@ def number(value, where):
     return value
 
 
-def load_trials(source):
+def load_trials(source, cases):
     rows = read(source / "results.json")
-    expected = set(product(CASES, TARGETS, BLOCKS))
+    expected = set(product(cases, TARGETS, BLOCKS))
     trials = {}
     for row in rows:
         case = row["mode"], row["batch_size"]
         key = case, row["target"], row["pair"]
         if key not in expected or key in trials:
             raise ValueError(f"Unexpected or duplicate trial {key}")
-        count = CASES[case]
+        count = cases[case]
         posts = {"upload": count, "download": 0, "mixed": count // 2}[case[0]]
         uploaded = posts * case[1]
         if (row["operations"], row["posts"], row["uploaded_records"], row["errors"]) != (count, posts, uploaded, 0):
@@ -63,7 +64,7 @@ def load_trials(source):
             raise ValueError(f"Inconsistent measurements in trial {key}")
         trials[key] = row
     if trials.keys() != expected:
-        raise ValueError(f"Expected 75 error-free trials, found {len(trials)}")
+        raise ValueError(f"Expected {len(expected)} error-free trials, found {len(trials)}")
     return trials
 
 
@@ -81,12 +82,13 @@ def table(lines, headings, rows, labels=1):
     lines.append("")
 
 
-def comparisons(trials, summary):
+def comparisons(trials, summary, cases):
     total = sum(row["operations"] for row in trials.values())
     lines = ["# PostgreSQL upload comparison", "",
-             f"All 75 trials completed with zero errors across {total:,} HTTP operations. "
+             f"All {len(trials)} trials completed with zero errors across {total:,} HTTP operations. "
              "Four streams shared the same workload definition across all five targets. "
-             "Download reads 100 records. Mixed alternates that read with a one-record upload.", "",
+             + ("Longer control for the three upload sizes." if cases == LONG_CASES else
+                "Download reads 100 records. Mixed alternates that read with a one-record upload."), "",
              "![Median HTTP requests per second by workload](throughput.svg)", "",
              "## Paired candidate changes", "",
              "Each cell is the median of three changes computed within the same block and workload "
@@ -96,7 +98,7 @@ def comparisons(trials, summary):
              "Three blocks cannot establish a stable small difference. "
              "Run order, storage and scheduling can affect these short trials.", ""]
     rows = []
-    for case, writer in product(CASES, ("strict", "scoped")):
+    for case, writer in product(cases, ("strict", "scoped")):
         deltas = [change(trials, case, f"candidate-{writer}", base, field)
                   for base in (f"original-{writer}", "upstream")
                   for field in ("rps", "p99_ms", "cpu_us_per_op")]
@@ -110,7 +112,7 @@ def comparisons(trials, summary):
               "Latency is in ms and CPU in µs per HTTP operation. RSS is sampled every 5 ms in MiB. "
               "Short trials limit CPU tick and RSS precision. Generator load is in CPU cores. "
               "With 512 or 128 requests the nearest-rank p99.9 equals the maximum.", ""]
-    for case, count in CASES.items():
+    for case, count in cases.items():
         lines += [f"### {label(case)} · {count:,} requests per trial", ""]
         rates, resources = [], []
         for target in TARGETS:
@@ -181,7 +183,7 @@ def diagnostics(lines, source):
                   "Insert µs", "Commit µs", "Release µs"], rows, 2)
 
 
-def wal(lines, source, trials):
+def wal(lines, source, trials, cases):
     lines += ["## Cluster-wide WAL observations", ""]
     if not all(row.get("wal") for row in trials.values()):
         lines += ["A complete set of WAL observations was unavailable.", ""]
@@ -199,17 +201,17 @@ def wal(lines, source, trials):
     else:
         lines += ["WAL timing omitted because track_wal_io_timing was off or unknown.", ""]
     rows = []
-    for case, target in product(CASES, TARGETS):
+    for case, target in product(cases, TARGETS):
         values = []
         for key, _ in fields:
             delta = median(number(trials[case, target, i]["wal"][key], key) for i in BLOCKS)
-            rate = delta * (1000 if key.endswith("_ms") else 1) / CASES[case]
+            rate = delta * (1000 if key.endswith("_ms") else 1) / cases[case]
             values.append(f"{rate:,.1f}" if key.endswith("_bytes") else f"{rate:,.4f}")
         rows.append([label(case), name(target), *values])
     table(lines, ["Workload", "Target"] + [title for _, title in fields], rows, 2)
 
 
-def chart(summary):
+def chart(summary, cases):
     svg = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="340" viewBox="0 0 1060 340" '
         'role="img" aria-labelledby="title description">',
@@ -222,8 +224,10 @@ def chart(summary):
         '<text x="20" y="61" fill="#475569">Median of three trials · Higher is better · '
         'Compare bars within each column · Upload sizes are records per request</text>',
     ]
-    for col, case in enumerate(CASES):
-        x = 178 + 175 * col
+    for col, case in enumerate(cases):
+        step = 875 // len(cases)
+        x = 178 + step * col
+        width = step - 81
         svg.append(f'<text x="{x}" y="99" font-weight="600">{label(case)}</text>')
         largest = max(summary[case, t]["rps"] for t in TARGETS)
         for i, target in enumerate(TARGETS):
@@ -236,10 +240,10 @@ def chart(summary):
                 if i in (1, 3):
                     svg.append(f'<path d="M20 {y-22}H1040" stroke="#dbe3eb"/>')
                 svg.append(f'<text x="20" y="{y+5}">{name(target)}</text>')
-            svg.append(f'<rect x="{x}" y="{y-7}" width="94" height="14" rx="2" fill="#edf1f6"/>')
-            svg.append(f'<rect x="{x}" y="{y-7}" width="{94*rps/largest:.2f}" height="14" '
+            svg.append(f'<rect x="{x}" y="{y-7}" width="{width}" height="14" rx="2" fill="#edf1f6"/>')
+            svg.append(f'<rect x="{x}" y="{y-7}" width="{width*rps/largest:.2f}" height="14" '
                        f'rx="2" fill="{color}"/>')
-            svg.append(f'<text x="{x+160}" y="{y+5}" text-anchor="end">{rps:,.1f}</text></g>')
+            svg.append(f'<text x="{x+width+66}" y="{y+5}" text-anchor="end">{rps:,.1f}</text></g>')
     return "\n".join(svg + ["</g></svg>", ""])
 
 
@@ -247,18 +251,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="directory with batches.py JSON files")
     parser.add_argument("output", type=Path, help="directory for generated reports")
+    parser.add_argument("--long", action="store_true", help="use the separate long upload control")
     args = parser.parse_args()
     try:
-        trials = load_trials(args.source)
+        cases = LONG_CASES if args.long else CASES
+        trials = load_trials(args.source, cases)
         summary = {(case, target): {field: median(trials[case, target, i][field] for i in BLOCKS)
-                                   for field in METRICS} for case, target in product(CASES, TARGETS)}
-        lines = comparisons(trials, summary)
-        first_requests(lines, args.source, trials)
-        diagnostics(lines, args.source)
-        wal(lines, args.source, trials)
+                                   for field in METRICS} for case, target in product(cases, TARGETS)}
+        lines = comparisons(trials, summary, cases)
+        if not args.long:
+            first_requests(lines, args.source, trials)
+            diagnostics(lines, args.source)
+        wal(lines, args.source, trials, cases)
         args.output.mkdir(parents=True, exist_ok=True)
         (args.output / "tables.md").write_text("\n".join(lines), encoding="utf-8")
-        (args.output / "throughput.svg").write_text(chart(summary), encoding="utf-8")
+        (args.output / "throughput.svg").write_text(chart(summary, cases), encoding="utf-8")
     except (OSError, KeyError, TypeError, ValueError, OverflowError, zipfile.BadZipFile) as error:
         parser.error(f"Cannot render comparison ({error})")
 

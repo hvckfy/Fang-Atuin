@@ -1,5 +1,8 @@
 # PostgreSQL sync profile
 
+[Upload batch comparison](../benchmarks/postgres-upload/README.md) against
+0.0.2 and Atuin 18.29.0 with the same Fang dependency in both application builds.
+
 [Comparison with Atuin 18.29.0](../benchmarks/atuin-18.29.0-separate-machine/README.md)
 on a separate machine, for the release build and both writers
 
@@ -134,14 +137,15 @@ FANG_ATUIN_TRACE_STAGES=1 enables opt-in microsecond intervals, including
 queue, checkout, upload phases and release. `/api/v0/me`,
 logout, uploads and store reset also report authorization and stripe wait.
 The last operation interval excludes any separately reported upload phases.
-Counters cover the lease up to release, so they exclude its strict reset.
+In this earlier experiment the counters stopped before the strict reset.
+The [current diagnostic](../benchmarks/postgres-upload/tables.md#serial-driver-diagnostics)
+includes release.
 Tracing affects timings and must remain off for the paired comparison.
 
-A normal one-row insert folds the ID check into transaction setup.
-Larger uploads check remaining IDs in one bound query, batch the inserts
-and recheck skipped IDs. The 100-row fixture seed is outside the timer.
-The comparison times single-record uploads. Do not extrapolate one to the
-other or attribute a combined result to an individual change.
+That version folded the first ID check into transaction setup. Larger
+uploads checked remaining IDs separately before batching inserts and
+rechecking skipped IDs. That experiment timed single-record uploads only.
+The [batch comparison](#upload-batches) measures all three upload sizes.
 
 ### Fang 64b34403 repeat
 
@@ -212,10 +216,30 @@ rows (`[]`), a missing session (403) and unreadable rows (500). If it finds
 matching rows, for example from a concurrent upload, the service reads again
 and answers 500 after three attempts.
 
-An upload with FANG_ATUIN_SCOPED_INSERTS=1 repeats the session check in the
-first statement of its transaction, next to the settings and record ID
-checks. It compares the account with the one it locked and rolls back on a
-difference. The strict default still sends a separate statement.
+### Upload batches
+
+Both writers look up a live session before locking the account. For every
+nonempty upload the first query after BEGIN checks that the session still
+belongs to the locked account, verifies the settings and checks all internal
+IDs. PostgreSQL receives one binary UUID or a bound UUID array. Empty batches
+repeat the session lookup under the lock and skip BEGIN. The strict writer
+still applies local settings and resets the lease. The optional scoped
+writer checks the dedicated role defaults.
+
+The application decodes these rows in the driver callback. A refusal is
+reported only after validating the result shape, command and transaction
+state. Skipped inserts require a second collision probe. Every accepted
+nonempty batch waits for COMMIT, including a batch of duplicates. There is
+no automatic replay after a lost commit reply.
+
+The [batch launcher](../fixtures/upstream-client-reference/batches.py)
+uses the disposable setup described below with `--compare --batches`,
+`bazel-bin/original` at 0.0.2, and the candidate in `bazel-bin/fang_atuin`.
+It truncates the dedicated fixture between targets. Only use a fresh
+loopback database. One account per stream receives 100 encrypted records.
+Before timing a write workload, each stream resubmits a prefix of those
+records at the measured batch size. The timed requests use fresh series.
+Trace-enabled serial diagnostics run separately after all 75 trials.
 
 ### Release build
 
