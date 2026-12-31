@@ -1,7 +1,7 @@
 {
-  "scope": "stage3-fang-d5c91a7e-v1",
-  "base": "82c82e825d4c5e6a03d14533414e82b9d0c8f8cd",
-  "codec_tree": "705ea0408460e771df3cd78f2b534e77079f34a1",
+  "scope": "stage3-upload-ff71dfba-v1",
+  "base": "ff71dfbabeee77678aabcd19f46c9eccc617bb0a",
+  "codec_tree": "727fad76dc31db90ef8402bf5ebc1f0b6ada99fd",
   "fang": "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
   "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
   "bazel": "9.3.1",
@@ -19,7 +19,7 @@
   },
   "status_sql": {
     "path": "packages/atuin-postgres-records/src/lib.rt",
-    "blob": "21f4cb307560967dbaeacc31e28063ccc5107154",
+    "blob": "d0c24357a3b15ce6de99e1a6d4681c3e51e25dd1",
     "literal": "SELECT user_id, pg_catalog.uuid_send(host) AS host, tag, MAX(idx) AS idx FROM public.store WHERE user_id = $1 GROUP BY user_id, host, tag ORDER BY pg_catalog.uuid_send(host), tag COLLATE pg_catalog.\"C\" LIMIT $2",
     "sha256": "ba7b06f634c10a06cb585d5aef95cbbf71288511cf247d8f5418fea1fb7ed90e",
     "git": "914453ad4be427acd96829624fc220c4dd77034c",

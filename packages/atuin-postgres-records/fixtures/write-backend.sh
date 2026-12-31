@@ -76,6 +76,8 @@ INSERT INTO sync_private.sessions(digest,user_id)
 SELECT pg_catalog.decode(pg_catalog.repeat(pg_catalog.to_hex(n),32),'hex'),n FROM unnest(ARRAY[166,177]) AS n;
 SQL
 "$fixture" sessions
+test "$(sql -Atc "SELECT count(*) FROM public.store WHERE user_id=166 AND data='strict session'")" = 4
+test "$(sql -Atc "SELECT count(*) FROM public.store WHERE user_id<>166 AND data='strict session'")" = 0
 test "$(sql -Atc "SELECT count(*) FROM public.store WHERE user_id=166 AND data='session'")" = 4
 test "$(sql -Atc "SELECT count(*) FROM public.store WHERE user_id=177 AND data='session'")" = 0
 sql <<'SQL'

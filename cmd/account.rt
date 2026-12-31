@@ -45,15 +45,17 @@ fn trace(stage:&'static str){
     }
 }
 
+fn query_error(error:fang_postgres::Error)->Reason{
+    trace(match error{
+        fang_postgres::Error::Database(code) if code==*b"42501"=>"denied",
+        fang_postgres::Error::Database(_)=>"sql",
+        _=>"transport",
+    });
+    Reason::DatabaseError
+}
+
 fn query(db:&mut Db<'_>,sql:&str,args:&[P<'_>])->Result<QueryResult,Reason>{
-    db.query(sql,args).map_err(|e|{
-        trace(match e{
-            fang_postgres::Error::Database(code) if code==*b"42501"=>"denied",
-            fang_postgres::Error::Database(_)=>"sql",
-            _=>"transport",
-        });
-        Reason::DatabaseError
-    })
+    db.query(sql,args).map_err(query_error)
 }
 
 // Give the session back after an answer or a refusal, after rolling back an
@@ -83,8 +85,8 @@ fn id(result:QueryResult,missing:Reason)->Result<i64,Reason>{
 // Only the single sync principal uses this pool. Unlisted operations
 // force strict reset. Cache statements only, never the result.
 const LOOKUP:&str="SELECT id FROM public.users WHERE username::text=$1 LIMIT 2";
-const AUTHORIZE:&str="SELECT user_id FROM sync_private.sessions WHERE digest=$1
-        AND issued_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP";
+const AUTHORIZE:&str="SELECT user_id FROM sync_private.sessions WHERE digest OPERATOR(pg_catalog.=) $1
+        AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP";
 const VERIFIER:&str="SELECT password::text FROM public.users WHERE id=$1";
 const USERNAME:&str="SELECT username::text FROM public.users WHERE id=$1";
 pub(super) const READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
@@ -95,13 +97,14 @@ pub(super) const READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
 // The exact read/write BEGIN is shared by uploads and store reset.
 // Start the latter with an unregistered authorization query so its DELETE
 // always gets a strict lease. The digest column is the primary key.
-const RESET_AUTH:&str="SELECT user_id FROM sync_private.sessions WHERE digest=$1
-        AND issued_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP LIMIT 2";
+const RESET_AUTH:&str="SELECT user_id FROM sync_private.sessions WHERE digest OPERATOR(pg_catalog.=) $1
+        AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP LIMIT 2";
 pub(super) const SCOPED_READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
     atuin_postgres_records::SESSION_EMPTY_STATUS_SQL,atuin_postgres_records::SESSION_EMPTY_PAGE_SQL,
     atuin_postgres_records::SESSION_STATUS_SQL,
     atuin_postgres_records::SESSION_PAGE_SQL,
-    atuin_postgres_records::SCOPED_FIRST_ID_SQL,atuin_postgres_records::COLLISION_SQL,
+    atuin_postgres_records::SCOPED_FIRST_ID_SQL,atuin_postgres_records::SCOPED_BATCH_SQL,
+    atuin_postgres_records::COLLISION_SQL,
     atuin_postgres_records::GROUP_IDS_SQL];
 pub(super) const INSERTS:&[&str]=&[atuin_postgres_records::INSERT_SQL];
 
@@ -142,8 +145,26 @@ fn lookup(db:&mut Db<'_>,name:&str)->Result<i64,Reason>{
 }
 
 fn authorize(db:&mut Db<'_>,digest:&[u8])->Result<i64,Reason>{
-    id(query(db,AUTHORIZE,
-        &[P::Bytes(digest)])?,Reason::SessionNotFound)
+    // Keep only the account number. Decide after the command tag and
+    // ReadyForQuery, even if an unexpected row arrives.
+    let before=db.transaction_status();
+    let mut rows=0;
+    let mut owner=None;
+    let result=db.query_each(AUTHORIZE,&[P::Bytes(digest)],WAIT,|_,fields|{
+        rows+=1;
+        if let [fang_postgres::FieldRef::I64(id)]=fields {
+            if *id>0 {owner=Some(*id);}
+        }
+        Ok(())
+    }).map_err(query_error)?;
+    if before.is_none() || db.transaction_status()!=before || !result.rows.is_empty()
+        || result.columns.len()!=1 || result.columns[0].name.as_slice()!=b"user_id"
+        || result.columns[0].oid!=20 {return Err(Reason::DatabaseError);}
+    match rows {
+        0 if result.command.as_slice()==b"SELECT 0"=>Err(Reason::SessionNotFound),
+        1 if result.command.as_slice()==b"SELECT 1"=>owner.ok_or(Reason::DatabaseError),
+        _=>Err(Reason::DatabaseError),
+    }
 }
 
 fn verifier(db:&mut Db<'_>,user:i64)->Result<Secret,Reason>{
@@ -318,9 +339,9 @@ fn locked(service:&Service,db:&mut Db<'_>,job:&mut Job)->Result<Vec<u8>,Reason>{
     job.stages.mark("authorize");
     let _guard=service.locks[(user%64) as usize].lock().unwrap();
     job.stages.mark("stripe");
-    // The first statement of a scoped upload makes the same check. An empty
-    // upload has no transaction.
-    let inside=service.scoped && job.records.as_ref().map_or(false,|rows|!rows.is_empty());
+    // Both writers recheck the session after taking the stripe, in the
+    // first query of the transaction. Empty uploads never start one.
+    let inside=matches!(job.route,Route::Upload) && job.records.as_ref().map_or(false,|rows|!rows.is_empty());
     if !inside && authorize(db,job.digest()?)?!=user{return Err(Reason::SessionNotFound);}
     job.stages.mark("reauthorize");
     if job.sender.is_cancelled(){return Err(Reason::DatabaseError);}

@@ -30,14 +30,12 @@ FORGE="tests/negative_forge.rt"
 POLICY="src/policy.rt"
 PIN="3237c1496bb7566637d2bacf51c67d8c984d4e56"
 FANG_PIN="d5c91a7e747cf04868068aad6b9d94c40efdba9e"
-BASE="82c82e825d4c5e6a03d14533414e82b9d0c8f8cd"
+BASE="ff71dfbabeee77678aabcd19f46c9eccc617bb0a"
 # All other entries, paths and modes must match the reviewed base.
 CODEC_DELTA={
-    "MODULE.bazel":("ccd3219dea961cdf49ba847620edb460e906a8fc","c950d1171a7525045b0e99418711aac575d7471a"),
-    "README.md":("c8e46e6a208e300a7f0a4f6aeea7e3aaf407b4b9","851ec5411f88f9d499d0a5da3580f98c7a4425b8"),
-    "fixtures/check-native-query-evidence.py":("894d7a7874b726c8d2c315ae34481564b9094b9a","0fe68a77e5c1209b3647c19a3f8227bde1bf4d02"),
-    "src/lib.rt":("2f7a196d72c7d0aaecc88338ef8f4b186b526b6e","583a2d78eb4663725cef271ae1d8f77172dfe1d9"),
-    "src/tests.rt":("b722af9e7c0da768baa35ba087a63284dbc236b8","aeec46584bceb37604ed487732834b3f6586bb19"),
+    "README.md":("851ec5411f88f9d499d0a5da3580f98c7a4425b8","644afa37c616ef6e890eecd36f6d05b2d6d7e484"),
+    "src/lib.rt":("583a2d78eb4663725cef271ae1d8f77172dfe1d9","063de2ee43b0b1380e27b398a7b5f9e9cfa0d161"),
+    "src/tests.rt":("aeec46584bceb37604ed487732834b3f6586bb19","5a8f99b968bae10876c31728c65af49ce908c0f5"),
 }
 COMPILER="f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 RUNNER_SHA="cc9234934ca299099b11badacbebc1a77a7721613fcb1aeb4ab3246d301c4ec2"

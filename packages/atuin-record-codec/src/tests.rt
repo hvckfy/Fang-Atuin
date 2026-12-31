@@ -53,6 +53,17 @@ fn reject(old: &[u8], new: &[u8], expected: Error) {
 
 #[test]
 fn exact_counter_opaque_alias_and_host_semantics() {
+    // Both spellings of the same UTF-8 bytes must match Fang's decoder.
+    let strings=JsonTree::parse(b"[ \"\", \"a/b\xc3\xa9\", \"a\\/b\\u00e9\", \"a\\\\b\", null ]").unwrap();
+    let fields=strings.root().items().unwrap();
+    assert_eq!(unescaped(fields[0]),Some(b"".as_slice()));
+    assert_eq!(unescaped(fields[1]),Some(b"a/b\xc3\xa9".as_slice()));
+    assert!(unescaped(fields[2]).is_none() && unescaped(fields[3]).is_none());
+    assert!(unescaped(fields[4]).is_none());
+    for value in &fields[..4] {
+        assert_eq!(string(*value,Field::Ciphertext).unwrap(),value.string().unwrap());
+    }
+
     let records=decode(SINGLE,&FixtureUuid).unwrap();
     assert_eq!(records.len(),1);
     let r=&records[0];
@@ -95,6 +106,11 @@ fn duplicate_alias_missing_wrong_type_and_malformed_reject() {
     reject(b"\"version\":",b"\"unknown\":",Error::Field(Field::Version,Kind::Missing));
     reject(b"\"raw\":\"opaque\\n\\\"token\"",b"\"raw\":null",Error::Field(Field::Ciphertext,Kind::WrongType));
     reject(b"\"raw\":\"opaque\\n\\\"token\"",b"\"raw\":\"a\\u0000b\"",Error::Field(Field::Ciphertext,Kind::Invalid));
+    reject(b"opaque\\n\\\"token",b"\xff",Error::Document);
+    reject(b"\"id\":\"00000000-0000-0000-0000-000000000001\"",b"\"id\":null",Error::Field(Field::Id,Kind::WrongType));
+    // Preserve extraction before validation, even when version contains NUL.
+    reject(b"\"version\":\"V99-\\u00e9\",\"tag\":\"Packfile-\\u2603\"",
+        b"\"version\":\"\\u0000\",\"tag\":false",Error::Field(Field::Tag,Kind::WrongType));
     reject(ID1,b"bad",Error::Field(Field::Id,Kind::Invalid));
     reject(ID1,b"00000000-0000-0000-0000-000000000003",Error::Field(Field::Id,Kind::Invalid));
     assert_eq!(decode(b"{}",&FixtureUuid).err(),Some(Error::Document));
@@ -156,6 +172,11 @@ fn parts(idx: i64, data: Vec<u8>, cek: Vec<u8>, version: Vec<u8>, tag: Vec<u8>) 
 
 #[test]
 fn field_budgets_and_output_escaping_are_bounded() {
+    let mut payload=vec![b'a';MAX_DATA_BYTES];
+    let rows=decode(&mutated(b"opaque\\n\\\"token",&payload),&FixtureUuid).unwrap();
+    assert_eq!(rows[0].ciphertext(),payload.as_slice());
+    payload.push(b'a');
+    reject(b"opaque\\n\\\"token",&payload,Error::Field(Field::Ciphertext,Kind::Limit));
     assert!(parts(0,vec![b'a';MAX_DATA_BYTES],vec![b'b';MAX_CEK_BYTES],
         vec![b'c';MAX_LABEL_BYTES],vec![b'd';MAX_LABEL_BYTES]).is_ok());
     assert_eq!(parts(0,vec![b'a';MAX_DATA_BYTES+1],Vec::new(),Vec::new(),Vec::new()).err(),
@@ -189,6 +210,8 @@ fn field_budgets_and_output_escaping_are_bounded() {
 #[test]
 fn fang_uuid_adapter_preserves_all_legacy_spellings_and_exact_bytes() {
     let codec=FangUuidCodec;
+    let escaped=mutated(ID1,b"00000000-0000-0000-0000-00000000000\\u0031");
+    assert!(decode(&escaped,&codec).unwrap()==decode(SINGLE,&codec).unwrap());
     let id=[0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef];
     let canonical=b"01234567-89ab-cdef-0123-456789abcdef";
     assert_eq!(codec.encode(&id),Some(*canonical));

@@ -4,8 +4,10 @@
 mod scoped_observer;
 use scoped_observer::{Observed,Stage,configured,expected,database_error};
 use atuin_postgres_records::{add_records,next_records,series_tails,InternalUuidV7Source,ReadScope,WriteScope,WriteError,
-    prepare_record_write,add_prepared_records_cached,SCOPED_FIRST_ID_SQL,COLLISION_SQL,GROUP_IDS_SQL,INSERT_SQL,
-    add_prepared_records_leased,add_prepared_records_scoped,ScopedWriteTimeout,next_records_scoped,ScopedReadTimeout};
+    prepare_record_write,add_prepared_records_cached,SessionWriter,SCOPED_FIRST_ID_SQL,SCOPED_BATCH_SQL,
+    COLLISION_SQL,GROUP_IDS_SQL,INSERT_SQL,
+    add_prepared_records_session,add_prepared_records_leased,add_prepared_records_scoped,
+    ScopedWriteTimeout,next_records_scoped,ScopedReadTimeout};
 use atuin_record_codec::Record;
 use fang_postgres::{Connection,Pool,TransactionStatus,SessionOperations,CountedSessionOperations};
 use std::time::Duration;
@@ -161,7 +163,135 @@ fn leased_batch_fixture() {
 
 // The service's pool on a role with the service's defaults. The session
 // check and the insert share one transaction, so a refusal stores nothing.
-fn session_fixture() {
+fn session_fixture(scoped:bool) {
+    let wait=Duration::from_secs(5);
+    let reads:&'static [&'static str;4]=Box::leak(Box::new([SCOPED_FIRST_ID_SQL,SCOPED_BATCH_SQL,COLLISION_SQL,GROUP_IDS_SQL]));
+    let inserts:&'static [&'static str;1]=Box::leak(Box::new([INSERT_SQL]));
+    let pool=Pool::loopback_trust(15433,"fang_sync","fang",1,wait).unwrap()
+        .with_controlled_reads(reads,4).unwrap();
+    let pool=if scoped {pool.with_scoped_inserts(inserts).unwrap()} else {pool};
+    let writer=if scoped {SessionWriter::Scoped} else {SessionWriter::Strict};
+    let base=if scoped {30u8} else {40u8};
+    let data=if scoped {b"session".as_slice()} else {b"strict session".as_slice()};
+    let user=WriteScope::from_trusted_user_id(166).unwrap();
+    let timeout=ScopedWriteTimeout::from_millis(5000).unwrap();
+    let stop=AtomicBool::new(false);
+    let mut previous=None;
+    // The expired and future digests belong to 110. Use their real account
+    // so the owner comparison alone cannot make either case pass.
+    for (session,owner,live) in [(166u8,166i64,true),(177,166,false),(201,110,false),
+        (202,110,false),(203,166,false)] {
+        let scope=WriteScope::from_trusted_user_id(owner).unwrap();
+        for count in [0usize,1,3] {
+            let mut rows=Vec::new();
+            let mut ids=Vec::new();
+            for i in 0..count {
+                rows.push(record(99,base as i64+(count+i) as i64,data));
+                ids.push(v7(base+30+(count+i) as u8));
+            }
+            let batch=prepare_record_write(scope,rows,&mut source(ids),&stop).unwrap();
+            let mut lease=pool.checkout(wait).unwrap();
+            if previous.is_some() {assert_eq!(lease.stats(),previous);}
+            if !scoped && live && count==3 {
+                lease.query("SET search_path TO public, pg_catalog",&[]).unwrap();
+                lease.query("SET row_security TO on",&[]).unwrap();
+            }
+            let resets=lease.stats().unwrap().resets;
+            let before=lease.stats().unwrap().exchanges;
+            let mut committed=false;
+            let stage=|label:&'static str|{if label=="commit" {committed=true;}};
+            let result=add_prepared_records_session(&mut lease,batch,&[session;32],writer,timeout,&stop,stage);
+            let expected=if live || count==0 {Ok(count)} else {Err(WriteError::Session)};
+            assert_eq!(result.map(|report|report.inserted()),expected);
+            assert_eq!(committed,live && count>0);
+            let exchanges=if count==0 {0} else if !live {3} else {4};
+            assert_eq!(lease.stats().unwrap().exchanges-before,exchanges);
+            assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+            let stats=lease.release_with_stats().unwrap();
+            assert_eq!(stats.resets,if scoped || count==0 {resets} else {resets+1});
+            previous=Some(stats);
+        }
+    }
+    // The series already exists. Recheck all unused IDs even when the
+    // driver needs two batches to send the inserts.
+    for count in [2usize,100,101,128] {
+        let mut rows=Vec::new();
+        let mut ids=Vec::new();
+        for i in 0..count {
+            rows.push(record(99,base as i64+1,b"retry"));
+            ids.push(v7(100+i as u8));
+        }
+        let batch=prepare_record_write(user,rows,&mut source(ids),&stop).unwrap();
+        let mut lease=pool.checkout(wait).unwrap();
+        assert_eq!(lease.stats(),previous);
+        let before=lease.stats().unwrap().exchanges;
+        let report=add_prepared_records_session(&mut lease,batch,&[166;32],writer,timeout,&stop,|_|{}).unwrap();
+        assert_eq!(report.inserted(),0);
+        assert_eq!(report.duplicates(),count);
+        assert_eq!(lease.stats().unwrap().exchanges-before,if count<=100 {5} else {6});
+        previous=Some(lease.release_with_stats().unwrap());
+    }
+
+    // A duplicate series key must not hide a collision in the last ID.
+    for ids in [vec![v7(base+31)],vec![v7(80),v7(base+31)]] {
+        let mut rows=Vec::new();
+        for _ in &ids {rows.push(record(99,base as i64+1,b"collision"));}
+        let batch=prepare_record_write(user,rows,&mut source(ids),&stop).unwrap();
+        let mut lease=pool.checkout(wait).unwrap();
+        let before=lease.stats().unwrap().exchanges;
+        let result=add_prepared_records_session(&mut lease,batch,&[166;32],writer,timeout,&stop,|stage|{
+            assert_ne!(stage,"insert");
+            assert_ne!(stage,"commit");
+        });
+        assert_eq!(result,Err(WriteError::IdCollision));
+        assert_eq!(lease.stats().unwrap().exchanges-before,3);
+        assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+        drop(lease);
+    }
+
+    // Cancellation after the combined check must prevent both inserts.
+    let batch=prepare_record_write(user,vec![record(99,38,b"cancelled"),record(99,39,b"cancelled")],
+        &mut source(vec![v7(80),v7(81)]),&stop).unwrap();
+    let mut lease=pool.checkout(wait).unwrap();
+    let result=add_prepared_records_session(&mut lease,batch,&[166;32],writer,timeout,&stop,|stage|{
+        if stage=="settings_first_id" {stop.store(true,Ordering::Release);}
+        assert_ne!(stage,"insert");
+        assert_ne!(stage,"commit");
+    });
+    assert_eq!(result,Err(WriteError::Cancelled));
+    assert_eq!(lease.stats().unwrap().exchanges,3);
+    assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+    drop(lease);
+    stop.store(false,Ordering::Release);
+
+    // Cancel after the batch reached the server. One row was a duplicate,
+    // the other was new. The latter must disappear before the slot is reused.
+    let batch=prepare_record_write(user,vec![record(99,base as i64+1,b"duplicate"),record(99,38,b"cancelled")],
+        &mut source(vec![v7(80),v7(81)]),&stop).unwrap();
+    let mut lease=pool.checkout(wait).unwrap();
+    assert_eq!(lease.stats().unwrap().exchanges,0);
+    let stage=|label:&'static str|{
+        assert_ne!(label,"commit");
+        if label=="insert" {stop.store(true,Ordering::Release);}
+    };
+    let result=add_prepared_records_session(&mut lease,batch,&[166;32],writer,timeout,&stop,stage);
+    assert_eq!(result,Err(WriteError::Cancelled));
+    assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+    // The service deliberately discards leases on internal write errors.
+    drop(lease);
+    let mut replacement=pool.checkout(wait).unwrap();
+    assert_eq!(replacement.stats().unwrap().exchanges,0);
+    let result=replacement.query("SELECT count(*) FROM public.store WHERE user_id = 166 AND idx IN (38,39)",&[]).unwrap();
+    assert_eq!(result.rows,vec![vec![fang_postgres::Field::I64(0)]]);
+    let result=replacement.query("SELECT count(*) FROM public.store WHERE user_id = 166 AND data = 'strict session'",&[]).unwrap();
+    assert_eq!(result.rows,vec![vec![fang_postgres::Field::I64(4)]]);
+    let result=replacement.query("SELECT count(*) FROM public.store WHERE user_id <> 166 AND data = 'strict session'",&[]).unwrap();
+    assert_eq!(result.rows,vec![vec![fang_postgres::Field::I64(0)]]);
+    replacement.release().unwrap();
+}
+
+// Existing consumers retain their original prepared read list.
+fn cached_compatibility_fixture() {
     let wait=Duration::from_secs(5);
     let reads:&'static [&'static str;3]=Box::leak(Box::new([SCOPED_FIRST_ID_SQL,COLLISION_SQL,GROUP_IDS_SQL]));
     let inserts:&'static [&'static str;1]=Box::leak(Box::new([INSERT_SQL]));
@@ -170,65 +300,13 @@ fn session_fixture() {
     let user=WriteScope::from_trusted_user_id(166).unwrap();
     let timeout=ScopedWriteTimeout::from_millis(5000).unwrap();
     let stop=AtomicBool::new(false);
-    let mut previous=None;
-    // The account's own, another account's, an expired and an unknown session.
-    for (session,live) in [(166u8,true),(177,false),(201,false),(203,false)] {
-        for count in [0usize,1,3] {
-            let mut rows=Vec::new();
-            let mut ids=Vec::new();
-            for i in 0..count {
-                rows.push(record(99,30+(count+i) as i64,b"session"));
-                ids.push(v7(60+(count+i) as u8));
-            }
-            let batch=prepare_record_write(user,rows,&mut source(ids),&stop).unwrap();
-            let mut lease=pool.checkout(wait).unwrap();
-            if previous.is_some() {assert_eq!(lease.stats(),previous);}
-            let before=lease.stats().unwrap().exchanges;
-            let mut committed=false;
-            let result=add_prepared_records_cached(&mut lease,batch,&[session;32],timeout,&stop,|stage|{
-                if stage=="commit" {committed=true;}
-            });
-            let expected=if live || count==0 {Ok(count)} else {Err(WriteError::Session)};
-            assert_eq!(result.map(|report|report.inserted()),expected);
-            assert_eq!(committed,live && count>0);
-            let exchanges=if count==0 {0} else if !live {3} else if count==1 {4} else {5};
-            assert_eq!(lease.stats().unwrap().exchanges-before,exchanges);
-            assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
-            let stats=lease.release_with_stats().unwrap();
-            assert_eq!(stats.resets,0);
-            previous=Some(stats);
-        }
-    }
-    // A duplicate series key must not hide an internal ID collision.
-    let batch=prepare_record_write(user,vec![record(99,31,b"collision")],&mut source(vec![v7(61)]),&stop).unwrap();
-    let mut lease=pool.checkout(wait).unwrap();
-    assert_eq!(lease.stats(),previous);
-    let result=add_prepared_records_cached(&mut lease,batch,&[166;32],timeout,&stop,|stage|{
-        assert_ne!(stage,"commit");
-    });
-    assert_eq!(result,Err(WriteError::IdCollision));
-    assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
-    drop(lease);
-
-    // Cancel after the batch reached the server. One row was a duplicate,
-    // the other was new. The latter must disappear before the slot is reused.
-    let batch=prepare_record_write(user,vec![record(99,31,b"duplicate"),record(99,38,b"cancelled")],
+    let batch=prepare_record_write(user,vec![record(99,31,b"retry"),record(99,33,b"retry")],
         &mut source(vec![v7(80),v7(81)]),&stop).unwrap();
     let mut lease=pool.checkout(wait).unwrap();
-    assert_eq!(lease.stats().unwrap().exchanges,0);
-    let result=add_prepared_records_cached(&mut lease,batch,&[166;32],timeout,&stop,|stage|{
-        assert_ne!(stage,"commit");
-        if stage=="insert" {stop.store(true,Ordering::Release);}
-    });
-    assert_eq!(result,Err(WriteError::Cancelled));
-    assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
-    // The service deliberately discards leases on internal write errors.
-    drop(lease);
-    let mut replacement=pool.checkout(wait).unwrap();
-    assert_eq!(replacement.stats().unwrap().exchanges,0);
-    let result=replacement.query("SELECT count(*) FROM public.store WHERE user_id = 166 AND idx = 38",&[]).unwrap();
-    assert_eq!(result.rows,vec![vec![fang_postgres::Field::I64(0)]]);
-    replacement.release().unwrap();
+    let report=add_prepared_records_cached(&mut lease,batch,&[166;32],timeout,&stop,|_|{}).unwrap();
+    assert_eq!(report.duplicates(),2);
+    assert_eq!(lease.stats().unwrap().exchanges,6);
+    assert_eq!(lease.release_with_stats().unwrap().resets,0);
 }
 
 fn scoped_fixture(db:&mut Connection) {
@@ -399,7 +477,7 @@ fn main() {
             first_payload(&mut db,read);
         }
         "scoped"=>{scoped_fixture(&mut db);leased_batch_fixture();}
-        "sessions"=>session_fixture(),
+        "sessions"=>{session_fixture(false);session_fixture(true);cached_compatibility_fixture();}
         "scoped-race"=>{scoped_race(&mut db);}
         "after"=>{
             first_payload(&mut db,read);

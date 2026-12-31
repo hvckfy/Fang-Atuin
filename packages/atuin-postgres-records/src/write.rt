@@ -361,6 +361,10 @@ pub(super) fn configure_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWrit
     verify_settings(&settings)
 }
 
+fn valid_settings(iso:&[u8],readonly:&[u8],path:&[u8],rls:&[u8])->bool {
+    iso==b"read committed" && readonly==b"off" && path==b"pg_catalog" && rls==b"off"
+}
+
 fn verify_settings(settings:&QueryResult)->Result<(),WriteError> {
     if settings.command.as_slice()!=b"SELECT 1" || settings.columns.len()!=4
         || !settings.columns.iter().all(|c| c.name.as_slice()==b"current_setting" && c.oid==25) {
@@ -369,8 +373,7 @@ fn verify_settings(settings:&QueryResult)->Result<(),WriteError> {
     match settings.rows.as_slice() {
         [row]=>match row.as_slice() {
             [Field::Text(iso),Field::Text(readonly),Field::Text(path),Field::Text(rls)]
-                if iso.as_slice()==b"read committed" && readonly.as_slice()==b"off"
-                    && path.as_slice()==b"pg_catalog" && rls.as_slice()==b"off"=>Ok(()),
+                if valid_settings(iso,readonly,path,rls)=>Ok(()),
             _=>Err(WriteError::Finish),
         },
         _=>Err(WriteError::Finish),
@@ -472,19 +475,54 @@ pub fn add_prepared_records_scoped<S:CountedSessionOperations>(db:&mut S,
 // if the caller's original row_security would silently filter the lookup.
 // Never register this statement as a controlled read. The lease stays strict.
 const FIRST_ID_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.set_config('search_path','pg_catalog',true) AS current_setting, pg_catalog.set_config('row_security','off',true) AS current_setting, CASE WHEN pg_catalog.row_security_active('public.store'::pg_catalog.regclass) THEN NULL ELSE EXISTS (SELECT 1 FROM public.store WHERE id OPERATOR(pg_catalog.=) $1) END AS present";
+// Strict sync also rechecks the digest after the account lock. The session
+// lookup is subject to the same planning rules as the ID lookup. Reject
+// active row security on either relation as an internal error. Keep this
+// setting-changing statement out of the prepared read list.
+const SESSION_FIRST_ID_SQL:&str="SELECT
+    pg_catalog.current_setting('transaction_isolation'),
+    pg_catalog.current_setting('transaction_read_only'),
+    pg_catalog.set_config('search_path','pg_catalog',true) AS current_setting,
+    pg_catalog.set_config('row_security','off',true) AS current_setting,
+    CASE WHEN pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+           OR pg_catalog.row_security_active('sync_private.sessions'::pg_catalog.regclass)
+         THEN NULL ELSE EXISTS (SELECT 1 FROM public.store WHERE id OPERATOR(pg_catalog.=) $1)
+    END AS present,
+    (SELECT user_id FROM sync_private.sessions WHERE digest OPERATOR(pg_catalog.=) $2
+        AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP
+        AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP) AS session_user_id";
+const SESSION_BATCH_SQL:&str="SELECT
+    pg_catalog.current_setting('transaction_isolation'),
+    pg_catalog.current_setting('transaction_read_only'),
+    pg_catalog.set_config('search_path','pg_catalog',true) AS current_setting,
+    pg_catalog.set_config('row_security','off',true) AS current_setting,
+    CASE WHEN pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+           OR pg_catalog.row_security_active('sync_private.sessions'::pg_catalog.regclass)
+         THEN NULL ELSE EXISTS (SELECT 1 FROM public.store
+             WHERE id OPERATOR(pg_catalog.=) ANY($1::pg_catalog.uuid[]))
+    END AS present,
+    (SELECT user_id FROM sync_private.sessions WHERE digest OPERATOR(pg_catalog.=) $2
+        AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP
+        AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP) AS session_user_id";
 // Opt-in only for an isolated role with these defaults. This registered
 // statement cannot change session state, even outside a transaction. It also
 // returns the account of the live session, or NULL without one.
 pub const SCOPED_FIRST_ID_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security'), CASE WHEN pg_catalog.row_security_active('public.store'::pg_catalog.regclass) THEN NULL ELSE EXISTS (SELECT 1 FROM public.store WHERE id OPERATOR(pg_catalog.=) $1) END AS present, (SELECT user_id FROM sync_private.sessions WHERE digest OPERATOR(pg_catalog.=) $2 AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP) AS session_user_id";
+pub const SCOPED_BATCH_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolation'),
+    pg_catalog.current_setting('transaction_read_only'),
+    pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security'),
+    CASE WHEN pg_catalog.row_security_active('public.store'::pg_catalog.regclass)
+           OR pg_catalog.row_security_active('sync_private.sessions'::pg_catalog.regclass)
+         THEN NULL ELSE EXISTS (SELECT 1 FROM public.store
+             WHERE id OPERATOR(pg_catalog.=) ANY($1::pg_catalog.uuid[]))
+    END AS present,
+    (SELECT user_id FROM sync_private.sessions WHERE digest OPERATOR(pg_catalog.=) $2
+        AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP
+        AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP) AS session_user_id";
 pub const GROUP_IDS_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = ANY($1::pg_catalog.uuid[])) AS present";
 
 // Only generated UUIDs, as one bound parameter. No SQL or user text here.
-fn check_group<S:SessionOperations>(db:&mut S,ids:&[[u8;16]],timeout:ScopedWriteTimeout,
-    cancelled:&AtomicBool)->Result<(),WriteError> {
-    if ids.is_empty() {return Ok(());}
-    if ids.len()==1 {
-        return if collision_scoped(db,&ids[0],timeout,cancelled)? {Err(WriteError::IdCollision)} else {Ok(())};
-    }
+fn id_list(ids:&[[u8;16]])->Vec<u8> {
     let hex=b"0123456789abcdef";
     let mut list=Vec::with_capacity(ids.len()*33+1);
     list.push(b'{');
@@ -496,46 +534,101 @@ fn check_group<S:SessionOperations>(db:&mut S,ids:&[[u8;16]],timeout:ScopedWrite
         }
     }
     list.push(b'}');
+    list
+}
+
+fn check_group<S:SessionOperations>(db:&mut S,ids:&[[u8;16]],timeout:ScopedWriteTimeout,
+    cancelled:&AtomicBool)->Result<(),WriteError> {
+    if ids.is_empty() {return Ok(());}
+    if ids.len()==1 {
+        return if collision_scoped(db,&ids[0],timeout,cancelled)? {Err(WriteError::IdCollision)} else {Ok(())};
+    }
+    let list=id_list(ids);
     let result=query_scoped(db,GROUP_IDS_SQL,&[Parameter::Text(text(&list)?)],timeout,cancelled)?;
     if collision_result(&result)? {return Err(WriteError::IdCollision);}
     Ok(())
 }
 
-fn first_id<S:SessionOperations>(db:&mut S,session:Option<&[u8]>,user:i64,id:[u8;16],
-    timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<(),WriteError> {
-    let mut result=match session {
-        Some(digest)=>query_scoped(db,SCOPED_FIRST_ID_SQL,&[Parameter::Uuid(id),Parameter::Bytes(digest)],timeout,cancelled)?,
-        None=>query_scoped(db,FIRST_ID_SQL,&[Parameter::Uuid(id)],timeout,cancelled)?,
-    };
-    if session.is_some() {
-        match result.columns.pop() {
-            Some(column) if column.name.as_slice()==b"session_user_id" && column.oid==20=>(),
-            _=>return Err(WriteError::UnexpectedResult),
+/// Select the matching pool policy. Scoped requires the audited sync role
+/// and both SCOPED_FIRST_ID_SQL and SCOPED_BATCH_SQL in its read list.
+#[derive(Clone,Copy)]
+pub enum SessionWriter {Strict,Scoped}
+
+enum UploadCheck<'a> {
+    CallerAuthorized,
+    Cached(&'a [u8]),
+    Session(SessionWriter,&'a [u8]),
+}
+
+// Inspect the row while the driver still owns the frame. Only the decision
+// survives. The caller checks the command and transaction before using it.
+fn upload_row(fields:&[fang_postgres::FieldRef<'_>],user:i64,session:bool)->Result<(),WriteError> {
+    use fang_postgres::FieldRef as F;
+    let [F::Text(iso),F::Text(readonly),F::Text(path),F::Text(rls),F::Bool(present),tail @ ..]=fields
+        else {return Err(WriteError::UnexpectedResult);};
+    if !valid_settings(iso,readonly,path,rls) {return Err(WriteError::Finish);}
+    match tail {
+        [] if !session=>(),
+        [F::I64(owner)] if session && *owner>0=>{
+            if *owner!=user {return Err(WriteError::Session);}
         }
-        match result.rows.first_mut().and_then(|row|row.pop()) {
-            Some(Field::I64(owner)) if owner==user=>(),
-            Some(Field::I64(_))|Some(Field::Null)=>return Err(WriteError::Session),
-            _=>return Err(WriteError::UnexpectedResult),
-        }
-    }
-    match result.columns.pop() {
-        Some(column) if column.name.as_slice()==b"present" && column.oid==16=>(),
+        [F::Null] if session=>return Err(WriteError::Session),
         _=>return Err(WriteError::UnexpectedResult),
     }
-    let value=result.rows.first_mut().and_then(|row|row.pop());
-    verify_settings(&result)?;
-    match value {
-        Some(Field::Bool(false))=>Ok(()),
-        Some(Field::Bool(true))=>Err(WriteError::IdCollision),
-        _=>Err(WriteError::UnexpectedResult),
+    if *present {Err(WriteError::IdCollision)} else {Ok(())}
+}
+
+// Return the number of IDs checked in the settings query. Existing library
+// callers can keep their original allowlist and separate remaining-ID query.
+fn check_upload<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,session:UploadCheck<'_>,user:i64,ids:&[[u8;16]],
+    timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<usize,WriteError> {
+    let (sql,digest,checked)=match session {
+        UploadCheck::CallerAuthorized=>(FIRST_ID_SQL,None,1),
+        UploadCheck::Cached(bytes)=>(SCOPED_FIRST_ID_SQL,Some(bytes),1),
+        UploadCheck::Session(SessionWriter::Strict,bytes) if ids.len()>1=>(SESSION_BATCH_SQL,Some(bytes),ids.len()),
+        UploadCheck::Session(SessionWriter::Strict,bytes)=>(SESSION_FIRST_ID_SQL,Some(bytes),1),
+        UploadCheck::Session(SessionWriter::Scoped,bytes) if ids.len()>1=>(SCOPED_BATCH_SQL,Some(bytes),ids.len()),
+        UploadCheck::Session(SessionWriter::Scoped,bytes)=>(SCOPED_FIRST_ID_SQL,Some(bytes),1),
+    };
+    check_cancelled(cancelled)?;
+    let list;
+    let key=if checked>1 {
+        list=id_list(ids);
+        Parameter::Text(text(&list)?)
+    } else {Parameter::Uuid(ids[0])};
+    let mut decision=None;
+    let mut rows=0;
+    let visit=|_:&[fang_postgres::Column],fields:&[fang_postgres::FieldRef<'_>]|{
+        rows+=1;
+        decision=Some(upload_row(fields,user,digest.is_some()));
+        Ok(())
+    };
+    let result=match digest {
+        Some(bytes)=>db.query_each(sql,&[key,Parameter::Bytes(bytes)],timeout.duration,visit),
+        None=>db.query_each(sql,&[key],timeout.duration,visit),
+    }.map_err(|_|WriteError::Backend)?;
+    // A recoverable refusal requires a well-formed response and a live
+    // transaction. Drain through ReadyForQuery even on the refusal path.
+    if db.transaction_status()!=Some(TransactionStatus::InTransaction)
+        || rows!=1 || !result.rows.is_empty() || result.command.as_slice()!=b"SELECT 1" {
+        return Err(WriteError::Finish);
     }
+    let columns=&result.columns;
+    if columns.len()!=5+digest.is_some() as usize
+        || !columns[..4].iter().all(|c| c.name.as_slice()==b"current_setting" && c.oid==25)
+        || columns[4].name.as_slice()!=b"present" || columns[4].oid!=16
+        || (digest.is_some() && (columns[5].name.as_slice()!=b"session_user_id" || columns[5].oid!=20)) {
+        return Err(WriteError::UnexpectedResult);
+    }
+    decision.ok_or(WriteError::UnexpectedResult)??;
+    Ok(checked)
 }
 
 fn batch_inside<T:Transport+Send+'static,F:FnMut(&'static str)>(db:&mut SessionLease<'_,T>,
-    session:Option<&[u8]>,batch:&PreparedRecordWrite,timeout:ScopedWriteTimeout,cancelled:&AtomicBool,
+    session:UploadCheck<'_>,batch:&PreparedRecordWrite,timeout:ScopedWriteTimeout,cancelled:&AtomicBool,
     stage:&mut F)->Result<WriteReport,WriteError> {
     let ids=&batch.ids;
-    first_id(db,session,batch.scope.user_id,ids[0],timeout,cancelled)?;
+    let checked=check_upload(db,session,batch.scope.user_id,ids,timeout,cancelled)?;
     stage("settings_first_id");
     if ids.len()==1 {
         let added=insert_checked(db,batch.scope,&ids[0],&batch.records[0],timeout,cancelled)?;
@@ -544,8 +637,10 @@ fn batch_inside<T:Transport+Send+'static,F:FnMut(&'static str)>(db:&mut SessionL
         if !policy::write_partition(1,report.inserted,report.duplicates) {return Err(WriteError::UnexpectedResult);}
         return Ok(report);
     }
-    check_group(db,&ids[1..],timeout,cancelled)?;
-    stage("remaining_ids");
+    if checked<ids.len() {
+        check_group(db,&ids[checked..],timeout,cancelled)?;
+        stage("remaining_ids");
+    }
     let mut skipped=Vec::new();
     let mut inserted=0;
     let mut start=0;
@@ -596,7 +691,18 @@ fn batch_inside<T:Transport+Send+'static,F:FnMut(&'static str)>(db:&mut SessionL
 pub fn add_prepared_records_leased<T:Transport+Send+'static,F:FnMut(&'static str)>(
     db:&mut SessionLease<'_,T>,batch:PreparedRecordWrite,timeout:ScopedWriteTimeout,
     cancelled:&AtomicBool,stage:F)->Result<WriteReport,WriteError> {
-    submit(db,batch,timeout,cancelled,stage,None)
+    submit(db,batch,timeout,cancelled,stage,UploadCheck::CallerAuthorized)
+}
+
+/// Sync upload. Hold the account lock through this call. A nonempty
+/// batch revalidates the live session, account and all IDs in one query
+/// before insertion. Empty uploads require separate authorization by the
+/// caller. Release after a synchronized session refusal and discard the
+/// lease after any internal error. Never replay CommitUnknown.
+pub fn add_prepared_records_session<T:Transport+Send+'static,F:FnMut(&'static str)>(
+    db:&mut SessionLease<'_,T>,batch:PreparedRecordWrite,digest:&[u8],writer:SessionWriter,timeout:ScopedWriteTimeout,
+    cancelled:&AtomicBool,stage:F)->Result<WriteReport,WriteError> {
+    submit(db,batch,timeout,cancelled,stage,UploadCheck::Session(writer,digest))
 }
 
 /// Use only with a dedicated, audited scoped pool. Verify the same settings
@@ -608,12 +714,12 @@ pub fn add_prepared_records_leased<T:Transport+Send+'static,F:FnMut(&'static str
 pub fn add_prepared_records_cached<T:Transport+Send+'static,F:FnMut(&'static str)>(
     db:&mut SessionLease<'_,T>,batch:PreparedRecordWrite,digest:&[u8],timeout:ScopedWriteTimeout,
     cancelled:&AtomicBool,stage:F)->Result<WriteReport,WriteError> {
-    submit(db,batch,timeout,cancelled,stage,Some(digest))
+    submit(db,batch,timeout,cancelled,stage,UploadCheck::Cached(digest))
 }
 
 fn submit<T:Transport+Send+'static,F:FnMut(&'static str)>(
     db:&mut SessionLease<'_,T>,batch:PreparedRecordWrite,timeout:ScopedWriteTimeout,
-    cancelled:&AtomicBool,mut stage:F,session:Option<&[u8]>)->Result<WriteReport,WriteError> {
+    cancelled:&AtomicBool,mut stage:F,session:UploadCheck<'_>)->Result<WriteReport,WriteError> {
     let empty=batch.records.is_empty();
     let report=prepared_batch(db,batch,timeout,cancelled,|db,batch|{
         stage("begin");

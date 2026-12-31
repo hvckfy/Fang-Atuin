@@ -255,6 +255,28 @@ claimed.
 
 `CONTROLLED_PAGE_SQL` and `CONTROLLED_STATUS_SQL` were the first single-statement readers of the unified server. The [session statements](#session-statements) replace them. Both required an idle single-principal lease and rejected active RLS. A bounded CTE supplied page metadata and rows from the same statement snapshot. The session statements are compared with the [existing readers](#stage-3-leased-pages) on disposable PostgreSQL, including denial, overflow and lease reuse across tenants. See [Stage 3](../../docs/STAGE3.md#session-checks-inside-the-statements).
 
+### Session-bound sync upload
+
+The service calls `add_prepared_records_session` with the live session
+digest and the account it locked. The caller must authorize an empty
+upload separately because the adapter returns immediately for zero rows.
+For nonempty uploads choose the writer matching the pool configuration.
+
+| Writer | Required configuration | First query after BEGIN |
+|---|---|---|
+| `SessionWriter::Strict` | Ordinary strict write lease | Set local search path and row security, verify settings, session and IDs |
+| `SessionWriter::Scoped` | Dedicated audited role and scoped inserts | Verify the role defaults, session and IDs without changing settings |
+
+Register `SCOPED_FIRST_ID_SQL`, `SCOPED_BATCH_SQL`, `COLLISION_SQL` and
+`GROUP_IDS_SQL` as scoped reads and only `INSERT_SQL` for inserts.
+The lease must be idle at entry. All IDs are checked before the first
+insert. Any skipped IDs are checked again before commit. Handle
+`WriteError::Session` only after successful rollback. Discard the lease
+on internal failure, including uncertain commit. The
+[fixture](tests/write_backend.rt) checks refusal, expiry, future sessions,
+duplicate batches through 128 records, rollback, cancellation and reset
+counts. The service admits up to 100 records.
+
 ### Strict sync lease upload
 
 Use `add_prepared_records_leased` only on the pinned store schema.

@@ -5,18 +5,11 @@ use atuin_postgres_records as pg;
 use atuin_record_codec::{self as codec, RecordDocumentLimit, StatusTail};
 use std::time::UNIX_EPOCH;
 
-// Keep Atuin's per-record clock sample. Fang validates the entire batch
-// before one provider call and returns UUIDs in the same order.
-fn upload_ids(count:usize)->Result<Vec<fang_uuid::Uuid>,Reason>{
+fn timestamp_ms()->Result<u64,Reason>{
     let error=Reason::DatabaseError;
-    let mut times=[0u64;pg::MAX_WRITE_RECORDS];
-    let stamps=times.get_mut(..count).ok_or(error)?;
-    for stamp in stamps.iter_mut(){
-        let millis=UNIX_EPOCH.try_elapsed().map_err(|_|error)?.as_millis();
-        if millis>u64::MAX as u128{return Err(error);}
-        *stamp=millis as u64;
-    }
-    fang_uuid_random::generate_batch_at(stamps).map_err(|_|error)
+    let millis=UNIX_EPOCH.try_elapsed().map_err(|_|error)?.as_millis();
+    if millis>u64::MAX as u128{return Err(error);}
+    Ok(millis as u64)
 }
 
 // The record package still rejects malformed and duplicate internal IDs
@@ -28,6 +21,24 @@ impl pg::InternalUuidV7Source for Ids<'_> {
         self.0=&self.0[1..];
         Some(id.into_bytes())
     }
+}
+
+// Sample the clock once per row. The single-record path avoids both
+// temporary vectors in Fang's batch generator. A larger batch still uses
+// one provider call and preserves order. Empty uploads need no entropy.
+fn prepare(scope:pg::WriteScope,records:Vec<codec::Record>,cancelled:&AtomicBool)
+    ->Result<pg::PreparedRecordWrite,Reason>{
+    let error=Reason::DatabaseError;
+    if cancelled.load(std::sync::atomic::Ordering::Acquire){return Err(error);}
+    if records.len()==1 {
+        let id=fang_uuid_random::generate_at(timestamp_ms()?).map_err(|_|error)?;
+        return pg::prepare_record_write(scope,records,&mut Ids(&[id]),cancelled).map_err(|_|error);
+    }
+    let mut times=[0u64;pg::MAX_WRITE_RECORDS];
+    let stamps=times.get_mut(..records.len()).ok_or(error)?;
+    for stamp in stamps.iter_mut(){*stamp=timestamp_ms()?;}
+    let ids=fang_uuid_random::generate_batch_at(stamps).map_err(|_|error)?;
+    pg::prepare_record_write(scope,records,&mut Ids(&ids),cancelled).map_err(|_|error)
 }
 
 // The statement itself checks the session, so a read takes neither a second
@@ -68,9 +79,8 @@ pub(super) fn handle(db:&mut Db<'_>,user:i64,job:&mut Job,scoped:bool)->Result<V
         Route::Upload=>{
             let scope=pg::WriteScope::from_trusted_user_id(user).map_err(|_|error)?;
             let records=job.records.take().ok_or(error)?;
-            let ids=upload_ids(records.len())?;
-            let batch=pg::prepare_record_write(scope,records,&mut Ids(&ids),&cancelled).map_err(|_|error)?;
-            drop(ids);
+            let batch=prepare(scope,records,&cancelled)?;
+            if job.sender.is_cancelled(){return Err(error);}
             // As in scoped_upload_response, reserve the fixed success response
             // before mutation. Nothing after an acknowledged commit can retry.
             let _response=fang::Response::new(Status::Ok,Vec::new()).ok_or(error)?;
@@ -84,11 +94,9 @@ pub(super) fn handle(db:&mut Db<'_>,user:i64,job:&mut Job,scoped:bool)->Result<V
                     cancelled.store(true,std::sync::atomic::Ordering::Release);
                 }
             };
-            if scoped {
-                pg::add_prepared_records_cached(db,batch,digest,wt,&cancelled,stage)
-            } else {
-                pg::add_prepared_records_leased(db,batch,wt,&cancelled,stage)
-            }.map_err(|e|if e==pg::WriteError::Session {Reason::SessionNotFound} else {error})?;
+            let writer=if scoped {pg::SessionWriter::Scoped} else {pg::SessionWriter::Strict};
+            pg::add_prepared_records_session(db,batch,digest,writer,wt,&cancelled,stage)
+                .map_err(|e|if e==pg::WriteError::Session {Reason::SessionNotFound} else {error})?;
             Ok(Vec::new())
         }
         _=>Err(error),
