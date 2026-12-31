@@ -1,5 +1,7 @@
 #![dialect(Rust)]
 
+use fang_postgres_secure::readiness::{Expectations,TlsEvidence,probe};
+
 use fang::{ConcurrentConfig, ServerConfig};
 use std::io;
 use std::sync::atomic::AtomicBool;
@@ -119,30 +121,21 @@ use fang_api_auth::{LegacyCliTokenKey,LegacyCliToken};
 use fang_postgres::SessionLease;
 use fang_postgres_secure::{Config,Pool,SecureTransport};
 use fang_password::PasswordGate;
+use fang_secrets::{Length,Newline,Secret};
 use fang_tls_openssl::cleanse;
-use std::io::Read;
-use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
-use std::sync::{Arc,Condvar,Mutex};
+use fang_workers::{Executor,ExecutorConfig,SubmissionError,Submitter};
+use std::sync::{Arc,Mutex};
 use std::thread;
-use std::collections::VecDeque;
 
 const MAX:usize=1048576;
 const WAIT:Duration=Duration::from_secs(5);
+const MAX_QUEUED:usize=32;
 const CAPS:&[u8]=br#"{"version":"3107083a4e7dff41","capabilities":{"sh.atuin.server/capabilities":{"version":1},"sh.atuin.server/records.page_size":{"version":1,"page_size":100}}}"#;
 type Db<'a>=SessionLease<'a,SecureTransport>;
-struct Secret(Vec<u8>);
-impl Drop for Secret {
-    fn drop(&mut self){cleanse(self.0.as_mut_slice());}
-}
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidInput,"sync profile refused")}
 
 fn secret(path:&str,size:usize)->io::Result<Secret>{
-    let mut file=std::fs::OpenOptions::new().read(true).custom_flags(0o400000|0o4000).open(path)?;
-    let meta=file.metadata()?;
-    if !meta.is_file() || meta.permissions().mode()&0o077!=0 || meta.len()!=size as u64{return Err(invalid());}
-    let mut out=Secret(vec![0u8;size]);
-    file.read_exact(&mut out.0)?;
-    Ok(out)
+    Secret::read_private(path,Length::Exact(size),Newline::Preserve).map_err(|_|invalid())
 }
 
 #[derive(Clone,Copy)]
@@ -163,12 +156,46 @@ impl Stages {
 struct Job {
     stages:Stages,
     route:Route,
-    digest:Secret,
-    body:Secret,
+    digest:Option<Secret>,
+    body:Option<Secret>,
     page:Option<OwnedNextQuery>,
     records:Option<Vec<Record>>,
     sender:CompletionSender,
 }
+impl Job {
+    fn digest(&self)->Result<&[u8],Reason>{
+        Ok(self.digest.as_ref().ok_or(Reason::DatabaseError)?.bytes())
+    }
+
+    fn body(&self)->&[u8]{
+        match &self.body { Some(value)=>value.bytes(),None=>b"" }
+    }
+
+    fn copy_body(&mut self,bytes:&[u8])->Result<(),ApplicationError>{
+        // Empty documents must reach the same route-specific decoder.
+        if !bytes.is_empty(){
+            self.body=Some(Secret::copy_from(bytes,Length::Exact(bytes.len()))
+                .map_err(|_|ApplicationError::Internal)?);
+        }
+        Ok(())
+    }
+}
+
+// The executor can expire a queued job before invoking its handler. Take
+// ownership exactly once so expiry, rejection and execution cannot all reply.
+struct Pending(Option<Job>);
+impl Pending {
+    fn reject(&mut self)->Result<(),ApplicationError>{
+        if let Some(job)=self.0.take(){
+            if !job.sender.is_cancelled(){return send(job.sender,Status::ServiceUnavailable,b"{}");}
+        }
+        Ok(())
+    }
+}
+impl Drop for Pending {
+    fn drop(&mut self){let _=self.reject();}
+}
+
 struct Service{
     scoped:bool,
     trace:bool,
@@ -176,8 +203,6 @@ struct Service{
     key:LegacyCliTokenKey,
     passwords:PasswordGate,
     locks:Vec<Mutex<()>>,
-    queue:Mutex<VecDeque<Job>>,
-    ready:Condvar,
 }
 impl Service {
     fn lease(&self)->Result<Db<'_>,Reason>{
@@ -199,12 +224,18 @@ fn send(mut sender:CompletionSender,status:Status,body:&[u8])->Result<(),Applica
     sender.publish().map(|_|()).map_err(|_|ApplicationError::Internal)
 }
 
+// CompletionSender copies these bytes. Wipe the original even on refusal.
+fn send_copy(sender:CompletionSender,mut body:Vec<u8>)->Result<(),ApplicationError>{
+    let result=send(sender,Status::Ok,&body);
+    cleanse(body.as_mut_slice());
+    result
+}
+
 // Only encrypted pages and indexes use the 1 MiB route cap. The Vec may
 // have grown past the cap during escaping even if its length still fits.
 fn send_page(mut sender:CompletionSender,body:Vec<u8>)->Result<(),ApplicationError>{
     if body.capacity()>MAX {
-        let data=Secret(body);
-        return send(sender,Status::Ok,&data.0);
+        return send_copy(sender,body);
     }
     headers(&mut sender,Status::Ok,true)?;
     if !sender.set_body_owned(body){return Err(ApplicationError::Internal);}
@@ -218,25 +249,15 @@ fn refuse(sender:CompletionSender,reason:Reason)->Result<(),ApplicationError>{
     send(sender,status,&reason.body().map_err(|_|ApplicationError::Internal)?)
 }
 
-fn worker(service:Arc<Service>){
-    loop {
-        let mut job={
-            let mut queue=service.queue.lock().unwrap();
-            while queue.is_empty(){queue=service.ready.wait(queue).unwrap();}
-            queue.pop_front().unwrap()
-        };
-        if job.sender.is_cancelled(){continue;}
-        job.stages.mark("queue");
-        match account::handle(&service,&mut job){
-            Ok(data) if matches!(job.route,Route::Next|Route::Index)=>{
-                let _=send_page(job.sender,data);
-            }
-            Ok(data)=>{
-                let data=Secret(data);
-                let _=send(job.sender,Status::Ok,&data.0);
-            }
-            Err(reason)=>{let _=refuse(job.sender,reason);}
+fn worker(service:&Service,mut job:Job){
+    if job.sender.is_cancelled(){return;}
+    job.stages.mark("queue");
+    match account::handle(service,&mut job){
+        Ok(data) if matches!(job.route,Route::Next|Route::Index)=>{
+            let _=send_page(job.sender,data);
         }
+        Ok(data)=>{let _=send_copy(job.sender,data);}
+        Err(reason)=>{let _=refuse(job.sender,reason);}
     }
 }
 
@@ -246,32 +267,36 @@ fn digest(service:&Service,req:&Request)->Result<Secret,Reason>{
     })?;
     let token=LegacyCliToken::parse_generated(value.as_bytes()).map_err(|_|Reason::SessionNotFound)?;
     let digest=service.key.digest(&token).map_err(|_|Reason::DatabaseError)?;
-    Ok(Secret(digest.as_bytes().to_vec()))
+    Secret::copy_from(digest.as_bytes(),Length::Exact(32)).map_err(|_|Reason::DatabaseError)
 }
 
-fn dispatch(service:&Service,route:Route,req:&Request,sender:CompletionSender)->Result<(),ApplicationError>{
+fn dispatch(service:&Service,queue:&Submitter<Pending>,route:Route,req:&Request,sender:CompletionSender)
+    ->Result<(),ApplicationError>{
     let digest=match route{
         Route::Health=>return send(sender,Status::Ok,fang_atuin_core::HEALTH_BODY),
         Route::Caps=>return send(sender,Status::Ok,CAPS),
-        Route::Register|Route::Login|Route::User=>Secret(Vec::new()),
-        _=>match digest(service,req){Ok(value)=>value,Err(e)=>return refuse(sender,e)},
+        Route::Register|Route::Login|Route::User=>None,
+        _=>match digest(service,req){Ok(value)=>Some(value),Err(e)=>return refuse(sender,e)},
     };
-    let mut job=Job{route,digest,stages:Stages(None),body:Secret(Vec::new()),page:None,records:None,sender};
+    let mut job=Job{route,digest,stages:Stages(None),body:None,page:None,records:None,sender};
     match route{
         Route::User=>{
             let name=req.param(b"name").ok_or(ApplicationError::BadRequest)?;
             if name.len()>128{return refuse(job.sender,Reason::UserNotFound);}
-            job.body=Secret(name.to_vec());
+            job.copy_body(name)?;
         }
         Route::Register|Route::Login|Route::Change|Route::Delete=>{
             if req.body().len()>atuin_auth_codec::MAX_DOCUMENT_BYTES{
                 return send(job.sender,Status::BadRequest,b"{}");
             }
-            let types=req.header_values(b"content-type");
-            if types.len()!=1 || !types[0].split(|b|*b==b';').next().unwrap_or(b"").eq_ignore_ascii_case(b"application/json"){
+            let json=match req.unique_header(b"content-type"){
+                Ok(Some(value))=>value.split(|b|*b==b';').next().unwrap_or(b"").eq_ignore_ascii_case(b"application/json"),
+                _=>false,
+            };
+            if !json{
                 return send(job.sender,Status::UnsupportedMediaType,b"{}");
             }
-            job.body=Secret(req.body().to_vec());
+            job.copy_body(req.body())?;
         }
         Route::Next=>{
             let limit=atuin_record_codec::NextPageLimit::new(100).map_err(|_|ApplicationError::Internal)?;
@@ -290,16 +315,24 @@ fn dispatch(service:&Service,route:Route,req:&Request,sender:CompletionSender)->
         }
         _=>()
     }
-    if service.trace {job.stages=Stages(Instant::try_now().ok());}
-    let mut queue=service.queue.lock().unwrap();
-    if queue.len()>=32{
-        drop(queue);
-        return send(job.sender,Status::ServiceUnavailable,b"{}");
+    let start=Instant::now();
+    if service.trace {job.stages=Stages(Some(start));}
+    let mut pending=Pending(Some(job));
+    // Keep one budget across transient lock contention and the queue wait.
+    // A capacity refusal is final and returns the original completion sender.
+    let mut remaining=WAIT;
+    // Never spin for the whole queue timeout on a serving thread.
+    for _ in 0..64 {
+        match queue.try_submit(pending,1,remaining){
+            Ok(_)=>return Ok(()),
+            Err(SubmissionError::Contended(returned,_))=>pending=returned,
+            Err(error)=>return error.into_job().reject(),
+        }
+        thread::yield_now();
+        remaining=WAIT.checked_sub(start.elapsed()).unwrap_or(Duration::ZERO);
+        if remaining.is_zero(){break;}
     }
-    queue.push_back(job);
-    drop(queue);
-    service.ready.notify_one();
-    Ok(())
+    pending.reject()
 }
 
 fn required(name:&[u8],limit:usize)->io::Result<&'static str>{
@@ -325,7 +358,7 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
         if init!=b"1"{return Err(invalid());}
         let owner=required(b"FANG_ATUIN_PG_SCHEMA_OWNER",63)?;
         let config=Config::new(pg,identity,&ca,owner,database,
-            &secret(&format!("{}/service-password",dir),64)?.0).map_err(|_|invalid())?;
+            secret(&format!("{}/service-password",dir),64)?.bytes()).map_err(|_|invalid())?;
         let scope=fang_sqlx_postgres::Scope::from_trusted_identity(database,owner).map_err(|_|invalid())?;
         let session=fang_postgres_secure::connect(&config,WAIT,WAIT).map_err(|_|invalid())?;
         let stop=AtomicBool::new(false);
@@ -337,9 +370,9 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
             .map_err(|_|invalid())?;
         return Ok(());
     }
-    let key=LegacyCliTokenKey::import(&secret(&format!("{}/session-key",dir),32)?.0).map_err(|_|invalid())?;
+    let key=LegacyCliTokenKey::import(secret(&format!("{}/session-key",dir),32)?.bytes()).map_err(|_|invalid())?;
     let config=Config::new(pg,identity,&ca,"fang_sync",database,
-        &secret(&format!("{}/sync-password",dir),64)?.0).map_err(|_|invalid())?;
+        secret(&format!("{}/sync-password",dir),64)?.bytes()).map_err(|_|invalid())?;
     let scoped=match std::env::var_bytes(b"FANG_ATUIN_SCOPED_INSERTS"){
         None=>false,
         Some(value) if value==b"1"=>true,
@@ -349,10 +382,12 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     let pool=fang_postgres_secure::pool_extended(config,100,WAIT).map_err(|_|invalid())?
         .with_controlled_reads(reads,reads.len()).map_err(|_|invalid())?;
     let pool=if scoped {pool.with_scoped_inserts(account::INSERTS).map_err(|_|invalid())?} else {pool};
-    let mut db=pool.checkout(WAIT).map_err(|_|invalid())?;
-    if scoped {account::check_writer(&mut db).map_err(|_|invalid())?;}
-    db.query("SELECT user_id FROM sync_private.sessions LIMIT 0",&[]).map_err(|_|invalid())?;
-    db.release().map_err(|_|invalid())?;
+    let stop=AtomicBool::new(false);
+    let expected=Expectations::new(database,"fang_sync","fang_sync",TlsEvidence::Required)
+        .map_err(|_|invalid())?;
+    probe(&pool,&expected,WAIT,&stop).map_err(|_|invalid())?;
+    let db=pool.checkout(WAIT).map_err(|_|invalid())?;
+    account::admit(db,scoped,&stop).map_err(|_|invalid())?;
     let mut locks=Vec::new();
     for _ in 0..64{locks.push(Mutex::new(()));}
     let cpus=thread::available_parallelism().map(|n|n.get()).unwrap_or(4);
@@ -361,8 +396,16 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     let trace=std::env::var_bytes(b"FANG_ATUIN_TRACE_STAGES")==Some(b"1".as_slice());
     if trace {println!("sync cpus={} workers={} handlers={}",cpus,workers,handlers);}
     let service=Arc::new(Service{pool,key,locks,trace,scoped,
-        passwords:PasswordGate::new(8,8*fang_password::MEMORY_KIB).map_err(|_|invalid())?,
-        queue:Mutex::new(VecDeque::new()),ready:Condvar::new()});
+        passwords:PasswordGate::new(8,8*fang_password::MEMORY_KIB).map_err(|_|invalid())?});
+    let state=service.clone();
+    let executor=Executor::new(ExecutorConfig{
+        workers:handlers,max_queued:MAX_QUEUED,max_cost:(MAX_QUEUED+handlers) as u64,
+    },move |mut pending:Pending,context|{
+        // WAIT bounds queue admission. Once running, the HTTP completion
+        // and the database operation keep their own cancellation budgets.
+        if context.is_cancelled(){return;}
+        if let Some(job)=pending.0.take(){worker(&state,job);}
+    }).map_err(|_|io::Error::new(io::ErrorKind::Other,"sync worker startup failed"))?;
     let mut routes=RouterBuilder::new(&[]);
     let patterns:[(&[u8],&[u8],Route);13]=[
         (b"GET",b"/healthz",Route::Health),(b"GET",b"/api/v0/capabilities",Route::Caps),
@@ -375,9 +418,10 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     ];
     for &(method,path,route) in &patterns{
         let state=service.clone();
+        let queue=executor.submitter();
         let limit=if matches!(route,Route::Index|Route::Next){MAX}else{4096};
         routes.add_pattern_with_completion(method,path,limit,move |request,_,sender|
-            dispatch(&state,route,request,sender),&[]).map_err(|_|invalid())?;
+            dispatch(&state,&queue,route,request,sender),&[]).map_err(|_|invalid())?;
     }
     let router=routes.build().map_err(|_|invalid())?;
     let mut cfg=ServerConfig::default();
@@ -385,11 +429,9 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     cfg.request_body_budget=Some(16*MAX);
     cfg.response_body_limit=MAX;
     let server=Server::bind_with_keep_alive(address,cfg,100)?;
-    for _ in 0..handlers{
-        let state=service.clone();
-        thread::Builder::new().spawn(move ||worker(state))?;
-    }
-    server.run_concurrent_with_completion(&router,&AtomicBool::new(false),
+    let result=server.run_concurrent_with_completion(&router,&AtomicBool::new(false),
         ConcurrentConfig{workers,queue_capacity:128,drain_timeout:Duration::ZERO},
-        CompletionConfig{extra_count:48,initialized_bytes:112*MAX})
+        CompletionConfig{extra_count:48,initialized_bytes:112*MAX});
+    executor.shutdown();
+    result
 }

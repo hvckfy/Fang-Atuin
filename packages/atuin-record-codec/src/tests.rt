@@ -88,6 +88,7 @@ fn exact_counter_opaque_alias_and_host_semantics() {
 #[test]
 fn duplicate_alias_missing_wrong_type_and_malformed_reject() {
     reject(b"\"raw\":",b"\"data\":\"other\",\"raw\":",Error::Field(Field::Ciphertext,Kind::Duplicate));
+    reject(b"\"raw\":",b"\"d\\u0061ta\":null,\"raw\":",Error::Field(Field::Ciphertext,Kind::Duplicate));
     reject(b"\"raw\":",b"\"raw\":\"other\",\"r\\u0061w\":",Error::Field(Field::Ciphertext,Kind::Duplicate));
     reject(b"\"cek\":",b"\"content_encryption_key\":\"other\",\"cek\":",Error::Field(Field::ContentKey,Kind::Duplicate));
     reject(b"\"cek\":",b"\"unknown\":",Error::Field(Field::ContentKey,Kind::Missing));
@@ -171,6 +172,17 @@ fn field_budgets_and_output_escaping_are_bounded() {
     let too_large=parts(0,vec![b'\n';MAX_DATA_BYTES],Vec::new(),Vec::new(),Vec::new()).unwrap();
     assert_eq!(encode(&[too_large],&FixtureUuid).err(),Some(Error::OutputLimit));
     assert_eq!(encode(&[],&FixtureUuid).unwrap().as_slice(),b"[]");
+
+    // Validate a borrowed row before applying its output budget. A rejected
+    // custom UUID codec must also keep its own failure category.
+    let tiny = RecordDocumentLimit::new(2).unwrap();
+    for data in [b"bad\0text".as_slice(), b"bad\xfftext".as_slice()] {
+        assert_eq!(BorrowedPage::new(tiny, 1).unwrap().push(&identity(1), 0, &identity(2), 0,
+            b"", b"", data, b"").err(), Some(Error::Field(Field::Ciphertext, Kind::Invalid)));
+    }
+    let unknown_host = Record::from_parts(identity(1), 0, identity(3), 0,
+        Vec::new(), Vec::new(), Vec::new(), Vec::new()).unwrap();
+    assert_eq!(encode_with_limit(&[unknown_host], &FixtureUuid, tiny), Err(Error::UuidAdapter));
 }
 
 
@@ -245,6 +257,7 @@ fn fang_uuid_adapter_rejects_bad_grammar_and_whole_invalid_batch() {
 #[test]
 fn explicit_document_profile_preserves_standard_and_all_64_65_100_records() {
     page_matches_nested_writer_including_exact_escaped_limit();
+    page_matches_json_buffer_profiles();
     assert_eq!(RecordDocumentLimit::new(0).err(),Some(Error::DocumentLimit));
     assert_eq!(RecordDocumentLimit::new(1).err(),Some(Error::DocumentLimit));
     assert!(RecordDocumentLimit::new(2).is_ok());
@@ -361,6 +374,77 @@ fn page_matches_nested_writer_including_exact_escaped_limit() {
             let data=if i==0 {b"\\\"\n\t\x01\x7f\xc3\xa9".to_vec()} else {vec![b'x';750]};
             records.push(Record::from_parts(identity(1),i,identity(2),i64::MAX,
                 b"v1".to_vec(),b"history".to_vec(),data,b"key".to_vec()).unwrap());
+        }
+    }
+}
+
+fn buffer_profile_records(count: usize, escaped: bool) -> Vec<Record> {
+    let mut rows = Vec::new();
+    for i in 0..count {
+        // Equal pre-escape byte lengths across the two profiles. All
+        // values are synthetic, already admitted by the actual Record.
+        let mut data = if escaped { b"\\\"\n\t\x01\x7f\xc3\xa9".to_vec() }
+            else { b"abcdefgh".to_vec() };
+        data.resize(750, b'x');
+        data[749] = b'a' + (i % 26) as u8;
+        let version = if escaped { b"v\"\xc3\xa9".to_vec() } else { b"v123".to_vec() };
+        let tag = if escaped { b"t\\\t".to_vec() } else { b"tag".to_vec() };
+        let envelope = if i % 2 == 0 { Vec::new() } else { b"fixture".to_vec() };
+        rows.push(Record::from_parts(identity((i + 1) as u8),
+            if i == 0 { i64::MAX } else { i as i64 },
+            identity(200), if i == 0 { 0 } else { i64::MAX },
+            version, tag, data, envelope).unwrap());
+    }
+    rows
+}
+
+fn borrowed_encode(rows: &[Record], limit: RecordDocumentLimit) -> Result<Vec<u8>, Error> {
+    let mut page = BorrowedPage::new(limit, rows.len())?;
+    for row in rows {
+        page = page.push(row.id(), row.idx(), row.host(), row.timestamp(),
+            row.version(), row.tag(), row.ciphertext(), row.content_key())?;
+    }
+    page.finish()
+}
+
+fn page_matches_json_buffer_profiles() {
+    let codec = FangUuidCodec;
+    let large = RecordDocumentLimit::new(MAX_PROFILE_DOCUMENT_BYTES).unwrap();
+    let standard = RecordDocumentLimit::new(MAX_DOCUMENT_BYTES).unwrap();
+    let empty = RecordDocumentLimit::new(2).unwrap();
+
+    // Independent literal byte control for one record whose text fields
+    // are empty. No value or expected spelling comes from the writers.
+    let tiny = [Record::from_parts(identity(1), 0, identity(2), i64::MAX,
+        Vec::new(), Vec::new(), Vec::new(), Vec::new()).unwrap()];
+    let expected = b"[{\"id\":\"00000000-0000-0000-0000-000000000001\",\"idx\":0,\"host\":{\"id\":\"00000000-0000-0000-0000-000000000002\",\"name\":\"\"},\"timestamp\":9223372036854775807,\"version\":\"\",\"tag\":\"\",\"data\":{\"data\":\"\",\"content_encryption_key\":\"\"}}]";
+    assert_eq!(borrowed_encode(&tiny, standard).unwrap().as_slice(), expected);
+    assert_eq!(encode_with_limit(&tiny, &codec, standard).unwrap().as_slice(), expected);
+    assert_eq!(borrowed_encode(&[], empty).unwrap().as_slice(), b"[]");
+    assert_eq!(encode_with_limit(&[], &codec, empty).unwrap().as_slice(), b"[]");
+
+    // Compare the owned and incremental entry points against the original
+    // nested writer. The two paths use different allocation hints.
+    for escaped in [false, true] {
+        for count in [1usize, 100] {
+            let rows = buffer_profile_records(count, escaped);
+            let expected = reference_encode(&rows, &codec, large.fang_limits().unwrap()).unwrap();
+            let exact = RecordDocumentLimit::new(expected.len()).unwrap();
+            let short = RecordDocumentLimit::new(expected.len() - 1).unwrap();
+            for limit in [large, exact] {
+                assert_eq!(encode_with_limit(&rows, &codec, limit).unwrap(), expected);
+                assert_eq!(borrowed_encode(&rows, limit).unwrap(), expected);
+            }
+            assert_eq!(encode_with_limit(&rows, &codec, short), Err(Error::OutputLimit));
+            assert_eq!(borrowed_encode(&rows, short), Err(Error::OutputLimit));
+            if count == 1 {
+                assert_eq!(encode(&rows, &codec).unwrap(), expected);
+                assert_eq!(borrowed_encode(&rows, standard).unwrap(), expected);
+            } else {
+                assert!(expected.len() > MAX_DOCUMENT_BYTES);
+                assert_eq!(encode(&rows, &codec), Err(Error::OutputLimit));
+                assert_eq!(borrowed_encode(&rows, standard), Err(Error::OutputLimit));
+            }
         }
     }
 }

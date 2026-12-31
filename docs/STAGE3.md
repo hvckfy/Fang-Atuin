@@ -16,7 +16,8 @@ The health-only invocation without a sync directory remains available.
 2. In an operator-owned directory (0700) put the trusted CA in `ca.pem`,
    the migration credential in `service-password`, the runtime credential
    in `sync-password` (both without trailing newline), and a persistent
-   32-byte random binary `session-key`. Use 0600 for each private file.
+   32-byte random binary `session-key`. Use regular, service-owned files with mode 0400 or 0600.
+   The secret reader rejects symbolic links and preserves input bytes.
 3. Set the environment below for this example and supply actual values
    matching the provisioning. Only run initialization once, with exclusive
    maintenance access and after confirming the database is empty.
@@ -35,6 +36,13 @@ FANG_ATUIN_INIT_EMPTY=1 FANG_ATUIN_PG_SCHEMA_OWNER=atuin_owner ./fang_atuin
    without the initialization variables. The default HTTP port is 8888.
    Keep the service isolated. Registration is open to local clients.
    Do not automatically retry a failed migration.
+
+Before opening its listener the service checks the database, user, session
+identity and TLS on a short-lived connection. It uses a read-only transaction
+on the runtime pool to check session table access and, when requested, the
+scoped writer policy. An admission or cleanup failure stops startup. A failed
+writer policy during a request still retires that connection even if rollback
+succeeds.
 
 Clients use legacy CLI sync, with unique sessions per login. Password
 change revokes all sessions. POST /logout revokes the presented token.

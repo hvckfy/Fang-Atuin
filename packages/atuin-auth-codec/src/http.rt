@@ -193,6 +193,7 @@ impl<'a> DetachedInput<'a> {
 /// Transport-level OWS trimming/rejections happen before this function.
 pub fn extract_authorization<'a>(request: &'a Request)
     -> Result<OpaqueHeader<'a>, HeaderError> {
-    let values = request.header_values(b"Authorization");
-    authorization(values.as_slice())
+    let value = request.unique_header(b"Authorization")
+        .map_err(|_| HeaderError::Duplicate)?.ok_or(HeaderError::Missing)?;
+    authorization(&[value])
 }

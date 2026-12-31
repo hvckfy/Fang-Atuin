@@ -51,3 +51,13 @@ The six codec substitutions are the module pin, evidence pin, README, page
 encoder, status ordering and tests. The native status projection and A3 bytea projection have
 separate exact digests. Only the host representation differs. No historical
 provider result is evidence for the new dependency graph.
+
+## Shared Fang integration for #74
+
+The scope `stage3-fang-d5c91a7e-v1` uses Fang-Atuin base `82c82e82` and
+Fang `d5c91a7e`. Review the complete 19-file record codec tree against
+that base. The exact changed blobs are listed in `check_hosted.py`.
+The pinned store graph now includes PostgreSQL transactions. The A3
+specialization adds the secure driver's readiness source and checks all
+78 Fang sources, 12 specifications and 12 proof files. The ten approved
+imports are unchanged. Both provider modes need fresh hosted evidence.

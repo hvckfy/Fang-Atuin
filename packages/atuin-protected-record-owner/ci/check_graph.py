@@ -44,7 +44,7 @@ AXIOMS=tuple("fang_tls_openssl::ffi::"+name for name in (
     "fang_crypto_hmac_sha256","fang_crypto_random_fill","fang_crypto_constant_time_eq","fang_crypto_cleanse",
     "fang_tls_open","fang_tls_read","fang_tls_write","fang_tls_close","fang_crypto_sha256","fang_crypto_pbkdf2_sha256"))
 PINS={
-    "fang-session-store/ci/check_graph.py":"ad87878877273ddba40f083f7cabcd691de1405c9a87976521ac15092b009b1c",
+    "fang-session-store/ci/check_graph.py":"6ae6efb5ff84cc8c00498f4901b1663ff1f39c394f47c35cb88fe4f083da09ed",
     "fang-session-store/ci/check_logs.py":"9ef209855b4e6d308a55e6ded89bc6d10fa5d5b0915ab1b3b454bb958ef5913b",
     "fang-session-store/ci/materialize.py":"f10ff45acec4518174ccfad6e8e51fd36b98e8e4808941c20c3c42f924d36207",
     "fang-session/ci/check_graph.py":"5c554180d4810b3bd971cc6b5093ebb1bbc3dd0cc90651fa6244283d7a375fe2",
@@ -101,10 +101,38 @@ store.CONSUMER_DEPS=("core",ROOT,"fang_api_auth","fang_postgres","fang_postgres_
 # A1 secure driver plus the now-external #541 typed store itself.
 store.DEPENDENCIES={
     **store.DEPENDENCIES,
-    "fang_postgres_secure":(("core","fang_postgres","fang_tls_openssl","std"),("lib","scram"),(),(),False),
+    "fang_postgres_secure":(("core","fang_postgres","fang_tls_openssl","std"),("lib","readiness","scram"),(),(),False),
     "fang_session_store":(("core","fang_session","fang_api_auth","fang_postgres","fang_tls_openssl","std"),
                           ("lib","policy","postgres","tests"),(),("Lib",),False),
-    "fang":(("core","std"),("app","body_budget","body_reader","buffered_body","buffered_transport_tests","chunk_size","content_length","context","cors","cors/allow_origin","hpack","hpack_context","hpack_integer","hpack_table","html","html/escaping","http2_credit","http2_fields","http2_frame","http2_server","http2_server/closing","http2_session","http2_state","input_error","input_error/report","json","json_bounds","json_record","json_record/summary","json_tree","lib","mime","mime/lookup","pool","pool/completion","pool/extra_budget","pool/extra_budget/extra_policy","pool/extra_tests","pool/identity","protocol","protocol/chunk_data","protocol/framing","protocol/head_lines","protocol/multipart","protocol/unsigned","readiness","referrer_policy","request_log","routing","server","stream","stream_tests","suspend","text_input","text_input/values","trusted_proxies","websocket","worker_policy"),("Framing","HeadLines","Html","InputErrors","Lib","Mime","RecordErrors","TextInput"),("Framing","HeadLines","Html","InputErrors","Invariants","Lib","Mime","TextInput"),False),
+    "fang":(
+        ("core","std"),
+        (
+            "app","body_budget","body_reader","buffered_body","buffered_transport_tests","chunk_size",
+            "content_length","context","context/slots","context/tests","cors","cors/allow_origin",
+            "cors/field_list","cors/lists","cors/origins","hpack","hpack_context","hpack_integer",
+            "hpack_table","html","html/escaping","http2_credit","http2_fields","http2_frame",
+            "http2_frame/bounds","http2_server","http2_server/closing","http2_session","http2_state",
+            "http2_state/admission","input_error","input_error/report","json","json_bounds","json_record",
+            "json_record/summary","json_tree","lib","mime","mime/lookup","pool","pool/completion",
+            "pool/extra_budget","pool/extra_budget/extra_policy","pool/extra_tests","pool/identity",
+            "pool/ready","pool/ready/binary","pool/ready/binary/preflight_tests","protocol",
+            "protocol/binary_headers","protocol/chunk_data","protocol/framing","protocol/head_lines",
+            "protocol/header_tests","protocol/multipart","protocol/multipart/stream",
+            "protocol/multipart/stream_tests","protocol/ranges","protocol/unsigned","protocol/validators",
+            "protocol/whitespace","readiness","referrer_policy","request_log","routing","server","sse",
+            "sse/tests","stream","stream_tests","suspend","text_input","text_input/values",
+            "trusted_proxies","trusted_proxies/policy","websocket","worker_policy",
+        ),
+        (
+            "ContextSlots","Cors","Framing","HeadLines","Html","InputErrors","Lib","Mime","RecordErrors",
+            "TextInput","TrustedProxies","Whitespace",
+        ),
+        (
+            "ContextSlots","Cors","Framing","HeadLines","Html","InputErrors","Invariants","Lib","Mime",
+            "TextInput","TrustedProxies","Whitespace",
+        ),
+        False,
+    ),
     "fang_uuid":(("core","std"),("codec","lib","tests","v7"),("Lib",),("Lib",),False),
     "atuin_record_codec":(("core","fang","fang_uuid","std"),("lib","policy","status_query","status_query_policy","status_query_tests","tests"),(),("Lib",),False),
 }

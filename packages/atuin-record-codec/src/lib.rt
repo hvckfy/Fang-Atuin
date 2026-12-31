@@ -12,7 +12,7 @@ pub use crate::status_query::{decode_next_query, encode_status, extract_next_que
     NextField, NextPageLimit, NextQuery, NextQueryError, OwnedNextQuery, StatusError, StatusTail,
     MAX_NEXT_PAGE_RECORDS, MAX_NEXT_QUERY_BYTES, MAX_NEXT_QUERY_PAIRS, MAX_STATUS_SERIES};
 
-use fang::{InputError, InputErrorKind, JsonLimits, JsonTree, JsonValue};
+use fang::{InputError, InputErrorKind, JsonBuffer, JsonError, JsonLimits, JsonStringRef, JsonTree, JsonValue};
 use fang_uuid::Uuid;
 
 pub const MAX_DOCUMENT_BYTES: usize = 65536;
@@ -112,35 +112,36 @@ impl Record {
     pub fn content_key(&self) -> &[u8] { &self.cek }
 }
 
-// Reports which of version, tag, data and cek are plain, so an encoder does
-// not have to scan them again.
-fn validate_parts(idx:i64,timestamp:i64,version:&[u8],tag:&[u8],data:&[u8],cek:&[u8])->Result<[bool;4],Error> {
+// Keep Fang's checked borrows only until this row has been written.
+struct CheckedText<'a> {
+    version: JsonStringRef<'a>,
+    tag: JsonStringRef<'a>,
+    data: JsonStringRef<'a>,
+    cek: JsonStringRef<'a>,
+}
+
+fn validate_parts<'a>(idx: i64, timestamp: i64, version: &'a [u8], tag: &'a [u8],
+    data: &'a [u8], cek: &'a [u8]) -> Result<CheckedText<'a>, Error> {
     if idx < 0 { return Err(Error::Field(Field::Index, Kind::Range)); }
     if timestamp < 0 { return Err(Error::Field(Field::Timestamp, Kind::Range)); }
-    Ok([
-        check_text(version, MAX_LABEL_BYTES, Field::Version)?,
-        check_text(tag, MAX_LABEL_BYTES, Field::Tag)?,
-        check_text(data, MAX_DATA_BYTES, Field::Ciphertext)?,
-        check_text(cek, MAX_CEK_BYTES, Field::ContentKey)?,
-    ])
+    Ok(CheckedText {
+        version: check_text(version, MAX_LABEL_BYTES, Field::Version)?,
+        tag: check_text(tag, MAX_LABEL_BYTES, Field::Tag)?,
+        data: check_text(data, MAX_DATA_BYTES, Field::Ciphertext)?,
+        cek: check_text(cek, MAX_CEK_BYTES, Field::ContentKey)?,
+    })
 }
 
-// Printable ASCII that JSON quotes unchanged. It is also valid UTF-8 without
-// NUL. Visit every byte without an early exit so the loop can be vectorized.
-fn plain(value: &[u8]) -> bool {
-    let mut other=false;
-    for &b in value { other |= b < 32 || b > 126 || b == b'"' || b == b'\\'; }
-    !other
-}
-
-// Returns whether the accepted text is plain.
-fn check_text(value: &[u8], limit: usize, field: Field) -> Result<bool, Error> {
+fn check_text(value: &[u8], limit: usize, field: Field) -> Result<JsonStringRef<'_>, Error> {
     if !policy::field_bytes(value.len(), limit) { return Err(Error::Field(field, Kind::Limit)); }
-    if plain(value) { return Ok(true); }
-    if value.contains(&0) || std::str::from_utf8(value).is_err() {
+    // Every admitted field plus two quotes fits the standard scan bound.
+    // Validate before applying the caller's possibly much smaller page limit.
+    let text = JsonStringRef::new(value, JsonLimits::standard())
+        .map_err(|_| Error::Field(field, Kind::Invalid))?;
+    if !text.is_plain_ascii() && value.contains(&0) {
         return Err(Error::Field(field, Kind::Invalid));
     }
-    Ok(false)
+    Ok(text)
 }
 
 fn input_error(field: Field, error: InputError) -> Error {
@@ -249,133 +250,95 @@ pub fn encode<C: UuidCodec>(records: &[Record], codec: &C) -> Result<Vec<u8>, Er
 /// One bounded page includes all escaped bytes and every delimiter.
 pub fn encode_with_limit<C: UuidCodec>(records: &[Record], codec: &C,
     limit: RecordDocumentLimit) -> Result<Vec<u8>, Error> {
-    let bytes=encode_bounded(records,codec,limit.fang_limits()?)?;
-    if !policy::profile_document_bytes(bytes.len(),limit.max_bytes()) { return Err(Error::OutputLimit); }
-    Ok(bytes)
-}
-
-// Only fixed Atuin field names and delimiters are literal. Dynamic text
-// is either printable unescaped ASCII or quoted by the pinned Fang codec.
-struct PageWriter {
-    out: Vec<u8>,
-    limits: JsonLimits,
-}
-
-impl PageWriter {
-    fn append(&mut self, bytes: &[u8]) -> Result<(),Error> {
-        if bytes.len() > self.limits.max_bytes() - self.out.len() {
-            return Err(Error::OutputLimit);
-        }
-        self.out.extend_from_slice(bytes);
-        Ok(())
-    }
-
-    // Both integer fields have already passed validate_parts.
-    fn decimal(&mut self,value:i64)->Result<(),Error> {
-        let mut digits=[0u8;20];
-        let mut pos=digits.len();
-        let mut rest=value as u64;
-        loop {
-            pos-=1;
-            digits[pos]=b'0'+(rest%10) as u8;
-            rest/=10;
-            if rest==0 {break;}
-        }
-        self.append(&digits[pos..])
-    }
-
-    fn string(&mut self, value: &[u8], plain: bool) -> Result<(),Error> {
-        if plain {
-            self.append(b"\"")?;
-            self.append(value)?;
-            return self.append(b"\"");
-        }
-        let quoted=fang::quote_json_string_with_limits(value,self.limits)
-            .map_err(|_|Error::OutputLimit)?;
-        self.append(&quoted)
-    }
-
-    fn record<C: UuidCodec>(&mut self, codec:&C, id:&[u8;16], idx:i64, host:&[u8;16],
-        timestamp:i64, version:&[u8], tag:&[u8], data:&[u8], cek:&[u8], plain_text:[bool;4]) -> Result<(),Error> {
-        let id=codec.encode(id).ok_or(Error::UuidAdapter)?;
-        let host=codec.encode(host).ok_or(Error::UuidAdapter)?;
-        self.append(b"{\"id\":")?;
-        self.string(&id,plain(&id))?;
-        self.append(b",\"idx\":")?;
-        self.decimal(idx)?;
-        self.append(b",\"host\":{\"id\":")?;
-        self.string(&host,plain(&host))?;
-        self.append(b",\"name\":\"\"},\"timestamp\":")?;
-        self.decimal(timestamp)?;
-        self.append(b",\"version\":")?;
-        self.string(version,plain_text[0])?;
-        self.append(b",\"tag\":")?;
-        self.string(tag,plain_text[1])?;
-        self.append(b",\"data\":{\"data\":")?;
-        self.string(data,plain_text[2])?;
-        self.append(b",\"content_encryption_key\":")?;
-        self.string(cek,plain_text[3])?;
-        self.append(b"}}")
-    }
+    encode_bounded(records, codec, limit.fang_limits()?)
 }
 
 // A typical encrypted history record. Longer pages grow the buffer.
-const ROW_HINT:usize=1024;
+const ROW_HINT: usize = 1024;
 
 /// Incremental document for a page of at most `rows` records. Consume the
 /// writer on each append so no partially written record can be published on
-/// error. The document limit applies to every append.
+/// error. The document limit includes every pending closing delimiter.
 pub struct BorrowedPage {
-    page:PageWriter,
-    remaining:usize,
+    page: JsonBuffer,
+    limits: JsonLimits,
+    remaining: usize,
 }
 
 impl BorrowedPage {
-    pub fn new(limit:RecordDocumentLimit,rows:usize)->Result<Self,Error> {
-        if !policy::record_count(rows) {return Err(Error::BatchLimit);}
-        let mut page=PageWriter{out:Vec::with_capacity((2+rows*ROW_HINT).min(limit.max_bytes())),limits:limit.fang_limits()?};
-        page.append(b"[")?;
-        Ok(Self{page,remaining:rows})
+    pub fn new(limit: RecordDocumentLimit, rows: usize) -> Result<Self, Error> {
+        if !policy::record_count(rows) { return Err(Error::BatchLimit); }
+        Self::start(limit.fang_limits()?, rows, 2 + rows * ROW_HINT)
     }
 
-    pub fn push(mut self,id:&[u8;16],idx:i64,host:&[u8;16],timestamp:i64,
-        version:&[u8],tag:&[u8],data:&[u8],cek:&[u8])->Result<Self,Error> {
-        if self.remaining==0 {return Err(Error::BatchLimit);}
-        let plain_text=validate_parts(idx,timestamp,version,tag,data,cek)?;
-        if self.page.out.len()>1 {self.page.append(b",")?;}
-        self.page.record(&FangUuidCodec,id,idx,host,timestamp,version,tag,data,cek,plain_text)?;
-        self.remaining-=1;
+    // Use the incremental array API for both paths. A query may yield fewer
+    // rows than requested and a custom UUID codec can fail independently of JSON.
+    fn start(limits: JsonLimits, rows: usize, capacity: usize) -> Result<Self, Error> {
+        let page = JsonBuffer::with_capacity(limits, capacity).array(None)
+            .map_err(|_| Error::OutputLimit)?;
+        Ok(Self { page, limits, remaining: rows })
+    }
+
+    pub fn push(self, id: &[u8; 16], idx: i64, host: &[u8; 16], timestamp: i64,
+        version: &[u8], tag: &[u8], data: &[u8], cek: &[u8]) -> Result<Self, Error> {
+        self.push_with(&FangUuidCodec, id, idx, host, timestamp, version, tag, data, cek)
+    }
+
+    fn push_with<C: UuidCodec>(mut self, codec: &C, id: &[u8; 16], idx: i64,
+        host: &[u8; 16], timestamp: i64, version: &[u8], tag: &[u8],
+        data: &[u8], cek: &[u8]) -> Result<Self, Error> {
+        if self.remaining == 0 { return Err(Error::BatchLimit); }
+        let text = validate_parts(idx, timestamp, version, tag, data, cek)?;
+        let id = codec.encode(id).ok_or(Error::UuidAdapter)?;
+        let host = codec.encode(host).ok_or(Error::UuidAdapter)?;
+        self.page = append_record(self.page, &id, idx, &host, timestamp, text)
+            .map_err(|_| Error::OutputLimit)?;
+        self.remaining -= 1;
         Ok(self)
     }
 
     /// The caller compares the number of appended rows with its source.
-    pub fn finish(mut self)->Result<Vec<u8>,Error> {
-        self.page.append(b"]")?;
-        if !policy::profile_document_bytes(self.page.out.len(),self.page.limits.max_bytes()) {
+    pub fn finish(self) -> Result<Vec<u8>, Error> {
+        let bytes = self.page.end().and_then(|page| page.finish()).map_err(|_| Error::OutputLimit)?;
+        if !policy::profile_document_bytes(bytes.len(), self.limits.max_bytes()) {
             return Err(Error::OutputLimit);
         }
-        Ok(self.page.out)
+        Ok(bytes)
     }
 }
 
-fn encode_bounded<C: UuidCodec>(records: &[Record], codec: &C,limits: JsonLimits) -> Result<Vec<u8>, Error> {
+fn append_record(page: JsonBuffer, id: &[u8; 36], idx: i64, host: &[u8; 36],
+    timestamp: i64, text: CheckedText<'_>) -> Result<JsonBuffer, JsonError> {
+    page.object(None)?
+        .string(Some("id"), id)?
+        .integer(Some("idx"), idx)?
+        .object(Some("host"))?
+            .string(Some("id"), host)?
+            .string(Some("name"), b"")?
+        .end()?
+        .integer(Some("timestamp"), timestamp)?
+        .string_ref(Some("version"), &text.version)?
+        .string_ref(Some("tag"), &text.tag)?
+        .object(Some("data"))?
+            .string_ref(Some("data"), &text.data)?
+            .string_ref(Some("content_encryption_key"), &text.cek)?
+        .end()?.end()
+}
+
+fn encode_bounded<C: UuidCodec>(records: &[Record], codec: &C, limits: JsonLimits) -> Result<Vec<u8>, Error> {
     if !policy::record_count(records.len()) { return Err(Error::BatchLimit); }
-    // A hint only. Record construction bounds the four fields and there
-    // are at most 128 rows. Charge the actual escaped bytes on every append.
-    let mut estimate=2;
+    // A hint only. Fang clamps capacity and charges actual escaped bytes.
+    let mut estimate = 2;
     for row in records {
-        estimate+=256+row.version().len()+row.tag().len()+row.ciphertext().len()+row.content_key().len();
+        estimate += 256 + row.version().len() + row.tag().len()
+            + row.ciphertext().len() + row.content_key().len();
     }
-    let mut page=PageWriter{out:Vec::with_capacity(estimate.min(limits.max_bytes())),limits};
-    page.append(b"[")?;
-    for (i,row) in records.iter().enumerate() {
-        if i!=0 {page.append(b",")?;}
-        page.record(codec,row.id(),row.idx(),row.host(),row.timestamp(),
-            row.version(),row.tag(),row.ciphertext(),row.content_key(),
-            [plain(row.version()),plain(row.tag()),plain(row.ciphertext()),plain(row.content_key())])?;
+    let mut page = BorrowedPage::start(limits, records.len(), estimate)?;
+    for row in records {
+        page = page.push_with(codec, row.id(), row.idx(), row.host(), row.timestamp(),
+            row.version(), row.tag(), row.ciphertext(), row.content_key())?;
     }
-    page.append(b"]")?;
-    Ok(page.out)
+    page.finish()
 }
 
 #[cfg(test)]

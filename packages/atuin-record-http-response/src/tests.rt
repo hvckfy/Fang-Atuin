@@ -307,13 +307,46 @@ fn upload_uses_real_media_and_typed_decoder_refusals() {
             Ok(Response::no_content())
         });
     }
-    let mut many=b"[".to_vec();
-    for _ in 0..8192 {many.extend_from_slice(b"0,");}
+    // The array itself consumes one of the 8,192 index entries. A complete
+    // tree still reaches the application's count check at the exact limit.
+    let mut many = b"[".to_vec();
+    for _ in 0..8190 { many.extend_from_slice(b"0,"); }
     many.extend_from_slice(b"0]");
     upload_witness(UPLOAD_JSON, &many, |req, _| {
         let limits = UploadLimits::new(100, full_limit()).unwrap();
         assert!(matches!(extract_upload(req, &FangUuidCodec, limits),
+            Err(UploadError::Codec(RecordError::BatchLimit))));
+        Ok(Response::no_content())
+    });
+    many.pop();
+    many.extend_from_slice(b",0]");
+    let size = many.len();
+    upload_witness(UPLOAD_JSON, &many, move |req, _| {
+        let exact = UploadLimits::new(100, RecordDocumentLimit::new(size).unwrap()).unwrap();
+        let short = UploadLimits::new(100, RecordDocumentLimit::new(size - 1).unwrap()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, exact),
             Err(UploadError::Codec(RecordError::Document))));
+        assert!(matches!(extract_upload(req, &FangUuidCodec, short),
+            Err(UploadError::Request(fang::JsonError::TooLarge))));
+        Ok(Response::no_content())
+    });
+    // An exhausted index cannot hide errors in the unindexed suffix.
+    many.push(b'x');
+    upload_witness(UPLOAD_JSON, &many, |req, _| {
+        let limits = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, limits),
+            Err(UploadError::Request(fang::JsonError::Invalid))));
+        Ok(Response::no_content())
+    });
+    many.pop();
+    many.pop();
+    many.push(b',');
+    many.extend_from_slice(&[b'['; 32]);
+    many.extend_from_slice(&[b']'; 33]);
+    upload_witness(UPLOAD_JSON, &many, |req, _| {
+        let limits = UploadLimits::new(100, full_limit()).unwrap();
+        assert!(matches!(extract_upload(req, &FangUuidCodec, limits),
+            Err(UploadError::Request(fang::JsonError::TooDeep))));
         Ok(Response::no_content())
     });
     upload_witness(UPLOAD_JSON, b"[", |req, _| {

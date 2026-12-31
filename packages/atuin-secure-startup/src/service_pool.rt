@@ -114,7 +114,7 @@ impl ServicePool {
         // the Config copy is cleansed on ordinary pool drop.
         let secret=password(profile.password_file)?;
         let config=Config::new(settings.address,settings.identity,settings.ca_file,
-            profile.user,settings.database,&secret.bytes[..secret.used])
+            profile.user,settings.database,secret.bytes())
             .map_err(|_| StartupError::Credential)?;
         drop(secret);
         let pool=secure::pool_extended(config,profile.capacity,OPERATION_TIMEOUT)

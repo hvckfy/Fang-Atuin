@@ -1,6 +1,6 @@
 # Typed record JSON (optional, stage 2)
 
-This independently versioned module is the next application-specific slice of [Fang-Atuin #3](https://github.com/hvckfy/Fang-Atuin/issues/3). It uses the already pinned Fang JSON tree and writer, not a second JSON implementation. It does not open a database, perform record writes, implement a second UUID parser, register HTTP routes, authenticate requests, or implement encryption. The root health executable does not depend on it.
+The [PostgreSQL adapter](../atuin-postgres-records/README.md) and [sync service](../../cmd/store.rt) use this codec for Atuin records. It owns field names, alias rules, numeric limits and the canonical layout. The [pinned Fang modules](MODULE.bazel) handle JSON and UUID primitives. Authentication, storage and encryption are separate responsibilities.
 
 ## Reference semantics
 
@@ -13,7 +13,7 @@ Compatibility target: [Atuin v18.29.0, d57805f7](https://github.com/atuinsh/atui
 
 ## UUID dependency boundary
 
-The public `UuidCodec` interface remains an explicit caller trust boundary. The reusable `FangUuidCodec` implementation delegates directly to the optional [Fang UUID module](https://github.com/hvckfy/Rattle-Fang/tree/e2577c1e10220dd829b68f4d5c889ea4f6fe5eea/packages/fang-uuid), independently pinned at its merged codec commit `e2577c1e10220dd829b68f4d5c889ea4f6fe5eea`. It calls `Uuid::parse_compatible`, preserving all 16 network-order bytes, and `Uuid::from_bytes(...).format()` for canonical output. No grammar, version/variant filtering, generation or random fallback is added in the application. The optional record-codec and PostgreSQL record-consumer roots now select exact merged Fang [#486](https://github.com/hvckfy/Rattle-Fang/pull/486) `ce02a2768a4b208c9d12cc2560d5de4d9c35401e` for the explicit `JsonLimits` writer/tree API; the old standalone HTTP root stays at `c5d498f`. The UUID module and pinned Rattle standard library are unchanged. The Fang root's dependency declaration and ordinary default JSON limit are unchanged. The separate PostgreSQL consumer module pins the hardened driver independently.
+The public `UuidCodec` interface accepts a caller-selected adapter. `FangUuidCodec` calls `Uuid::parse_compatible` to obtain all 16 network-order bytes and `Uuid::from_bytes(...).format()` for canonical output. The original [UUID module](https://github.com/hvckfy/Rattle-Fang/tree/e2577c1e10220dd829b68f4d5c889ea4f6fe5eea/packages/fang-uuid) and [explicit JSON limits](https://github.com/hvckfy/Rattle-Fang/pull/486) landed separately. The [shared package migration](../../PLAN.md#shared-fang-packages) pins both to the same Fang revision.
 
 The upstream [Cargo.lock](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/Cargo.lock) resolves uuid 1.26.1; its [parser](https://github.com/uuid-rs/uuid/blob/9f927126c89892ddfed6cd2f92df16852f3f9aa6/src/parser.rs) accepts simple 32, hyphenated 36, braced 38 and lowercase urn:uuid prefixed 45 byte spellings, case-insensitive hex; [human-readable serde](https://github.com/uuid-rs/uuid/blob/9f927126c89892ddfed6cd2f92df16852f3f9aa6/src/external/serde_support.rs) expects a string. The application forwards only these candidate lengths and retains resulting bytes. The two fixed test identities and their hard-coded spellings remain fixture-only controls, never a production fallback; the actual optional adapter accepts other valid identities, nil and all-one values without rewriting bits.
 
@@ -24,7 +24,7 @@ let records = decode(document, &FangUuidCodec)?;
 let canonical = encode(&records, &FangUuidCodec)?;
 ```
 
-The generic UUID grammar, fixed-array conversion and roundtrip obligations are implemented in that dependency, not a new Atuin theorem. The merged [Fang #474](https://github.com/hvckfy/Rattle-Fang/pull/474) has its own hosted native proof, independent consumer and negative-control evidence. At exact UUID adapter head `942e1b4d`, [native/proof/independent JSON](https://github.com/hvckfy/Fang-Atuin/actions/runs/51544648592/job/159301675755) and [real PostgreSQL record/read/write/reset regression](https://github.com/hvckfy/Fang-Atuin/actions/runs/51544648559/job/159301675602) passed, including complete real database UUID-byte roundtrip; no routes, authentication, UUIDv7 generation or unchanged-client sync are established. Actual HTTP route, authenticated sync and UUIDv7 generation remain separate gates; [Fang #470](https://github.com/hvckfy/Rattle-Fang/issues/470) must supply generation before a deployment path is connected.
+The generic UUID grammar, fixed-array conversion and roundtrip obligations are implemented in that dependency, not a new Atuin theorem. The merged [Fang #474](https://github.com/hvckfy/Rattle-Fang/pull/474) has its own hosted native proof, independent consumer and negative-control evidence. At exact UUID adapter head `942e1b4d`, [native/proof/independent JSON](https://github.com/hvckfy/Fang-Atuin/actions/runs/51544648592/job/159301675755) and [real PostgreSQL record/read/write/reset regression](https://github.com/hvckfy/Fang-Atuin/actions/runs/51544648559/job/159301675602) passed, including complete real database UUID-byte roundtrip; no routes, authentication, UUIDv7 generation or unchanged-client sync are established. The [service](../../cmd/store.rt) generates a separate batch of internal UUIDv7 values with `fang_uuid_random::generate_batch_at` ([Fang #470](https://github.com/hvckfy/Rattle-Fang/issues/470)). Client IDs retain their original bytes.
 
 ## Provisional limits
 
@@ -42,7 +42,9 @@ The limits are an explicit initial safe subset, not upstream's default 1 GiB per
 
 ## Explicit expanded document ceiling
 
-Construct `RecordDocumentLimit::new(max_bytes)` to opt in to an exact 2-byte through 1 MiB complete document budget. Decoding uses Fang JsonTree. Encoding writes the fixed record shape into one bounded page buffer. Printable ASCII without quotes or backslashes goes in directly. Other values use Fang quote_json_string_with_limits. The previous nested writer remains a byte-level test oracle. No duplicated JSON escaper or post-hoc output trimming. The page writer enforces actual keys, quotes, delimiters, escaping and closing bytes before appends, and the application verifies complete bytes; one byte too large returns a whole-document error. The standard APIs stay at 64 KiB. Existing 128 records, per-field lengths, indexed-value/depth and signed BIGINT/UUID/alias rules stay unchanged. This package-level codec supports profiles such as 100 small records while refusing oversized or highly escaped pages; it does not open a route or change the Fang HTTP parser/response cap.
+Use `RecordDocumentLimit::new(max_bytes)` for a complete document of 2 bytes through 1 MiB. The standard APIs keep their 64 KiB limit. Input uses Fang's `JsonTree`. Owned records and borrowed PostgreSQL rows share an incremental `JsonBuffer` writer.
+
+The codec checks each field before encoding. A `JsonStringRef` holds the validated UTF-8 bytes for the current row. Fang handles escaping, decimal integer formatting and delimiter accounting. Atuin rejects NUL and keeps the field order and the empty host name. An output that exceeds the limit by even one byte fails as a whole. The [test oracle](src/tests.rt) compares the owned and borrowed paths with nested writer output and a literal reference. The listener sets its own transport limits.
 
 ## Bounded record status and decoded next-query profile
 
@@ -73,7 +75,4 @@ The production-linked scalar contracts prove the document, batch and per-field c
 
 ### Indexed input
 
-decode_tree accepts a Fang tree whose admission limit was already
-selected by the caller. The byte-oriented APIs retain their existing
-document limits. The same record checks and complete batch ceiling
-apply. Decimal page fields are written directly into the bounded writer.
+`decode_tree` accepts a tree already admitted by the caller. The [HTTP extractor](../atuin-record-http-response/src/upload.rt) obtains that tree through `Request::indexed_json`. The byte-oriented APIs retain their own document limits. Every entry point applies the same field and batch checks.

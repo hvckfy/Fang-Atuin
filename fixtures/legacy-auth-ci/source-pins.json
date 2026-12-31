@@ -1,8 +1,8 @@
 {
  "version": 1,
  "provider": {
-  "commit": "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",
-  "tree": "abfab52eed3bc1febd205cfd424d3c7712115675",
+  "commit": "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
+  "tree": "4ede39f9ac3c14d4eb18fd640d003b299e19b03e",
   "files": [
    {
     "path": "packages/fang-api-auth/.bazelrc",
@@ -175,8 +175,50 @@
    {
     "path": "packages/fang-crypto/README.md",
     "mode": "100644",
-    "git_blob": "56cf5d016ad708669db52955c4a8666fba1e6477",
-    "bytes": 5261
+    "git_blob": "f8f02bd75f8ec528372331ea779135d0185d12a9",
+    "bytes": 5751
+   },
+   {
+    "path": "packages/fang-crypto/aes_gcm/BUILD.bazel",
+    "mode": "100644",
+    "git_blob": "cbbb751b9b85b96dd28d616f371b3bf6b3bf3b4f",
+    "bytes": 775
+   },
+   {
+    "path": "packages/fang-crypto/aes_gcm/README.md",
+    "mode": "100644",
+    "git_blob": "290174eced2131289f868cdff4e043af039ad252",
+    "bytes": 2794
+   },
+   {
+    "path": "packages/fang-crypto/aes_gcm/expected-axioms.txt",
+    "mode": "100644",
+    "git_blob": "88588dbc812b7b9fba50686c367ba6419ad99730",
+    "bytes": 504
+   },
+   {
+    "path": "packages/fang-crypto/aes_gcm/provider.c",
+    "mode": "100644",
+    "git_blob": "f5b6ec634bd0a0d1db2fb6125af983b8e218af0d",
+    "bytes": 2921
+   },
+   {
+    "path": "packages/fang-crypto/aes_gcm/src/ffi.rt",
+    "mode": "100644",
+    "git_blob": "1c49549c314d90878874879b524c28886d98f89b",
+    "bytes": 504
+   },
+   {
+    "path": "packages/fang-crypto/aes_gcm/src/lib.rt",
+    "mode": "100644",
+    "git_blob": "9d04a97bf7db3a29815f097cc50e1e29b97a0a0f",
+    "bytes": 2407
+   },
+   {
+    "path": "packages/fang-crypto/aes_gcm/src/tests.rt",
+    "mode": "100644",
+    "git_blob": "6471cb5d63600030c05eb52af62845804ce354b8",
+    "bytes": 3965
    },
    {
     "path": "packages/fang-crypto/consumer/.bazelrc",
@@ -227,6 +269,48 @@
     "bytes": 343
    },
    {
+    "path": "packages/fang-crypto/sha256/BUILD.bazel",
+    "mode": "100644",
+    "git_blob": "dbbf09950e111917d259325078df4778f01719b0",
+    "bytes": 908
+   },
+   {
+    "path": "packages/fang-crypto/sha256/README.md",
+    "mode": "100644",
+    "git_blob": "7e5afe9711a69661a4f90de3ae9eeaca51024207",
+    "bytes": 2011
+   },
+   {
+    "path": "packages/fang-crypto/sha256/expected-axioms.txt",
+    "mode": "100644",
+    "git_blob": "5980a07227d5b8a8c04bfc99c9e6312e9bfc766e",
+    "bytes": 577
+   },
+   {
+    "path": "packages/fang-crypto/sha256/provider.c",
+    "mode": "100644",
+    "git_blob": "15cf63775d0e5730e652b8eaad43b414cb5c3677",
+    "bytes": 3301
+   },
+   {
+    "path": "packages/fang-crypto/sha256/src/ffi.rt",
+    "mode": "100644",
+    "git_blob": "cd9d8015153f78835156007d9513bc263fea7e31",
+    "bytes": 418
+   },
+   {
+    "path": "packages/fang-crypto/sha256/src/lib.rt",
+    "mode": "100644",
+    "git_blob": "ec03438006e1cc1917d2896b35606449626115a3",
+    "bytes": 1816
+   },
+   {
+    "path": "packages/fang-crypto/sha256/src/tests.rt",
+    "mode": "100644",
+    "git_blob": "44b7fb6cb27fad1796da4d567406aff5b7b65ee8",
+    "bytes": 3243
+   },
+   {
     "path": "packages/fang-crypto/src/lib.rt",
     "mode": "100644",
     "git_blob": "e9e543cacfc89b5b87dfcb8b60d0082db7204d3c",
@@ -265,8 +349,8 @@
    {
     "path": "packages/fang-openssl-backend/README.md",
     "mode": "100644",
-    "git_blob": "b058b7fe95f91e9678c8f20cb4bad00c407124c4",
-    "bytes": 6068
+    "git_blob": "7aa354b0ec0452703ac816efc0949db3d17ef053",
+    "bytes": 6284
    },
    {
     "path": "packages/fang-openssl-backend/build-provider.sh",
@@ -337,8 +421,8 @@
    {
     "path": "packages/fang-openssl-backend/provenance/verify-source.sh",
     "mode": "100755",
-    "git_blob": "a7302e65a9c0a74a45aa9922073944c65dda290d",
-    "bytes": 1283
+    "git_blob": "9101c87aec79b72d116b9f8c1618d144161a0c9c",
+    "bytes": 1502
    },
    {
     "path": "packages/fang-openssl-backend/source_repository.bzl",
@@ -691,14 +775,20 @@
    {
     "path": "packages/fang-postgres-secure/README.md",
     "mode": "100644",
-    "git_blob": "b819129ec2301dd6afc2ea1162c61724ac293905",
-    "bytes": 9392
+    "git_blob": "07a5879c12f4a4939dcf55e533fd42fb8e6bf2bf",
+    "bytes": 15637
    },
    {
     "path": "packages/fang-postgres-secure/src/lib.rt",
     "mode": "100644",
-    "git_blob": "ffb6553f330e416092a3abd5d59b79a24b36b02d",
-    "bytes": 9963
+    "git_blob": "4240c7b256e4cd26d7fa455cc95dc51e71f108e8",
+    "bytes": 9982
+   },
+   {
+    "path": "packages/fang-postgres-secure/src/readiness.rt",
+    "mode": "100644",
+    "git_blob": "8abd2597c00acbd01ce177b02e1473b5428be4f5",
+    "bytes": 14532
    },
    {
     "path": "packages/fang-postgres-secure/src/scram.rt",
@@ -709,8 +799,8 @@
    {
     "path": "packages/fang-postgres-secure/tests/backend.rt",
     "mode": "100644",
-    "git_blob": "9bd6107168d48d194a63807f402a56304e8c92a7",
-    "bytes": 12154
+    "git_blob": "744294645d06ca8108b902f3258a67fe7f4ca0bc",
+    "bytes": 19484
    },
    {
     "path": "packages/fang-postgres-secure/tests/sync_probe.rt",
@@ -727,8 +817,8 @@
    {
     "path": "packages/fang-postgres/BUILD.bazel",
     "mode": "100644",
-    "git_blob": "a8b1989df8903c45f4158f985e112240767f8492",
-    "bytes": 938
+    "git_blob": "0b560fda9c114cac8800abbe30330e4f95e36986",
+    "bytes": 1227
    },
    {
     "path": "packages/fang-postgres/MODULE.bazel",
@@ -739,8 +829,8 @@
    {
     "path": "packages/fang-postgres/README.md",
     "mode": "100644",
-    "git_blob": "3bf31cc5302173118ffbe621526b147a73f0ef0f",
-    "bytes": 41157
+    "git_blob": "df268b1d1a1936981682e38147d55a545ab02ebb",
+    "bytes": 45559
    },
    {
     "path": "packages/fang-postgres/proofs/Invariants.antt",
@@ -781,26 +871,32 @@
    {
     "path": "packages/fang-postgres/src/lib.rt",
     "mode": "100644",
-    "git_blob": "8b7e7f9c9bef0a5fe306fac633150a4fbd2601bf",
-    "bytes": 1131
+    "git_blob": "bbcb7f9facd4b63b7d38297e7ae4ace9fd5c373d",
+    "bytes": 1306
    },
    {
     "path": "packages/fang-postgres/src/pool.rt",
     "mode": "100644",
-    "git_blob": "04368e51a40e7586b1eb132edb033cef230f02a1",
-    "bytes": 36015
+    "git_blob": "acf5083b4845bd73a106009080863dd07047fe54",
+    "bytes": 37153
    },
    {
     "path": "packages/fang-postgres/src/protocol.rt",
     "mode": "100644",
-    "git_blob": "f06b8484c5e410efda329d63a5e58b759772db81",
-    "bytes": 13360
+    "git_blob": "bb6318f821d0d67815a3ff99635514a570f8e986",
+    "bytes": 14148
    },
    {
     "path": "packages/fang-postgres/src/slots.rt",
     "mode": "100644",
     "git_blob": "8ef85a1b7d6590ae61caaf1f0f26a124d1f1ae00",
     "bytes": 7189
+   },
+   {
+    "path": "packages/fang-postgres/src/transaction.rt",
+    "mode": "100644",
+    "git_blob": "ccc5a22d5788e01feade7ed5ffb2aff3670e307e",
+    "bytes": 9654
    },
    {
     "path": "packages/fang-postgres/src/wire.rt",
@@ -811,8 +907,8 @@
    {
     "path": "packages/fang-postgres/tests/backend.rt",
     "mode": "100644",
-    "git_blob": "d83686f8833c179762bd70516bdaeb20da3d2e4c",
-    "bytes": 36875
+    "git_blob": "07c0975e1eb75b06d380fe5fe3d99dfefed82be2",
+    "bytes": 41925
    },
    {
     "path": "packages/fang-postgres/tests/check_command_verdict.py",
@@ -823,8 +919,8 @@
    {
     "path": "packages/fang-postgres/tests/check_dml_graph.py",
     "mode": "100644",
-    "git_blob": "f7ca4bb963dd2c17c61ac197926b1c3ec6d33ea8",
-    "bytes": 75662
+    "git_blob": "566f684dac66d93cc8bf462d7836a05686101a99",
+    "bytes": 75677
    },
    {
     "path": "packages/fang-postgres/tests/check_dml_proofs.py",
@@ -853,8 +949,8 @@
    {
     "path": "packages/fang-postgres/tests/check_session_proofs.py",
     "mode": "100644",
-    "git_blob": "cbb4ee18e669ce707c1119a84db7a61ff6054c99",
-    "bytes": 8705
+    "git_blob": "aa535c8db4184bdab497333e9d503662a742722b",
+    "bytes": 9453
    },
    {
     "path": "packages/fang-postgres/tests/fang-consumer/.bazelversion",
@@ -907,8 +1003,20 @@
    {
     "path": "packages/fang-postgres/tests/peer.rt",
     "mode": "100644",
-    "git_blob": "a621658019241b125bda520983361d8957cde35a",
-    "bytes": 43645
+    "git_blob": "a2a87253b59bc9813c167d2acd30c203df170fc2",
+    "bytes": 44612
+   },
+   {
+    "path": "packages/fang-postgres/tests/transaction_bench.py",
+    "mode": "100644",
+    "git_blob": "12b514abf79a248f9f9ad10a9f5977f27c39673b",
+    "bytes": 1089
+   },
+   {
+    "path": "packages/fang-postgres/tests/transaction_bench.rt",
+    "mode": "100644",
+    "git_blob": "add5b0921cc946ae0e799c7056a8a04a20e6fea0",
+    "bytes": 3497
    },
    {
     "path": "packages/fang-tls-openssl/.bazelrc",
@@ -997,8 +1105,8 @@
   ]
  },
  "codec_root": {
-  "commit": "3ff181b7f5d45a7ae5ef292235bf886aa212ddbc",
-  "tree": "abfab52eed3bc1febd205cfd424d3c7712115675",
+  "commit": "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
+  "tree": "4ede39f9ac3c14d4eb18fd640d003b299e19b03e",
   "files": [
    {
     "path": ".bazelversion",
@@ -1017,6 +1125,18 @@
     "mode": "100644",
     "git_blob": "d0bf398fec93f8ad27c0f5162b434bf5d50a9843",
     "bytes": 80
+   },
+   {
+    "path": "proofs/ContextSlots.antt",
+    "mode": "100644",
+    "git_blob": "60d347320804a48c71c15bdcb7bccba5b16c030f",
+    "bytes": 8990
+   },
+   {
+    "path": "proofs/Cors.antt",
+    "mode": "100644",
+    "git_blob": "92970469fe1feb7cd7f339e5052f911947472dd0",
+    "bytes": 8431
    },
    {
     "path": "proofs/Framing.antt",
@@ -1045,14 +1165,14 @@
    {
     "path": "proofs/Invariants.antt",
     "mode": "100644",
-    "git_blob": "6772795b517e47773451202d422617f4b8409fda",
-    "bytes": 4126
+    "git_blob": "eadaed63f6685e0abb6f444cd6ce62085f7a1b7a",
+    "bytes": 8017
    },
    {
     "path": "proofs/Lib.antt",
     "mode": "100644",
-    "git_blob": "d407c8d7eb5c1a8f993d5fdf159fdeaefcd7d543",
-    "bytes": 9216
+    "git_blob": "da903379f719a5147ee2f18cd3c4b808768cfab2",
+    "bytes": 13965
    },
    {
     "path": "proofs/Mime.antt",
@@ -1065,6 +1185,30 @@
     "mode": "100644",
     "git_blob": "599d68c4a03a268068240be544515457ae229a27",
     "bytes": 6380
+   },
+   {
+    "path": "proofs/TrustedProxies.antt",
+    "mode": "100644",
+    "git_blob": "41072c82a84fa59cb816436ecac8381d560161cc",
+    "bytes": 12202
+   },
+   {
+    "path": "proofs/Whitespace.antt",
+    "mode": "100644",
+    "git_blob": "8ea0045665c3c78f6cd6e52e81a3081a89f2f2b2",
+    "bytes": 1705
+   },
+   {
+    "path": "specs/ContextSlots.antt",
+    "mode": "100644",
+    "git_blob": "5b7908686f6cf75eb421432e9a16df1f5f70ed05",
+    "bytes": 1710
+   },
+   {
+    "path": "specs/Cors.antt",
+    "mode": "100644",
+    "git_blob": "90dd4fcbf845a1fecad3a1937e9aaa1cbc99e407",
+    "bytes": 4214
    },
    {
     "path": "specs/Framing.antt",
@@ -1093,8 +1237,8 @@
    {
     "path": "specs/Lib.antt",
     "mode": "100644",
-    "git_blob": "1207f131d086a0d64057a0a6b7ec7d5b87998b17",
-    "bytes": 4512
+    "git_blob": "d27d09ecb6681fa6e5b128ac397b82c9c12bf16f",
+    "bytes": 4794
    },
    {
     "path": "specs/Mime.antt",
@@ -1115,6 +1259,18 @@
     "bytes": 3567
    },
    {
+    "path": "specs/TrustedProxies.antt",
+    "mode": "100644",
+    "git_blob": "f9492ba23868eae23073f3f02b9a7a993ef1fb27",
+    "bytes": 4705
+   },
+   {
+    "path": "specs/Whitespace.antt",
+    "mode": "100644",
+    "git_blob": "562ba8167c96481622fcea2ea33778277717693e",
+    "bytes": 891
+   },
+   {
     "path": "src/app.rt",
     "mode": "100644",
     "git_blob": "c7dc42bac23da53002bf1c0a70f6a46e56c3f06e",
@@ -1123,14 +1279,14 @@
    {
     "path": "src/body_budget.rt",
     "mode": "100644",
-    "git_blob": "cea5753341ce31befbfadd2723954751d7c0a4fb",
-    "bytes": 3011
+    "git_blob": "30f3dd3f356c1a2c731206360024be045fb61057",
+    "bytes": 3150
    },
    {
     "path": "src/body_reader.rt",
     "mode": "100644",
-    "git_blob": "ca2e0da51ffd66583cbc7ee46b0fc5555d42c4f3",
-    "bytes": 13406
+    "git_blob": "b1260a0d198f788ac5a0f76a27e4deb22f0adbb6",
+    "bytes": 17591
    },
    {
     "path": "src/buffered_body.rt",
@@ -1141,8 +1297,8 @@
    {
     "path": "src/buffered_transport_tests.rt",
     "mode": "100644",
-    "git_blob": "55b72d1ad493adc37ea2770713da3ebfd2ff6a59",
-    "bytes": 21198
+    "git_blob": "2eeb9e0d71a7b4e105535a1b8719d7f30a60e708",
+    "bytes": 27251
    },
    {
     "path": "src/chunk_size.rt",
@@ -1159,20 +1315,50 @@
    {
     "path": "src/context.rt",
     "mode": "100644",
-    "git_blob": "7fb45a5179f30e9ca6ce63eec24560b87837b1dc",
-    "bytes": 2185
+    "git_blob": "aa577f1e789295954df647845f5a68e9d8fe0114",
+    "bytes": 2329
+   },
+   {
+    "path": "src/context/slots.rt",
+    "mode": "100644",
+    "git_blob": "b2ee638348945e2cc0a04deac920acf583b80f58",
+    "bytes": 1991
+   },
+   {
+    "path": "src/context/tests.rt",
+    "mode": "100644",
+    "git_blob": "3c5afae5aa29c7f669a3384a434c96deb3a4f58f",
+    "bytes": 3004
    },
    {
     "path": "src/cors.rt",
     "mode": "100644",
-    "git_blob": "52c823b43fc6bc3b7740ab1d7a8453eb0361f85b",
-    "bytes": 14690
+    "git_blob": "9483b24646faffad1c0764d4e941ade9f899139f",
+    "bytes": 15181
    },
    {
     "path": "src/cors/allow_origin.rt",
     "mode": "100644",
     "git_blob": "9d4538335c44b3f5ab93f7001a87f4083c471285",
     "bytes": 647
+   },
+   {
+    "path": "src/cors/field_list.rt",
+    "mode": "100644",
+    "git_blob": "ce88678478b82194d6e92066cd585b915393a1a5",
+    "bytes": 3180
+   },
+   {
+    "path": "src/cors/lists.rt",
+    "mode": "100644",
+    "git_blob": "bd7d2d36f1b2a80170bfbd5ace2bcba46c21b86f",
+    "bytes": 1340
+   },
+   {
+    "path": "src/cors/origins.rt",
+    "mode": "100644",
+    "git_blob": "1a6ca4ace6b632ab1578f6854a210e35b57ff639",
+    "bytes": 3652
    },
    {
     "path": "src/hpack.rt",
@@ -1219,14 +1405,20 @@
    {
     "path": "src/http2_fields.rt",
     "mode": "100644",
-    "git_blob": "97e053971099104358767bd8475476e06080e778",
-    "bytes": 30333
+    "git_blob": "afe409bcfa5d1133f3ee5a53808109aca67e499f",
+    "bytes": 30946
    },
    {
     "path": "src/http2_frame.rt",
     "mode": "100644",
-    "git_blob": "0107dea6654addeedc677083a02386e469cc388b",
-    "bytes": 34195
+    "git_blob": "7d4ad6a56e506add884ca19c8a9c20a67e6977bc",
+    "bytes": 38137
+   },
+   {
+    "path": "src/http2_frame/bounds.rt",
+    "mode": "100644",
+    "git_blob": "df1427c41cbb8ab17bdb00f9449e3a84e51ee72d",
+    "bytes": 1860
    },
    {
     "path": "src/http2_server.rt",
@@ -1249,8 +1441,14 @@
    {
     "path": "src/http2_state.rt",
     "mode": "100644",
-    "git_blob": "7cc844e3bdc1b8997b34528f7dd89386445cca47",
-    "bytes": 48280
+    "git_blob": "cb33a70afa9bea4f3dd4183d17d9f7b9032fd74d",
+    "bytes": 52320
+   },
+   {
+    "path": "src/http2_state/admission.rt",
+    "mode": "100644",
+    "git_blob": "a3e2bc7c46144f078f0b06eb2c7124f7b1dfad5d",
+    "bytes": 4337
    },
    {
     "path": "src/input_error.rt",
@@ -1267,8 +1465,8 @@
    {
     "path": "src/json.rt",
     "mode": "100644",
-    "git_blob": "d070bf3eb9d8735dde9a80ac0e7c43ee5401438c",
-    "bytes": 28645
+    "git_blob": "3f5b34b281683ca460e3581ca8fb23503716c8b0",
+    "bytes": 33428
    },
    {
     "path": "src/json_bounds.rt",
@@ -1279,8 +1477,8 @@
    {
     "path": "src/json_record.rt",
     "mode": "100644",
-    "git_blob": "07ef8742ced3815422b4fcb206cbc0daccdbce05",
-    "bytes": 28218
+    "git_blob": "2bb9a8a4d43e08ff26efe08ec3887875ba57cb6d",
+    "bytes": 40370
    },
    {
     "path": "src/json_record/summary.rt",
@@ -1291,14 +1489,14 @@
    {
     "path": "src/json_tree.rt",
     "mode": "100644",
-    "git_blob": "4a655d232ba7b4af8febdd33cedae2aa7d10cc52",
-    "bytes": 12431
+    "git_blob": "62b62ca569d0ce5510bca95c5ed1144cccde3dfa",
+    "bytes": 17225
    },
    {
     "path": "src/lib.rt",
     "mode": "100644",
-    "git_blob": "ea602a769f076212c219a9eb62a93fcdc03752fd",
-    "bytes": 69065
+    "git_blob": "b262041cf82414d4472fc1ef7fe74dc1c67878d8",
+    "bytes": 70607
    },
    {
     "path": "src/mime.rt",
@@ -1315,26 +1513,26 @@
    {
     "path": "src/pool.rt",
     "mode": "100644",
-    "git_blob": "e778d6c771530fbdcbeca9772c9349c5547766fa",
-    "bytes": 96476
+    "git_blob": "a4b909890f8af9f47b50490f28c039ca2a2b22ec",
+    "bytes": 96498
    },
    {
     "path": "src/pool/completion.rt",
     "mode": "100644",
-    "git_blob": "436b2b21bb563e7ee2fc0855ea00d19b62224ec6",
-    "bytes": 43002
+    "git_blob": "b6b87f77d51c8eabb46b0386aba869877a556616",
+    "bytes": 49499
    },
    {
     "path": "src/pool/extra_budget.rt",
     "mode": "100644",
-    "git_blob": "8d65bf33e71264bbc811e79b133959b57d27a5d0",
-    "bytes": 19238
+    "git_blob": "473a6fdfb1b717c5ce7ced7a9502ceac9faa4959",
+    "bytes": 20361
    },
    {
     "path": "src/pool/extra_budget/extra_policy.rt",
     "mode": "100644",
-    "git_blob": "1283db17c0e447ada9ca258ac30f5ac95ce00fc7",
-    "bytes": 3446
+    "git_blob": "9fd3daa32c9c64357710c38f4fcdb615b4de4490",
+    "bytes": 4021
    },
    {
     "path": "src/pool/extra_tests.rt",
@@ -1349,16 +1547,40 @@
     "bytes": 1880
    },
    {
+    "path": "src/pool/ready.rt",
+    "mode": "100644",
+    "git_blob": "5cd50d56ffabd5ea03ec2fd182748f95ad20a40b",
+    "bytes": 21357
+   },
+   {
+    "path": "src/pool/ready/binary.rt",
+    "mode": "100644",
+    "git_blob": "4d26214a026e70ca08f4ce3242b0bcd54fb9931b",
+    "bytes": 29454
+   },
+   {
+    "path": "src/pool/ready/binary/preflight_tests.rt",
+    "mode": "100644",
+    "git_blob": "21238fbd4c32b5c776c75cbe10a43822b78df427",
+    "bytes": 20364
+   },
+   {
     "path": "src/protocol.rt",
     "mode": "100644",
-    "git_blob": "b92bbff38e9206519aada17e50b65b77f5c163b4",
-    "bytes": 149453
+    "git_blob": "9351551b01ad79393227cfbe94d762e2e75de972",
+    "bytes": 170321
+   },
+   {
+    "path": "src/protocol/binary_headers.rt",
+    "mode": "100644",
+    "git_blob": "e8ecc029084f05aa9c34691863c0b31c32db344d",
+    "bytes": 5700
    },
    {
     "path": "src/protocol/chunk_data.rt",
     "mode": "100644",
-    "git_blob": "f39942f14a824e72d764a4d78eeb52c47e4a01de",
-    "bytes": 1125
+    "git_blob": "9087c0bec11095902cc13248f4f0ad98fb303e25",
+    "bytes": 2158
    },
    {
     "path": "src/protocol/framing.rt",
@@ -1373,16 +1595,52 @@
     "bytes": 5188
    },
    {
+    "path": "src/protocol/header_tests.rt",
+    "mode": "100644",
+    "git_blob": "60b49e362c1f3a1ffa394051e2830028942d83a7",
+    "bytes": 2148
+   },
+   {
     "path": "src/protocol/multipart.rt",
     "mode": "100644",
-    "git_blob": "6b2a7df7b34c54ece766226431aae48706f49499",
-    "bytes": 20224
+    "git_blob": "754d4c263ced2764b81932e8b5ca7c72793fa56b",
+    "bytes": 23659
+   },
+   {
+    "path": "src/protocol/multipart/stream.rt",
+    "mode": "100644",
+    "git_blob": "b573f357c7ded9ad656405cbd6d8dcb2e7c26b48",
+    "bytes": 8565
+   },
+   {
+    "path": "src/protocol/multipart/stream_tests.rt",
+    "mode": "100644",
+    "git_blob": "5e2fe55d3d7a277311b103950f5be44d8b1e63e1",
+    "bytes": 6776
+   },
+   {
+    "path": "src/protocol/ranges.rt",
+    "mode": "100644",
+    "git_blob": "e5fb833ead6f99d6219e573ff6e3aa5bcb3c2fb0",
+    "bytes": 7600
    },
    {
     "path": "src/protocol/unsigned.rt",
     "mode": "100644",
     "git_blob": "b14e01cea3c135bcf1a75dd690146258c13ef689",
     "bytes": 936
+   },
+   {
+    "path": "src/protocol/validators.rt",
+    "mode": "100644",
+    "git_blob": "ffc5eae81ef15c04d55bb52e863f0a9fe3f348f1",
+    "bytes": 14266
+   },
+   {
+    "path": "src/protocol/whitespace.rt",
+    "mode": "100644",
+    "git_blob": "a270f670d09abdd0c5aa3f27f217d8a785fee39c",
+    "bytes": 645
    },
    {
     "path": "src/readiness.rt",
@@ -1405,26 +1663,38 @@
    {
     "path": "src/routing.rt",
     "mode": "100644",
-    "git_blob": "c585f064164069f1a47199c89381d8187ee9b311",
-    "bytes": 46544
+    "git_blob": "87e9c7642317023bc185c15c289519d318718599",
+    "bytes": 56909
    },
    {
     "path": "src/server.rt",
     "mode": "100644",
-    "git_blob": "4f94cb4fb82c713a1de0015a1d1df90078bfa663",
-    "bytes": 74488
+    "git_blob": "0f6b5364e5ca036cb4f067c5899e3c795ae65b3a",
+    "bytes": 82456
+   },
+   {
+    "path": "src/sse.rt",
+    "mode": "100644",
+    "git_blob": "1dbe1f60bd8c9a26d220260f07f3e327d8b4ae60",
+    "bytes": 8198
+   },
+   {
+    "path": "src/sse/tests.rt",
+    "mode": "100644",
+    "git_blob": "63c6dc514587aafa71df3e9106b0b9f1e6e8becf",
+    "bytes": 9941
    },
    {
     "path": "src/stream.rt",
     "mode": "100644",
-    "git_blob": "bef892ac2510a46d5f12125a60abc58caa049164",
-    "bytes": 7671
+    "git_blob": "4b5780d768be32cddd5fc3d16c4503ebb66e2145",
+    "bytes": 12407
    },
    {
     "path": "src/stream_tests.rt",
     "mode": "100644",
-    "git_blob": "8f9a9c8903099366b49bcbe302c2d15f18676e27",
-    "bytes": 8403
+    "git_blob": "65057e9191e3aa483364bbf2fe6d82c067713837",
+    "bytes": 20488
    },
    {
     "path": "src/suspend.rt",
@@ -1447,8 +1717,14 @@
    {
     "path": "src/trusted_proxies.rt",
     "mode": "100644",
-    "git_blob": "bda3e53e35bca11be88338d9129f9504ce38b639",
-    "bytes": 7883
+    "git_blob": "5137dbe8030b9ceb22c5edada827eff8f27320e2",
+    "bytes": 8746
+   },
+   {
+    "path": "src/trusted_proxies/policy.rt",
+    "mode": "100644",
+    "git_blob": "bc5803c2cc101b2d77106724ccab5dc1937803f0",
+    "bytes": 5882
    },
    {
     "path": "src/websocket.rt",
@@ -1480,14 +1756,14 @@
   {
    "path": "packages/atuin-auth-codec/MODULE.bazel",
    "mode": "100644",
-   "git_blob": "24e3ebcc7b88b37e784ab8603ff4a5579763bcb9",
+   "git_blob": "d0796dd663a334c1d077ad3a7c5914353ba2500f",
    "bytes": 468
   },
   {
    "path": "packages/atuin-auth-codec/README.md",
    "mode": "100644",
-   "git_blob": "bc21e414d63be0f843131ed2583b3ba1eff2b4b1",
-   "bytes": 24766
+   "git_blob": "62169d9fe572fda34e3b68329e0dbe1987b92336",
+   "bytes": 24263
   },
   {
    "path": "packages/atuin-auth-codec/fixtures/check-verdict.py",
@@ -1522,8 +1798,8 @@
   {
    "path": "packages/atuin-auth-codec/src/http.rt",
    "mode": "100644",
-   "git_blob": "14ac5b51ecd9d670a0be6e14e44a4b4f6b3914c5",
-   "bytes": 8977
+   "git_blob": "d2a2db5ea6f2b0d4226ba5a275444beabd3f9ee4",
+   "bytes": 9042
   },
   {
    "path": "packages/atuin-auth-codec/src/http_tests.rt",

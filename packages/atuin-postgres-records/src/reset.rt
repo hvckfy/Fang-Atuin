@@ -87,21 +87,7 @@ pub fn reset_store<T:Transport>(db:&mut Session<T>,scope:StoreResetScope,cancell
 // writes, retries or implicit lease release. Discard on Finish/CommitUnknown.
 pub fn reset_store_scoped<S:CountedSessionOperations>(db:&mut S,scope:StoreResetScope,
     timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<StoreResetReport,WriteError> {
-    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
-    write::check_cancelled(cancelled)?;
-    write::begin_scoped(db,timeout)?;
-    let answer=reset_inside_scoped(db,scope,timeout,cancelled);
-    match answer {
-        Ok(report)=>{
-            if write::check_cancelled(cancelled).is_err() {
-                write::rollback_scoped(db,timeout)?;
-                return Err(WriteError::Cancelled);
-            }
-            write::commit_scoped(db,timeout)?;
-            Ok(report)
-        },
-        Err(error)=>{write::rollback_scoped(db,timeout)?;Err(error)},
-    }
+    write::run_scoped(db,timeout,cancelled,|db|reset_inside_scoped(db,scope,timeout,cancelled))
 }
 
 fn reset_inside_scoped<S:CountedSessionOperations>(db:&mut S,scope:StoreResetScope,

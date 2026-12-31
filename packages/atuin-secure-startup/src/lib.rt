@@ -11,12 +11,9 @@ pub use crate::service_pool::{PoolError, ProbeLease, MAX_SERVICE_POOL_CAPACITY};
 
 use fang::{ConcurrentConfig, ServerConfig};
 use fang_postgres_secure::{self as secure, Config};
+use fang_secrets::{Length, Newline, Secret};
 use fang_sqlx_postgres::Scope;
-use fang_tls_openssl::cleanse;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
 use std::net::SocketAddr;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -24,11 +21,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 const READINESS_TIMEOUT: Duration = Duration::from_secs(60);
 
-// Pinned Rattle target is Linux x86-64. Reject final-component symlinks;
-// a replacement FIFO cannot block the open. Still require a trusted local
-// operator-managed directory with no concurrent file/path changes.
-const O_NOFOLLOW: i32 = 0o400000;
-const O_NONBLOCK: i32 = 0o4000;
+const MAX_PASSWORD_BYTES: usize = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StartupError {
@@ -109,43 +102,14 @@ impl Settings {
     }
 }
 
-// One bounded caller-owned password buffer and one existing secure Config
-// copy. Cleanse the entire buffer, including the overflow sentinel, on
-// ordinary exits. No guarantee about all compiler, stack or provider copies.
-struct Secret { bytes: Vec<u8>, used: usize }
-impl Drop for Secret {
-    fn drop(&mut self) { cleanse(self.bytes.as_mut_slice()); }
-}
-fn private_file(meta: &fs::Metadata) -> bool {
-    meta.is_file() && (meta.permissions().mode() & 0o077)==0
-        && meta.len()>0 && meta.len()<=1024
-}
+// Keep the service's byte policy at the handoff to Config. The shared
+// loader owns the private file, overflow byte and cleansing on every exit.
 fn password(path: &str) -> Result<Secret, StartupError> {
-    let before=fs::symlink_metadata(path).map_err(|_| StartupError::Credential)?;
-    if !private_file(&before) { return Err(StartupError::Credential); }
-    let mut file=OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK)
-        .open(path).map_err(|_| StartupError::Credential)?;
-    let opened=file.metadata().map_err(|_| StartupError::Credential)?;
-    if !private_file(&opened) || opened.len()!=before.len() {
-        return Err(StartupError::Credential);
-    }
-    let mut secret=Secret { bytes:vec![0u8;1025], used:0 };
-    // Read at most 1025 bytes including one sentinel even if the file grows.
-    // These are trusted local regular files, not streams or arbitrary devices.
-    while secret.used<secret.bytes.len() {
-        match file.read(&mut secret.bytes[secret.used..]) {
-            Ok(0)=>break,
-            Ok(n)=>{
-                if !policy::read_fits(secret.used,n) {return Err(StartupError::Credential);}
-                secret.used+=n;
-            }
-            Err(error) if error.kind()==io::ErrorKind::Interrupted=>(),
-            Err(_)=>return Err(StartupError::Credential),
-        }
-    }
-    let after=file.metadata().map_err(|_| StartupError::Credential)?;
-    if !policy::password_bytes(secret.used) || !private_file(&after)
-        || secret.used as u64!=opened.len() || after.len()!=opened.len() {
+    let secret = Secret::read_private(path, Length::AtMost(MAX_PASSWORD_BYTES), Newline::Preserve)
+        .map_err(|_| StartupError::Credential)?;
+    let used = secret.bytes().len();
+    // The returned value and one sentinel must fit the 1025-byte budget.
+    if !policy::password_bytes(used) || !policy::read_fits(used, 1) {
         return Err(StartupError::Credential);
     }
     Ok(secret)
@@ -157,7 +121,7 @@ fn authenticated_final(settings:&Settings,cancelled:&AtomicBool)->Result<bool,St
         .map_err(|_| StartupError::Configuration)?;
     let secret=password(settings.password_file)?;
     let config=Config::new(settings.address,settings.identity,settings.ca_file,
-        settings.owner,settings.database,&secret.bytes[..secret.used])
+        settings.owner,settings.database,secret.bytes())
         .map_err(|_| StartupError::Credential)?;
     drop(secret);
     let session=secure::connect(&config,STARTUP_TIMEOUT,OPERATION_TIMEOUT)

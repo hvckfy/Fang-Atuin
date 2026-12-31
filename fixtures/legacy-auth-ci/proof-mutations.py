@@ -261,8 +261,7 @@ def source_require(condition,kind):
     if not condition:raise SourceTranscriptRefused(kind)
 
 
-def openssl_transcript(root):
-    keyring=root/"auth-keyring"
+def openssl_transcript(keyring):
     return (
         "source.tar.gz: OK",
         "gpg: keybox '"+str(keyring/"pubring.kbx")+"' created",
@@ -293,17 +292,16 @@ def candidate_openssl_source_block(rejected,name,mode):
     if [index for index,_ in rejected]!=list(range(start,start+19)):
         return None
     lines=[line for _,line in rejected]
-    prefix="gpg: keybox '";suffix="/auth-keyring/pubring.kbx' created"
-    if not (lines[1].startswith(prefix) and lines[1].endswith(suffix)):
+    # Fang d5c91a7e uses mktemp -d /tmp/fang-verify.XXXXXXXXXX. Both
+    # GnuPG lines must name the same private directory. Neither identifies
+    # the configured repository, which we resolve from this workspace below.
+    match=re.fullmatch(r"gpg: keybox '(/tmp/fang-verify\.[A-Za-z0-9]{10})/pubring\.kbx' created",lines[1])
+    if not match:
         return None
-    root_text=lines[1][len(prefix):-len(suffix)]
-    if not (len(root_text)<=1024 and re.fullmatch(r"/[A-Za-z0-9._+/-]+",root_text)
-            and all(part not in ("",".","..") for part in root_text[1:].split("/"))):
+    keyring=Path(match[1])
+    if tuple(lines)!=openssl_transcript(keyring):
         return None
-    root=Path(root_text)
-    if root.name!=OPENSSL_SOURCE_REPO or root.parent.name!="external" or tuple(lines)!=openssl_transcript(root):
-        return None
-    return root
+    return keyring
 
 
 def source_file(root,name,limit,digest_only=False):
@@ -377,7 +375,7 @@ def verify_source_metadata(archive_sha,published,provenance,status,build):
     verify_signature_status(status)
 
 
-def verify_mutation_openssl_source(work,transcript_root):
+def verify_mutation_openssl_source(work,keyring):
     # The producer's configured source face must be the exact same pinned
     # package bytes already independently validated by the outer source gate.
     # Query the real mutation-work output base, not an untrusted log path.
@@ -393,7 +391,8 @@ def verify_mutation_openssl_source(work,transcript_root):
     external=output/"external"
     source_require(external.is_dir() and not external.is_symlink(),"output-base")
     configured=external/OPENSSL_SOURCE_REPO
-    source_require(configured==transcript_root,"transcript-root")
+    source_require(re.fullmatch(r"/tmp/fang-verify\.[A-Za-z0-9]{10}",str(keyring)) is not None,
+                   "transcript-root")
 
     # Load the existing exact source checker without writing import caches
     # into the checkout. Its manifest, canonical strip-prefix aliases and
@@ -411,7 +410,7 @@ def verify_mutation_openssl_source(work,transcript_root):
     finally:
         sys.dont_write_bytecode=old_cache
     pins,_=gate.load_pins()
-    entries=gate.manifest(pins["provider"]["files"],165)
+    entries=gate.manifest(pins["provider"]["files"],183)
     prefix="packages/fang-openssl-backend/"
     rows={path[len(prefix):]:value for path,value in entries.items() if path.startswith(prefix)}
     source_require(len(rows)==38,"provider-source")
@@ -421,10 +420,10 @@ def verify_mutation_openssl_source(work,transcript_root):
         raise SourceTranscriptRefused("provider-source") from None
     root=configured.resolve(strict=True)
     source_require(root.is_dir() and configured.samefile(root),"repository-root")
-    # The authenticated producer deletes its temporary keyring before
-    # exposing these exact outputs. Never read or recreate the keyring.
-    keyring=root/"auth-keyring"
-    source_require(not keyring.exists() and not keyring.is_symlink(),"repository-cleanup")
+    # The producer's EXIT trap removes the temporary keyring. The repository
+    # rule also removes the former in-repository directory.
+    for path in (keyring,root/"auth-keyring"):
+        source_require(not path.exists() and not path.is_symlink(),"repository-cleanup")
     verify_source_metadata(source_file(root,"source.tar.gz",256*1024*1024,True),
         source_file(root,"published.sha256",4096),source_file(root,"provenance.txt",4096),
         source_file(root,"pgp-status.txt",16384),source_file(root,"BUILD.bazel",4096))
@@ -573,10 +572,10 @@ def diagnostic_controls():
 
 def source_transcript_controls(negative_rows,theorem,source):
     from types import SimpleNamespace
-    root=Path("/home/runner/.cache/bazel/_bazel_runner/"+("a"*32)+"/external/"+OPENSSL_SOURCE_REPO)
-    block=list(openssl_transcript(root))
+    keyring=Path("/tmp/fang-verify.a1234B5678")
+    block=list(openssl_transcript(keyring))
     good=list(enumerate(block,5))
-    if candidate_openssl_source_block(good,"clean","isolated")!=root or any(flow_ordinary(line) for line in block):
+    if candidate_openssl_source_block(good,"clean","isolated")!=keyring or any(flow_ordinary(line) for line in block):
         raise AssertionError("exact isolated source transcript control refused")
     def replace(position,replacement):
         changed=list(good);changed[position]=(changed[position][0],replacement);return changed
@@ -592,9 +591,10 @@ def source_transcript_controls(negative_rows,theorem,source):
         (replace(13,"gpg:                using RSA key "+("0"*40)),"clean","isolated"),
         (replace(17,"Primary key fingerprint: "+("0"*40)),"clean","isolated"),
         (replace(18,"     Subkey fingerprint: "+("0"*40)),"clean","isolated"),
-        (replace(3,block[3].replace("/"+("a"*32)+"/","/"+("b"*32)+"/")),"clean","isolated"),
-        (replace(1,block[1].replace("/external/","/external/../external/")),"clean","isolated"),
-        (replace(1,block[1].replace(OPENSSL_SOURCE_REPO,"foreign_repository")),"clean","isolated"),
+        (replace(3,block[3].replace("a1234B5678","b1234B5678")),"clean","isolated"),
+        (replace(1,block[1].replace("/tmp/","/tmp/../tmp/")),"clean","isolated"),
+        (replace(1,block[1].replace("fang-verify.","foreign.")),"clean","isolated"),
+        (replace(1,block[1].replace("a1234B5678","a1234B56789")),"clean","isolated"),
         (replace(9,block[9]+" PRIVATE_SYNTHETIC_CANARY_NEVERSHARE"),"clean","isolated"),
         (good,"equivalent","isolated"),(good,"restored","isolated"),(good,"clean","system"),
     )

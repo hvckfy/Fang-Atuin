@@ -79,8 +79,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git -C fang-secure-reference rev-parse HEAD)" = d5c91a7e747cf04868068aad6b9d94c40efdba9e
           test "$(git -C fang-secure-reference rev-parse HEAD^{tree})" = 4ede39f9ac3c14d4eb18fd640d003b299e19b03e
-          test "$(grep -Fc '    commit = "d5c91a7e747cf04868068aad6b9d94c40efdba9e",' packages/atuin-secure-startup/MODULE.bazel)" = 11
-          # Exact updated PG/secure trees and unchanged SQLx/provider trees.
+          test "$(grep -Fc '    commit = "d5c91a7e747cf04868068aad6b9d94c40efdba9e",' packages/atuin-secure-startup/MODULE.bazel)" = 14
+          # Pin the private file reader alongside the secure PostgreSQL stack.
+          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-secrets)" = 9492c4d029667ccdf9e552a1db28396df657eec3
           test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-postgres)" = 2ed10a0b9e94bcf1306fdd025e3b11badd9a27b3
           test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-postgres-secure)" = edae3ba5663e4366e7d402e0ed1665962902ce26
           test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-sqlx-profile)" = 3357f7edac75f0b3c122efd3a26196998e1c75fc

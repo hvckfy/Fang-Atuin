@@ -1,13 +1,6 @@
 # Optional record HTTP document boundary
 
-Source candidate for #2 and #3, with #7 still blocked on genuine
-integrated, authorized unchanged-client synchronization. It uses the actual
-record codec and pinned Fang APIs, independently from the root application
-and protected owners. The optional scoped page composition uses the
-existing ordinary PostgreSQL records and method-only session libraries,
-with no provider setup. This package registers no runtime route, capability,
-listener, startup option, user action, or service authority. No record,
-credential, database operation implementation, or provider-processing changes.
+The [sync dispatcher](../../cmd/main.rt) uses this package's `extract_upload` to validate a buffered record array before submitting a job. The caller owns authorization, deadlines and the response. This package also provides standalone response constructors and scoped PostgreSQL examples for the [record codec](../atuin-record-codec/README.md). Their tests exercise those boundaries independently of the running service.
 
 The record codec already implements a 2-byte through 1 MiB explicit complete
 JSON document profile. Its caller owns selection and count limits. The
@@ -57,7 +50,7 @@ validate the ownership-transfer step, not a second run of #58's real
 database composition, and do not establish service route or authorization
 behavior.
 
-The future listener retains its independent configured response-body cap.
+The sync listener has its own response-body cap.
 A later independently reviewed fresh hosted ordinary fixture must witness
 actual expanded response wire bytes under the exact configured cap (and
 refusal under a lower cap) before any claim of expanded HTTP transport
@@ -119,10 +112,16 @@ count error. No partial result, truncation or arbitrary body reformatting
 occurs. This is not a stock error-status/precedence or unrestricted stock
 record-size profile.
 
-The upload path uses Fang's buffered `json_tree_with_limits` and passes
-the admitted index to `decode_tree`. Only rejected input uses the borrowed
-validator again to preserve media, syntax and index error categories.
-The byte ceiling and the accepted media spellings are unchanged.
+The [extractor](src/upload.rt) calls Fang's `Request::indexed_json` once and passes the admitted tree to `decode_tree`. Rejections keep their original categories without a second document parse.
+
+| Input | Result |
+|---|---|
+| Invalid media, bytes, syntax or depth, including a malformed suffix after the index fills | `UploadError::Request` with Fang’s document error |
+| Well-formed JSON exceeding 8,192 indexed values, counting the root array | `UploadError::Codec(RecordError::Document)` |
+| A complete indexed array with more than 128 records | `UploadError::Codec(RecordError::BatchLimit)` |
+| Valid typed records above the caller’s lower count limit | `UploadError::CountLimit` |
+
+The sync handler maps extraction errors to HTTP 400. Transport admission may reject a request before the handler runs.
 
 Five additional synthetic native witnesses use the existing ordinary target:
 exact empty, one and 100 record documents; selected count refusal at 101,
@@ -136,16 +135,7 @@ explicit codec ceiling does not configure or increase the listener's
 request-body budget, and no expanded HTTP upload wire support is claimed.
 A fresh exact hosted proof/native result is required.
 
-For actual Stage 3 compatibility the future authorized route must compose
-the authenticated storage owner, this bounded document admission, the
-existing scoped write/transaction operation, correct stock status/error
-policy and an independently demonstrated end-to-end HTTP body/count and
-record-size profile. The pinned stock client uploads the whole negotiated
-page and does not subdivide a rejected upload by bytes. Verify real unchanged
-multi-device sync including a 100/100/1 eligible-small-record split, repeated
-sync and separate count/byte failure cases before any capability advertisement
-or Stage 3 benchmark. No live route, capability, full client parity or
-benchmark is implemented by this candidate.
+The [Stage 3 profile](../../docs/PROTOCOL.md#shared-package-integration) selects a limit of 100 records and 1 MiB per document. The pinned client sends a whole negotiated page and does not subdivide a rejected upload by bytes. Verification for this revision still requires multi-device sync, 100/100/1 pages, retries and separate count and byte refusals.
 
 ## Scoped upload preparation and existing write composition (source candidate)
 
@@ -187,10 +177,9 @@ The caller retains account/authorization and session ownership, including
 the existing mandatory discard on Write(Finish) or Write(CommitUnknown).
 There is no implicit release, reconnection, replay, new post-COMMIT
 cancellation decision, or HTTP error-status mapping. Loss of a success
-response does not establish a rolled-back transaction. A production
-UUIDv7 generator is not supplied: the pinned UUID parser library does not
-own time or entropy, and the existing write-source contract remains a
-separate reviewed prerequisite for actual runtime integration.
+response does not establish a rolled-back transaction. The [sync service](../../cmd/store.rt)
+samples a timestamp per row and calls `fang_uuid_random::generate_batch_at`.
+Standalone users supply their own reviewed UUIDv7 source.
 
 Three additional native test witnesses use the same ordinary package
 target. They distinguish actual decoded ciphertext byte length from JSON
@@ -207,7 +196,4 @@ dependency, workflow, provider or capability is introduced. Actual
 current-source hosted proof/native checks and independent review remain
 required.
 
-Real nonempty authorized upload, unchanged client multi-page sync,
-idempotent repeat behavior, service configuration and actual backend
-resource disposal still need their end-to-end gates before a capability
-is advertised or a Stage 3 benchmark is run.
+The [migration plan](../../PLAN.md#shared-fang-packages) tracks fresh client and backend checks for the integrated executable, including both writer modes. Package fixtures alone cannot establish client parity.

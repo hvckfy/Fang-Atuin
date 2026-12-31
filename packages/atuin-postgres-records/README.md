@@ -1,6 +1,6 @@
 # PostgreSQL typed record operations (optional, stage 2)
 
-This independently versioned module provides a narrow read profile and explicitly caller-authorized insert and store-reset slices of [Fang-Atuin #3](https://github.com/hvckfy/Fang-Atuin/issues/3). It consumes the existing [typed record package](../atuin-record-codec/README.md) and pinned Fang PostgreSQL driver. There are no default runtime dependencies or writes in the root health executable, no routes or auth, no database constructor or automatic migration, no duplicated UUID parser or generator, and no new external dependency or FFI. Inserts and store deletion occur only through separate explicit interfaces described below; real deployment remains gated.
+This module implements caller-authorized PostgreSQL reads, inserts and store resets for [Fang-Atuin #3](https://github.com/hvckfy/Fang-Atuin/issues/3). The [sync service](../../cmd/store.rt) supplies a database lease, session digest or authorized account scope, and internal IDs. The package uses the [typed record codec](../atuin-record-codec/README.md) and [pinned Fang PostgreSQL driver](MODULE.bazel). Schema migration, listener startup and credential verification stay with the caller.
 
 ## Exact reference contract and boundary
 
@@ -8,7 +8,7 @@ The stable upstream [PostgreSQL ordinal dialect and read methods](https://github
 
 These functions use fixed statements, typed binds for user/tag/host/start/count, fully qualified public.store, and transaction-local pg_catalog search_path. For defense in depth, select user_id and verify it matches the supplied scope before returning any result; page rows must also match host/tag bytes and strict ascending idx at or beyond start. The [Fang #639 driver](https://github.com/hvckfy/Rattle-Fang/blob/cc2e5c4f753f58f32c789728b7b65cd43eabc81c/packages/fang-postgres/src/wire.rt) binds and returns 16-byte binary UUIDs (OID 2950). The status query retains the original byte ordering. Textual UUID input/output is available explicitly through the separate typed-record package's FangUuidCodec, using the merged native [Fang #474](https://github.com/hvckfy/Rattle-Fang/pull/474) codec pinned independently. The disposable read fixture checks a complete page roundtrip through that adapter. At exact UUID adapter head `942e1b4d`, [native/proof/independent JSON](https://github.com/hvckfy/Fang-Atuin/actions/runs/51544648592/job/159301675755) and [real PostgreSQL record/read/write/reset regression](https://github.com/hvckfy/Fang-Atuin/actions/runs/51544648559/job/159301675602) passed, including complete real database UUID-byte roundtrip; no routes, authentication, UUIDv7 generation or unchanged-client sync are established.
 
-Each read uses a caller-owned idle session, explicit repeatable-read/read-only snapshot, local search_path and row_security=off (fail closed when RLS would filter), and validates actual settings and InTransaction after commands. Always attempt rollback for synchronized open/failed states; recoverable BEGIN errors confirm or restore Idle; Finish denotes an unusable session the caller must discard. This is not a permanent transaction privilege or authorization guarantee. Exact selected column names/OIDs and field shapes are checked, existing legacy malformed/out-of-range/oversized records reject the whole result, and opaque data/envelope strings remain unchanged. No input values or database error details are retained in error types. Non-deterministic tag collations can match different byte strings; reject such a returned page rather than misassign a series. Real parity is only evaluated on the documented disposable default-collation profile.
+Each transaction-based read uses a caller-owned idle session, explicit repeatable-read/read-only snapshot, local search_path and row_security=off (fail closed when RLS would filter), and validates actual settings and InTransaction after commands. Always attempt rollback for synchronized open/failed states; recoverable BEGIN errors confirm or restore Idle; Finish denotes an unusable session the caller must discard. This is not a permanent transaction privilege or authorization guarantee. Exact selected column names/OIDs and field shapes are checked, existing legacy malformed/out-of-range/oversized records reject the whole result, and opaque data/envelope strings remain unchanged. No input values or database error details are retained in error types. Non-deterministic tag collations can match different byte strings; reject such a returned page rather than misassign a series. Real parity is only evaluated on the documented disposable default-collation profile.
 
 ## Session statements
 
@@ -42,6 +42,8 @@ The initial explicit-profile head `b2f11c499a16404c563217342e3d4863ece404ec` pas
 
 ## Scoped read-only repository candidate (stage-3 prerequisite)
 
+The following notes describe the earlier read-only integration. The [current writer](#strict-sync-lease-upload) and [current pins](MODULE.bazel) have since changed.
+
 The independently pinned record reader now selects the existing merged Fang [#512](https://github.com/hvckfy/Rattle-Fang/pull/512), exact `193127579895f396ef7e106dc21645934f370add`, replacing only its previous `0fbff190e7d5467b26b9a2769f5cf5106a9a9961` PostgreSQL override. The record-codec and JSON/UUID pins, standalone/root HTTP, PostgreSQL schema/native-migrations and optional secure-startup six-module/provider pins remain byte-identical. No new dependency family, FFI, provider, schema or SQL statement is introduced. This is a separate read-only composition slice, not an actual secure listener change.
 
 The original public `next_records`, `series_tails`, `next_records_json`, `add_records` and `reset_store` signatures and owner/session behavior remain unchanged. The new `next_records_scoped`, `series_tails_scoped` and `next_records_json_scoped` accept a borrowed `&mut S: fang_postgres::SessionOperations`: the actual caller-owned Session or its exclusive SessionLease, not the underlying socket or pool owner. They use the existing fixed SQL, typed bind, trusted-read scope, row/metadata/encoding checks, and 64/128/explicit 100 and 1 MiB bounds. `ScopedReadTimeout::from_millis` requires 1–60,000 whole milliseconds, proven by the new production-linked scalar comparison; it sets every individual database operation deadline, not a whole-page/total transaction limit or lease checkout deadline.
@@ -52,7 +54,7 @@ Hosted verification adds four actual native scripted-peer groups: timeout bounda
 
 All original 22 reader/write/reset/page bound mutations are retained; add four named timeout-bound dual-owner defects, one equivalent timeout comparison, exact separately counted `found 1 error` per actual production/test owner with a single terminal Exit 1 build-failure summary, and finite malformed log controls. Both equivalent comparisons and byte-restored original now require the successful theorem build and an uncached actual native reader test; mutation and positive source bytes are read back before and after the relevant action. The dedicated workflow retains existing verdict checks and additionally binds ten selected local source/proof/typing/contract/test/fixture verdict actions, actual unique compiler Genrule/source and core/Linux checked-logic/hash maker/input IDs from the pinned rules, all exact named/direct standard and package contract/interface inputs and same-producer side outputs, exact local AnTT selector-to-declared-source bijection (the library and real read-fixture theorem inherit the sole proof file; the plain harness and nonconsuming roles do not), restricted own-output selectors, no added axioms/no fallback, explicit absence of a declared native ledger and refusal of any unexpected ledger or symlink. Retain only sanitized checked relative IDs/paths and argument/source/graph hashes, never raw arguments/environment. No claim of whole repository, pool, PostgreSQL or cryptographic correctness. Fresh hosted results required.
 
-Write/reset still use their original standalone Session<T> paths. They cannot be generalized simply by changing the trait parameter: ordinary `query(\"COMMIT\", ...)` would bypass the merged lease's strict failed-COMMIT retirement, and an owned source must supply/validate UUIDs before checkout. A separate slice must use strict declared COMMIT/rollback, exact command/no-data states and no automatic replay, keeping failed charge until disposal. Secure-startup's retained service role and six existing provider pins must be aligned separately with actual typed operations and both provider-mode acceptance, without exposing raw `SessionLease`, adding new FFI or holding a lease during credential work. No account/session implementation, authentication route or capability/benchmark claim is established here; #3/#4/#7 remain open.
+At this stage, writes and resets still used the original standalone `Session<T>` paths. Ordinary `query("COMMIT", ...)` would bypass the lease's strict failed-COMMIT retirement. The [scoped write implementation](#scoped-writes-and-resets-stage-3-candidate) uses declared command tags, exact NoData status and explicit disposal. The retained service role has separate provider and backend checks.
 
 ## Proposed verification
 
@@ -70,9 +72,9 @@ The exact initial read candidate b79b4e3aaae1fbc989967d7de5569e82485590ed passed
 The upstream [ordinal SQL insert and atomic batch](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/db/mod.rs) uses a separate internal UUIDv7 per row and broad ON CONFLICT DO NOTHING. This narrowed profile uses ON CONFLICT (user_id,host,tag,idx) DO NOTHING for series idempotency, leaving the first stored client ID and payload unchanged. Unlike upstream's broader abnormal conflict suppression, a visible accidental internal UUID primary-key collision rejects the batch, including if its series tuple would otherwise be an idempotent duplicate; an actual concurrent conflicting insert also fails at the primary key. Pre/post duplicate visibility checks do not reserve an unused skipped ID or prove global uniqueness against external writers. The insert interface does not update or delete records, migrate or retry; the separately authorized reset API below is a different operation. This deliberate abnormal-path difference is not complete upstream equivalence.
 
 - WriteScope is a caller-trusted positive user ID plus a separate required authorization decision by the application; it is not an authentication proof. Never construct from request-submitted identity. The caller also establishes transport security and independently reviewed existing schema/constraints.
-- Require a trusted InternalUuidV7Source interface, eventually the reviewed reusable [Fang #470](https://github.com/hvckfy/Rattle-Fang/issues/470). Before BEGIN, allocate every ID (at most 128), reject wrong version nibble/RFC variant or duplicates in the batch, and abandon a failed/cancelled source without writes. This validates bit shape and finite uniqueness only, not timestamp/randomness/global collision freedom. No private generation, v4 substitution, default source or runtime fixture.
-- Explicit single READ COMMITTED, READ WRITE transaction, transaction-local pg_catalog search_path and row_security=off, check actual settings. All values are binary typed parameters. PostgreSQL native UUID conversion from exactly 16 typed bytes avoids a second text codec; the record codec reuses FangUuidCodec for textual UUID roundtrips. Actual UUIDv7 generation and wire route compatibility remain separate gates. Reject unexpected command shape; INSERT 0 1 counts inserted, INSERT 0 0 counts series duplicate after collision controls. All records succeed/skip or roll back, no returned partial report. An empty batch is a no-op on an idle caller session if cancellation is not observed; if the flag is set at an explicit check it returns Cancelled even for an empty batch.
-- The caller-owned atomic cancellation flag is checked before each ID generation, before BEGIN, between SQL operations and immediately before COMMIT. Cancellation observed at an explicit check before COMMIT rolls back synchronized open state. These checks are not atomic with the subsequent COMMIT send: if the flag changes after the last check, COMMIT may proceed. It cannot interrupt an in-flight call, impose a total transaction wall-clock limit, or guarantee rollback after COMMIT has begun. Each underlying driver call is bounded by the caller's existing per-operation deadline. Verify exact BEGIN, ROLLBACK and COMMIT command tags, empty rows/columns and expected transaction status; a wrong tag is not successful completion. A failed/closed or mismatched rollback is Finish; a failed/unsynchronized or mismatched COMMIT is always CommitUnknown, even if a cleanup rollback succeeds or Idle was observed. Discard those sessions and only reconcile/retry through a separately designed idempotency layer. Never auto-replay.
+- Supply an `InternalUuidV7Source`. The [sync worker](../../cmd/store.rt) takes one Unix millisecond timestamp per record and calls `fang_uuid_random::generate_batch_at` once. An empty batch takes no entropy. For a nonempty batch Fang validates all timestamps before one provider call. The record package checks the version, RFC variant and uniqueness within the batch before BEGIN. Database collision checks are still required.
+- Explicit single READ COMMITTED, READ WRITE transaction, transaction-local pg_catalog search_path and row_security=off, check actual settings. All values are binary typed parameters. PostgreSQL native UUID conversion from exactly 16 typed bytes avoids a second text codec; the record codec reuses FangUuidCodec for textual UUID roundtrips. The UUID generator and wire route require separate verification. Reject unexpected command shape; INSERT 0 1 counts inserted, INSERT 0 0 counts series duplicate after collision controls. All records succeed/skip or roll back, no returned partial report. An empty batch is a no-op on an idle caller session if cancellation is not observed; if the flag is set at an explicit check it returns Cancelled even for an empty batch.
+- The caller-owned atomic cancellation flag is checked before accepting each ID from the source, before BEGIN, between SQL operations and immediately before COMMIT. Cancellation observed at an explicit check before COMMIT rolls back synchronized open state. These checks are not atomic with the subsequent COMMIT send: if the flag changes after the last check, COMMIT may proceed. It cannot interrupt an in-flight call, impose a total transaction wall-clock limit, or guarantee rollback after COMMIT has begun. Each underlying driver call is bounded by the caller's existing per-operation deadline. Verify exact BEGIN, ROLLBACK and COMMIT command tags, empty rows/columns and expected transaction status; a wrong tag is not successful completion. A failed/closed or mismatched rollback is Finish; a failed/unsynchronized or mismatched COMMIT is always CommitUnknown, even if a cleanup rollback succeeds or Idle was observed. Discard those sessions and only reconcile/retry through a separately designed idempotency layer. Never auto-replay.
 - The correctness-first path adds round trips for explicit settings, collision checks and individual inserts; no speed claim. Later optimization must preserve the abnormal collision, atomicity, scope, cancellation and commit-uncertainty contract.
 
 The added native scalar proof is exactly the write-count comparison, not a proof of UUID randomness, database atomicity, auth or full parity. Proposed additional native tests exercise exact UUID shape, uniqueness, fail-before-BEGIN, cancel before and during a scripted transaction, SQL command tags including wrong BEGIN/ROLLBACK/COMMIT tags, rollback/error and EOF/SQLSTATE after COMMIT. Two new isolated write-count mutations must fail the exact theorem, alongside existing read mutations. The proposed isolated PG17.6 writer fixture uses the existing seeded test database, synthetic users and fixture-only fixed UUIDv7 values. It witnesses duplicate changed payload/client ID preservation, tenant separation, preallocation source/cancellation failure, second-row internal-ID collision and second-row actual CHECK error with no first-row commit, RLS refusal, restored session settings and independent psql row-count/internal-ID/data checks. The same read fixture continues to run. This does not grant use with real credentials, production data or actual original CLI; see the exact historical write evidence below; no benchmark.
@@ -107,14 +109,9 @@ The new scripted consumer fixtures admit ordinary synchronized ERROR plus exact 
 
 ## Scoped writes and resets (stage 3 candidate)
 
-The additive synchronous repository path consumes an owned, single-use
-`PreparedRecordWrite` constructed from caller-authorized scope, immutable
-typed records and a separately provided UUIDv7 source **before** checkout.
-Existing typed limits and batch-local ID shape/uniqueness checks apply; the
-owner is neither a body-byte budget nor a global uniqueness/entropy or
-authentication guarantee. No raw session or password is retained. The
-explicit `ScopedWriteTimeout` uses the existing proved 1–60000 ms
-per-operation predicate, not a checkout or whole-batch deadline.
+The caller supplies a single-use `PreparedRecordWrite` with an authorized scope, typed records and internal IDs. Standalone callers can prepare the batch before checkout. The sync service already holds the lease used for authorization and prepares the batch before BEGIN. The batch retains no database connection or credential. `ScopedWriteTimeout` bounds each operation individually to 1–60,000 ms.
+
+The [shared write adapter](src/write.rt) applies the same transaction boundaries to per-row inserts, batched uploads and [reset](src/reset.rt). It borrows the session so the application can release a healthy connection after a missing-session refusal and deliberately discard one after an internal error. The latter includes a rejected settings check even if rollback restored idle status. [Fang #790](https://github.com/hvckfy/Rattle-Fang/issues/790) tracks this distinction for managed transactions. The service uses `SessionLease::transaction` for its separate [read-only startup checks](../../cmd/account.rt).
 
 The scoped writer preserves the existing SQL and binds, including explicit
 series conflict DO NOTHING, before/after visible internal-ID collision
@@ -131,12 +128,11 @@ reports Idle; a concrete pooled owner remains charged until disposed.
 
 The earlier scoped write candidate used the merged Fang #522 commit
 `ba9374a4cc07d65de61f8b5d3fa1ba6a73e1d8b8` (tree `474640d90b3fd87a8463c6fb48fe722f437591c9`).
-The core Fang and UUID pins remain unchanged, as do the other optional
-consumer roots. The original source candidate and the final merged driver
-have byte-identical contents for all 32 tracked package files. Fresh hosted
-native, proof/mutation, exact graph, independent fixture and disposable
-PostgreSQL gates are still required; no result for this consumer is asserted. No new route, authentication,
-credential storage, UUID generator, database provider or performance claim.
+That earlier candidate kept the core and UUID pins unchanged. Its driver
+and the merged driver had identical contents for all 32 tracked package
+files. The [new integration](../../PLAN.md#shared-fang-packages) requires fresh hosted
+native tests, proof and mutation checks, graph verification, an independent
+consumer and disposable PostgreSQL fixtures.
 
 
 ### Pending expanded evidence
@@ -261,20 +257,26 @@ claimed.
 
 ### Strict sync lease upload
 
-Use add_prepared_records_leased only on the pinned store schema.
+Use `add_prepared_records_leased` only on the pinned store schema.
 The strict BEGIN is unchanged. The first statement combines the four
 verified settings with one qualified collision lookup, explicitly
 refusing active RLS. All other ID probes use bound parameters.
-The driver counts each INSERT inside the same explicit transaction,
-up to 100 sets and 1 MiB of text per group. Zero counts require a
+The driver counts each INSERT inside the same explicit transaction.
+Batches use `execute_many_in_transaction` with up to 100 parameter sets
+and 1 MiB of text per group. Zero counts require a
 second collision check. Cancellation is cooperative between exchanges
 and before COMMIT. Use the existing scoped operation when per-row
 round trips are required. Discard on Finish or CommitUnknown, never
 retry automatically. Strict DISCARD ALL still applies after success.
 
-For the opt-in dedicated role only, add_prepared_records_cached uses
-SCOPED_FIRST_ID_SQL to verify preconfigured settings without mutating
-them. Register that probe, COLLISION_SQL and GROUP_IDS_SQL as reads,
-and INSERT_SQL as the only scoped insert. Keep the ordinary reset entry
-point on a strict lease. Both upload modes share the same batch,
-cancellation, conflict, rollback and unknown-commit handling.
+For the opt-in dedicated role only, `add_prepared_records_cached` uses
+`SCOPED_FIRST_ID_SQL` to verify preconfigured settings without mutating
+them. Register that probe, `COLLISION_SQL` and `GROUP_IDS_SQL` as reads,
+and `INSERT_SQL` as the only scoped insert. Keep reset on a strict lease.
+Both upload modes share the same batch, cancellation, conflict, rollback
+and unknown-commit handling.
+
+The [disposable writer fixture](tests/write_backend.rt) checks the one-slot
+pool counters after session refusals, internal ID collisions, and cancellation
+after a batch containing both a duplicate and a new row. It checks the
+replacement session and queries the table for the cancelled row.

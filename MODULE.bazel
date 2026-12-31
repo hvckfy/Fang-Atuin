@@ -142,3 +142,27 @@ register_toolchains(
     "@rust_toolchains//:all",
     dev_dependency = True,
 )
+
+bazel_dep(name = "fang_secrets", version = "0.1.0")
+git_override(
+    module_name = "fang_secrets",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
+    strip_prefix = "packages/fang-secrets",
+)
+
+bazel_dep(name = "fang_workers", version = "0.1.0")
+git_override(
+    module_name = "fang_workers",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
+    strip_prefix = "packages/fang-workers",
+)
+
+bazel_dep(name = "fang_uuid_random", version = "0.1.0")
+git_override(
+    module_name = "fang_uuid_random",
+    remote = "https://github.com/hvckfy/Rattle-Fang.git",
+    commit = "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
+    strip_prefix = "packages/fang-uuid-random",
+)

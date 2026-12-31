@@ -1,6 +1,6 @@
 # Implementation plan
 
-Compatibility baseline: [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0), source commit `d57805f70157da858c3d7fb6644315cc7720f1dc`, unchanged client and existing database behavior. Every module root that uses Fang pins `3ff181b7f5d45a7ae5ef292235bf886aa212ddbc` for the core and its packages; Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56`, Bazel 9.3.1.
+The compatibility baseline is [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0) at `d57805f70157da858c3d7fb6644315cc7720f1dc`, with the unchanged client and existing database behavior. The [module roots](MODULE.bazel) select Fang `d5c91a7e747cf04868068aad6b9d94c40efdba9e`, Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` and Bazel 9.3.1.
 
 | Stage | Acceptance | Tracking | Benchmark gate |
 |---|---|---|---|
@@ -20,9 +20,29 @@ The merged [outer HTTP response envelope](src/http_response.rt) moves the existi
 
 The [standalone listener environment subset](cmd/main.rt) is a source candidate for [#5](https://github.com/hvckfy/Fang-Atuin/issues/5): preserve the default IPv4 loopback health endpoint, allow only a bounded numeric stock-named `ATUIN_PORT`, refuse non-loopback `ATUIN_HOST` and malformed values, and retain the benchmark backlog range without a non-UTF-8 fallback. It uses the existing ordinary [health command fixture](tests/health.sh), not a new check family. No production listener, secret, TOML file, proxy, metric, webhook or database configuration is introduced. Upstream service-link and full deployment compatibility remain unimplemented; fresh hosted evidence is pending and #5 remains open.
 
+## Shared Fang packages
+
+[Issue #74](https://github.com/hvckfy/Fang-Atuin/issues/74) tracks this source integration. The following table describes the candidate. Acceptance on its exact revision is pending.
+
+| Component | Shared API in use | What stays in Fang-Atuin |
+|---|---|---|
+| [Work queue](cmd/main.rt) | `fang_workers::Executor` and `try_submit` | Worker configuration, 32 queued jobs, overload response, account locks and cancellation checks |
+| [Private files](README.md#shared-fang-packages) | `fang_secrets::Secret` for startup files, nonempty credentials and owned request data | Exact lengths, explicit empty values and file provisioning |
+| [Record pages](packages/atuin-record-codec/README.md#borrowed-page-encoding) and [uploads](packages/atuin-record-http-response/src/upload.rt) | `JsonBuffer`, `JsonStringRef` and `Request::indexed_json` | Field order, aliases, limits, typed errors and conflict rules |
+| [Internal IDs](cmd/store.rt) | `fang_uuid_random::generate_batch_at` | One clock sample per record, duplicate checks and database collision handling |
+| [Startup](cmd/account.rt) | Secure PostgreSQL `readiness::probe` and a separate read-only `SessionLease::transaction` | Session-table access, scoped writer checks and the decision to start serving |
+
+Three driver capabilities remain open.
+
+- [Fang #790](https://github.com/hvckfy/Rattle-Fang/issues/790) tracks explicit retirement of a managed transaction's lease. [Record writes and resets](packages/atuin-postgres-records/src/write.rt) keep the caller in control of disposal. A rejected writer configuration requires retirement even when rollback restores an idle connection.
+- [Fang #791](https://github.com/hvckfy/Rattle-Fang/issues/791) tracks a readiness check on a lease the caller retains. The [secure startup fixture](packages/atuin-secure-startup/src/service_pool.rt) needs the identity of each held backend. The shared probe releases its slot by closing the observed connection.
+- [Fang #792](https://github.com/hvckfy/Rattle-Fang/issues/792) tracks bounded `RETURNING` results and data-changing common table expressions in managed transactions. [Account and session writes](cmd/account.rt) keep explicit transaction boundaries to check returned IDs and clean up related rows atomically.
+
+Before accepting the migration, check the package and protected fixture graphs, both PostgreSQL writer policies and the unchanged Atuin 18.29.0 client. Exercise 100/100/1 pages, retries, malformed requests, tenant isolation, refusal with reuse, cancellation, rollback and lost commit acknowledgement. Measure strict and scoped writers separately against the previous build. Retain the paired samples, throughput, P99, P99.9, CPU per operation, peak RSS, errors, database exchanges and resets.
+
 ## Stage 2 progress
 
-Apart from the current #7 status below, the entries of the stage 2 and stage 3 progress sections keep the status, pins and open gates of their own revision.
+The Stage 2 and Stage 3 progress entries below record the pins, evidence and open questions of their respective revisions. See [shared Fang packages](#shared-fang-packages) for the current migration.
 
 The [optional read-only PostgreSQL schema snapshot](packages/atuin-postgres-schema/README.md) is the first slice of #3: exact SQLx migration ledger checksums, finite ledger length and a selected catalog witness. Ordinary CI runs the production scalar proof, negative proof mutations, unit/wire-state tests and independently seeded disposable PostgreSQL 17.6 drift controls. The [hosted proof, mutation and real-backend run](https://github.com/hvckfy/Fang-Atuin/actions/runs/51480383193/job/159091231278) passed on initial exact head `005695d0`, including both planted proof defects and all 17 backend fixture invocations; subsequent head checks remain mandatory. The legacy schema fixture, complete constraint/index/default verification, explicit authentic transport, migration execution and upgrade-path evidence, typed encrypted record storage, user-scoped transaction semantics and unchanged-client integration remain open; the [compatibility contract](docs/COMPATIBILITY.md) and its inert fixture corpus still govern the eventual full acceptance. This package is not a readiness hook and does not change benchmark gates.
 
@@ -58,7 +78,7 @@ The [explicit store-reset interface](packages/atuin-postgres-records/README.md#e
 
 ## Stage 3 progress
 
-The current #7 result is the [comparison with Atuin 18.29.0](benchmarks/atuin-18.29.0-separate-machine/README.md) on a separate machine. It covers [Fang 3ff181b7](docs/STAGE3.md#fang-3ff181b7-repeat), the [session checks inside the read and upload statements](docs/STAGE3.md#session-checks-inside-the-statements) and the [release build](docs/STAGE3.md#release-build), merged in [#70](https://github.com/hvckfy/Fang-Atuin/pull/70). Downloads are faster than stock Atuin, upload throughput and P99 are equal, and server CPU and memory are lower.
+The [comparison with Atuin 18.29.0](benchmarks/atuin-18.29.0-separate-machine/README.md) measured the earlier #7 release build on a separate machine. It covers [Fang 3ff181b7](docs/STAGE3.md#fang-3ff181b7-repeat), the [session checks inside the read and upload statements](docs/STAGE3.md#session-checks-inside-the-statements) and the [release build](docs/STAGE3.md#release-build), merged in [#70](https://github.com/hvckfy/Fang-Atuin/pull/70). Downloads were faster than stock Atuin, upload throughput and P99 showed no clear difference, and server CPU and memory use were lower.
 
 The [hosted release repeat](benchmarks/stage3-52423002735/README.md) completed at `8175d6b8`. Against stock Atuin, download and mixed RPS increased by 75.3% and 19.1%; upload RPS decreased by 8.9%. Median server CPU per operation and peak RSS were lower on all three workloads. This is separate Stage 3 evidence, not the Stage 5 comparison or a measurement of later revisions.
 

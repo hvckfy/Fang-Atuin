@@ -4,7 +4,7 @@
 //! No route registration, authorization, account scope, or storage operation.
 use atuin_record_codec::{decode_tree, Error as RecordError,
     Record, RecordDocumentLimit, UuidCodec, MAX_RECORDS};
-use fang::{JsonError, JsonLimits, Request};
+use fang::{JsonError, JsonIndexError, JsonLimits, Request};
 
 /// Caller-selected count and complete document limits are independent.
 #[derive(Clone, Copy)]
@@ -40,9 +40,8 @@ impl UploadLimits {
 /// its body. The caller owns route, account authentication, authorization,
 /// per-record service policy and any later insertion/transaction.
 ///
-/// Fang checks the media type and indexes an admitted document once.
-/// Only on rejection use the borrowed validator to distinguish invalid
-/// input from a valid document that exhausted the tree index.
+/// Fang indexes the body once, including on rejection. A document error
+/// anywhere in the input takes precedence over exhaustion of the index.
 ///
 /// The codec keeps its own batch/field/UUID/shape refusals. The selected
 /// count is checked on the complete typed result (at most MAX_RECORDS);
@@ -52,13 +51,10 @@ pub fn extract_upload<C: UuidCodec>(request: &Request, codec: &C,
     limits: UploadLimits) -> Result<Vec<Record>, UploadError> {
     let json_limits = JsonLimits::new(limits.document.max_bytes())
         .ok_or(UploadError::InvalidDocumentLimit)?;
-    let tree = match request.json_tree_with_limits(json_limits) {
-        Ok(tree) => tree,
-        Err(_) => {
-            request.json_with_limits(json_limits).map_err(UploadError::Request)?;
-            return Err(UploadError::Codec(RecordError::Document));
-        }
-    };
+    let tree = request.indexed_json(json_limits).map_err(|error| match error {
+        JsonIndexError::Document(reason) => UploadError::Request(reason),
+        JsonIndexError::IndexFull => UploadError::Codec(RecordError::Document),
+    })?;
     let records = decode_tree(&tree, codec).map_err(UploadError::Codec)?;
     if records.len() > limits.max_records { return Err(UploadError::CountLimit); }
     Ok(records)

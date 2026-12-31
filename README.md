@@ -4,11 +4,11 @@ An experimental, independent implementation of the Atuin sync server using the [
 
 The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0), exact [source commit d57805f](https://github.com/atuinsh/atuin/commit/d57805f70157da858c3d7fb6644315cc7720f1dc). The goal is to preserve the unchanged upstream client protocol and existing database semantics.
 
-**Not production ready.** Fang-Atuin synchronizes the unmodified official client through PostgreSQL, but does not implement every feature of the original server. It is not yet a replacement for Atuin and is not affiliated with upstream.
+**Experimental.** Fang-Atuin targets PostgreSQL sync with the unmodified official client. Deployment compatibility and support for other Atuin features remain incomplete. This project is independent of upstream.
 
 ## Comparison with Atuin 18.29.0
 
-On one separate Linux machine, Fang-Atuin serves downloads with about 1.5 times the throughput of the original server and a lower P99. Upload throughput and P99 are equal. The server uses less CPU and memory on all three workloads. Mixed load depends on the writer: the opt-in scoped writer is faster than the original server by an amount that varies between runs, and the default writer is about 10% slower.
+These measurements predate the [shared Fang package changes](#shared-fang-packages). On a separate Linux machine, downloads reached about 1.5 times the throughput of the original server with a lower P99. Upload throughput and P99 showed no clear difference. Server CPU and memory use were lower on all three workloads. The scoped writer improved mixed throughput by different amounts across runs. The default writer was about 10% slower on mixed traffic.
 
 | Load | RPS | P99 ms | Server CPU µs/op | Peak RSS MiB | RPS change, scoped writer | RPS change, default writer |
 |---|---:|---:|---:|---:|---:|---:|
@@ -46,16 +46,22 @@ limit, and single-instance serialization of credential changes and sync.
 It does not implement the complete A3 administrative schema or support
 production databases. See [protocol differences](docs/PROTOCOL.md).
 
-The service [checks the session inside each page, status and upload statement](docs/STAGE3.md#session-checks-inside-the-statements) and is a [release build](docs/STAGE3.md#release-build).
+Page and status queries [check the session in the statement that reads records](docs/STAGE3.md#session-checks-inside-the-statements). Uploads check it again after taking the account lock. The scoped writer includes this second check in its first transaction query for nonempty batches.
 
-The service, the independent packages and the legacy fixture use one [Fang revision](docs/STAGE3.md#fang-3ff181b7-repeat), 3ff181b7.
+### Shared Fang packages
+
+The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) pins the service and its package consumers to [Fang `d5c91a7e`](https://github.com/hvckfy/Rattle-Fang/commit/d5c91a7e747cf04868068aad6b9d94c40efdba9e). The previous [`3ff181b7` comparison](docs/STAGE3.md#fang-3ff181b7-repeat) remains a baseline. Fresh client, PostgreSQL and benchmark results are pending.
+
+- **Private files.** Use an absolute `FANG_ATUIN_SYNC_DIR` under trusted directories. The Linux service must own each private file by effective UID. Use regular files with one link, mode `0400` or `0600`, and no symlinks in any path component. Startup requires Linux `openat2` and trusted access to `/proc/self/fd`. The loader preserves every byte. Supply exactly 64 bytes for each password and 32 bytes for `session-key`. Keep `service-password` available only for empty-database initialization. The TLS provider reads `ca.pem` separately.
+- **Request handling.** Fang schedules up to 32 queued jobs. The service keeps account serialization, authorizes requests and chooses HTTP responses. The [record codec](packages/atuin-record-codec/README.md) uses Fang's bounded JSON writer. Uploads use one JSON index and a single UUIDv7 batch per nonempty upload.
+- **Database startup.** The secure readiness probe retires its connection. A separate read-only transaction checks access to the session table and the optional writer policy. The [plan](PLAN.md#shared-fang-packages) explains why the pool fixture still holds each lease and why account and record writes keep explicit transaction boundaries.
 
 [Hosted acceptance](https://github.com/hvckfy/Fang-Atuin/actions/runs/52232371509)
 passed with the official 18.29.0 client on revision 9710a5e. The
 [Stage 3 client assertions](fixtures/upstream-client-reference/candidate.py)
 require disposable accounts and PostgreSQL.
 
-The [mount-prefix checks](tests/path-prefix/README.md#unified-command) exercise the same binary in health mode. Only the server links the existing TLS and password imports.
+The [mount-prefix checks](tests/path-prefix/README.md#unified-command) exercise the same binary in health mode. The server links the TLS and password providers and the Linux private-file loader.
 
 ### Earlier measurements and experiments
 

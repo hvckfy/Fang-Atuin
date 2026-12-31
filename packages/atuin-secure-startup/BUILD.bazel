@@ -6,9 +6,9 @@ rattle_library(
     deps = [
         "@fang_atuin//:fang_atuin_core",
         "@fang//:fang",
+        "@fang_secrets//:fang_secrets",
         "@fang_postgres//:fang_postgres",
         "@fang_postgres_secure//:fang_postgres_secure",
-        "@fang_tls_openssl//:fang_tls_openssl",
         "@fang_sqlx_postgres//:fang_sqlx_postgres",
         "@atuin_native_migrations//:atuin_native_migrations",
         "@rattle//library/std",
@@ -19,8 +19,8 @@ rattle_test(
     name = "startup_test",
     crate = ":atuin_secure_startup",
     cc_deps = [],
-    # Exactly the existing secure PostgreSQL adapter's conditional imports.
-    axioms = ["fang_tls_openssl::ffi::*"],
+    # The TLS adapter plus the single private file reader.
+    axioms = ["fang_secrets::ffi::fang_secret_read_private", "fang_tls_openssl::ffi::*"],
     foreign_stack = 524288,
     fallback = False,
 )
@@ -31,7 +31,7 @@ rattle_binary(
     srcs = ["cmd/main.rt"],
     deps = [":atuin_secure_startup", "@rattle//library/std"],
     cc_deps = [],
-    axioms = ["fang_tls_openssl::ffi::*"],
+    axioms = ["fang_secrets::ffi::fang_secret_read_private", "fang_tls_openssl::ffi::*"],
     foreign_stack = 524288,
     fallback = False,
 )
@@ -44,7 +44,7 @@ rattle_binary(
     srcs = ["tests/pool.rt"],
     deps = [":atuin_secure_startup", "@rattle//library/std"],
     cc_deps = [],
-    axioms = ["fang_tls_openssl::ffi::*"],
+    axioms = ["fang_secrets::ffi::fang_secret_read_private", "fang_tls_openssl::ffi::*"],
     foreign_stack = 524288,
     fallback = False,
 )

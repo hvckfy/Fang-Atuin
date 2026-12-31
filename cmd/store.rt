@@ -5,19 +5,27 @@ use atuin_postgres_records as pg;
 use atuin_record_codec::{self as codec, RecordDocumentLimit, StatusTail};
 use std::time::UNIX_EPOCH;
 
-// One bounded OpenSSL draw per nonempty upload. Consume independent
-// ten-byte slices, retaining the per-record timestamp and UUID checks.
-struct Ids<'a>(&'a [u8]);
+// Keep Atuin's per-record clock sample. Fang validates the entire batch
+// before one provider call and returns UUIDs in the same order.
+fn upload_ids(count:usize)->Result<Vec<fang_uuid::Uuid>,Reason>{
+    let error=Reason::DatabaseError;
+    let mut times=[0u64;pg::MAX_WRITE_RECORDS];
+    let stamps=times.get_mut(..count).ok_or(error)?;
+    for stamp in stamps.iter_mut(){
+        let millis=UNIX_EPOCH.try_elapsed().map_err(|_|error)?.as_millis();
+        if millis>u64::MAX as u128{return Err(error);}
+        *stamp=millis as u64;
+    }
+    fang_uuid_random::generate_batch_at(stamps).map_err(|_|error)
+}
+
+// The record package still rejects malformed and duplicate internal IDs
+// and checks for database collisions independently of series conflicts.
+struct Ids<'a>(&'a [fang_uuid::Uuid]);
 impl pg::InternalUuidV7Source for Ids<'_> {
     fn next_id(&mut self)->Option<[u8;16]>{
-        let now=UNIX_EPOCH.try_elapsed().ok()?;
-        let bytes=self.0.get(..10)?;
-        self.0=&self.0[10..];
-        let a=u16::from_be_bytes([bytes[0],bytes[1]]) & 0x0fff;
-        let mut b=[0u8;8];
-        b.copy_from_slice(&bytes[2..]);
-        let id=fang_uuid::Uuid::from_v7_parts(now.as_millis() as u64,a,
-            u64::from_be_bytes(b)&0x3fff_ffff_ffff_ffff).ok()?;
+        let id=*self.0.first()?;
+        self.0=&self.0[1..];
         Some(id.into_bytes())
     }
 }
@@ -28,7 +36,7 @@ pub(super) fn read(db:&mut Db<'_>,job:&Job)->Result<Vec<u8>,Reason>{
     let error=Reason::DatabaseError;
     let rt=pg::ScopedReadTimeout::from_millis(5000).ok_or(error)?;
     let result=if matches!(job.route,Route::Index){
-        match pg::session_status(db,&job.digest.0,rt).map_err(|_|error)?{
+        match pg::session_status(db,job.digest()?,rt).map_err(|_|error)?{
             Some(rows)=>{
                 let mut tails=Vec::with_capacity(rows.len());
                 for row in &rows{
@@ -42,7 +50,7 @@ pub(super) fn read(db:&mut Db<'_>,job:&Job)->Result<Vec<u8>,Reason>{
     }else{
         let q=job.page.as_ref().ok_or(error)?;
         let profile=pg::JsonPageProfile::new(100,MAX).map_err(|_|error)?;
-        pg::session_page(db,&job.digest.0,q.host(),q.tag(),q.start(),q.count(),profile,rt).map_err(|_|error)?
+        pg::session_page(db,job.digest()?,q.host(),q.tag(),q.start(),q.count(),profile,rt).map_err(|_|error)?
     };
     result.ok_or(Reason::SessionNotFound)
 }
@@ -60,22 +68,24 @@ pub(super) fn handle(db:&mut Db<'_>,user:i64,job:&mut Job,scoped:bool)->Result<V
         Route::Upload=>{
             let scope=pg::WriteScope::from_trusted_user_id(user).map_err(|_|error)?;
             let records=job.records.take().ok_or(error)?;
-            let mut random=[0u8;10*pg::MAX_WRITE_RECORDS];
-            let bytes=random.get_mut(..records.len().checked_mul(10).ok_or(error)?).ok_or(error)?;
-            if !bytes.is_empty(){fang_tls_openssl::random_fill(bytes).map_err(|_|error)?;}
-            let batch=pg::prepare_record_write(scope,records,&mut Ids(bytes),&cancelled).map_err(|_|error)?;
+            let ids=upload_ids(records.len())?;
+            let batch=pg::prepare_record_write(scope,records,&mut Ids(&ids),&cancelled).map_err(|_|error)?;
+            drop(ids);
             // As in scoped_upload_response, reserve the fixed success response
             // before mutation. Nothing after an acknowledged commit can retry.
             let _response=fang::Response::new(Status::Ok,Vec::new()).ok_or(error)?;
             job.stages.mark("prepare");
+            let digest=job.digest.as_ref().ok_or(error)?.bytes();
+            let stages=&mut job.stages;
+            let sender=&job.sender;
             let stage=|label:&'static str|{
-                job.stages.mark(label);
-                if label!="commit" && job.sender.is_cancelled(){
+                stages.mark(label);
+                if label!="commit" && sender.is_cancelled(){
                     cancelled.store(true,std::sync::atomic::Ordering::Release);
                 }
             };
             if scoped {
-                pg::add_prepared_records_cached(db,batch,&job.digest.0,wt,&cancelled,stage)
+                pg::add_prepared_records_cached(db,batch,digest,wt,&cancelled,stage)
             } else {
                 pg::add_prepared_records_leased(db,batch,wt,&cancelled,stage)
             }.map_err(|e|if e==pg::WriteError::Session {Reason::SessionNotFound} else {error})?;

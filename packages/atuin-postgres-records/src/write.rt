@@ -281,7 +281,7 @@ impl ScopedWriteTimeout {
     pub(super) fn duration(&self)->Duration {self.duration}
 }
 
-pub(super) fn command_scoped<S:SessionOperations>(db:&mut S,sql:&str,tag:&[u8],
+fn command_scoped<S:SessionOperations>(db:&mut S,sql:&str,tag:&[u8],
     expected:TransactionStatus,timeout:ScopedWriteTimeout)->Result<(),WriteError> {
     let result=db.query_command_with_timeout(sql,&[],tag,expected,timeout.duration)
         .map_err(|_| WriteError::Backend)?;
@@ -291,7 +291,7 @@ pub(super) fn command_scoped<S:SessionOperations>(db:&mut S,sql:&str,tag:&[u8],
     Ok(())
 }
 
-pub(super) fn rollback_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout)->Result<(),WriteError> {
+fn rollback_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout)->Result<(),WriteError> {
     match db.transaction_status() {
         Some(TransactionStatus::InTransaction)|Some(TransactionStatus::Failed)=>(),
         _=>return Err(WriteError::Finish),
@@ -300,8 +300,7 @@ pub(super) fn rollback_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWrite
         .map_err(|_| WriteError::Finish)
 }
 
-pub(super) fn begin_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout)->Result<(),WriteError> {
-    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
+fn begin_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout)->Result<(),WriteError> {
     match command_scoped(db,"BEGIN ISOLATION LEVEL READ COMMITTED, READ WRITE",b"BEGIN",TransactionStatus::InTransaction,timeout) {
         Ok(())=>Ok(()),
         Err(error)=>match db.transaction_status() {
@@ -319,7 +318,7 @@ pub(super) fn begin_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTim
 // session reports synchronized Idle or an attempted rollback succeeds.
 // Never retry. The concrete lease implementation retires transport on failed
 // declared COMMIT, keeping the charge until the caller disposes of the owner.
-pub(super) fn commit_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout)->Result<(),WriteError> {
+fn commit_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout)->Result<(),WriteError> {
     if db.transaction_status()==Some(TransactionStatus::InTransaction)
         && command_scoped(db,"COMMIT",b"COMMIT",TransactionStatus::Idle,timeout).is_ok() {return Ok(());}
     match db.transaction_status() {
@@ -327,6 +326,25 @@ pub(super) fn commit_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTi
         _=>(),
     }
     Err(WriteError::CommitUnknown)
+}
+
+// Keep disposal with the caller. Fang's consuming transaction helper can
+// recycle a synchronized session after refusal. Atuin must also be able to
+// discard an idle session when the application rejects the writer settings.
+// Use the same typed Fang boundaries for single inserts, batches and reset.
+pub(super) fn run_scoped<S:SessionOperations,V,F:FnOnce(&mut S)->Result<V,WriteError>>(
+    db:&mut S,timeout:ScopedWriteTimeout,cancelled:&AtomicBool,body:F)->Result<V,WriteError> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
+    check_cancelled(cancelled)?;
+    begin_scoped(db,timeout)?;
+    match body(db) {
+        Ok(value)=>{
+            if check_cancelled(cancelled).is_err() {rollback_scoped(db,timeout)?;return Err(WriteError::Cancelled);}
+            commit_scoped(db,timeout)?;
+            Ok(value)
+        }
+        Err(error)=>{rollback_scoped(db,timeout)?;Err(error)}
+    }
 }
 
 fn query_scoped<S:SessionOperations>(db:&mut S,sql:&str,params:&[Parameter<'_>],
@@ -425,6 +443,18 @@ fn inside_scoped<S:CountedSessionOperations>(db:&mut S,scope:WriteScope,ids:&[[u
     Ok(report)
 }
 
+fn prepared_batch<S:SessionOperations,F:FnOnce(&mut S,&PreparedRecordWrite)->Result<WriteReport,WriteError>>(
+    db:&mut S,batch:PreparedRecordWrite,timeout:ScopedWriteTimeout,cancelled:&AtomicBool,body:F)
+    ->Result<WriteReport,WriteError> {
+    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
+    check_cancelled(cancelled)?;
+    if batch.ids.len()!=batch.records.len() || !policy::write_count(batch.records.len()) {
+        return Err(WriteError::UnexpectedResult);
+    }
+    if batch.records.is_empty() {return Ok(WriteReport{inserted:0,duplicates:0});}
+    run_scoped(db,timeout,cancelled,|db|body(db,&batch))
+}
+
 /// Consume an independently prepared owned batch through a caller-owned
 /// concrete Session or exclusive lease. Per-operation timeout only; no
 /// acquisition, borrowed/raw owner, implicit reset, replay or authentication.
@@ -432,23 +462,9 @@ fn inside_scoped<S:CountedSessionOperations>(db:&mut S,scope:WriteScope,ids:&[[u
 /// state. Cancellation is cooperative at checks before sending COMMIT.
 pub fn add_prepared_records_scoped<S:CountedSessionOperations>(db:&mut S,
     batch:PreparedRecordWrite,timeout:ScopedWriteTimeout,cancelled:&AtomicBool)->Result<WriteReport,WriteError> {
-    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
-    check_cancelled(cancelled)?;
-    let PreparedRecordWrite{scope,records,ids}=batch;
-    if ids.len()!=records.len() || !policy::write_count(records.len()) {
-        return Err(WriteError::UnexpectedResult);
-    }
-    if records.is_empty() {return Ok(WriteReport{inserted:0,duplicates:0});}
-    check_cancelled(cancelled)?;
-    begin_scoped(db,timeout)?;
-    match inside_scoped(db,scope,&ids,&records,timeout,cancelled) {
-        Ok(report)=>{
-            if check_cancelled(cancelled).is_err() {rollback_scoped(db,timeout)?;return Err(WriteError::Cancelled);}
-            commit_scoped(db,timeout)?;
-            Ok(report)
-        },
-        Err(error)=>{rollback_scoped(db,timeout)?;Err(error)},
-    }
+    prepared_batch(db,batch,timeout,cancelled,|db,batch|{
+        inside_scoped(db,batch.scope,&batch.ids,&batch.records,timeout,cancelled)
+    })
 }
 
 // The first statement also checks the internal ID. Planning happens before
@@ -598,21 +614,11 @@ pub fn add_prepared_records_cached<T:Transport+Send+'static,F:FnMut(&'static str
 fn submit<T:Transport+Send+'static,F:FnMut(&'static str)>(
     db:&mut SessionLease<'_,T>,batch:PreparedRecordWrite,timeout:ScopedWriteTimeout,
     cancelled:&AtomicBool,mut stage:F,session:Option<&[u8]>)->Result<WriteReport,WriteError> {
-    if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
-    check_cancelled(cancelled)?;
-    if batch.ids.len()!=batch.records.len() || !policy::write_count(batch.records.len()) {
-        return Err(WriteError::UnexpectedResult);
-    }
-    if batch.records.is_empty() {return Ok(WriteReport{inserted:0,duplicates:0});}
-    begin_scoped(db,timeout)?;
-    stage("begin");
-    match batch_inside(db,session,&batch,timeout,cancelled,&mut stage) {
-        Ok(report)=>{
-            if check_cancelled(cancelled).is_err() {rollback_scoped(db,timeout)?;return Err(WriteError::Cancelled);}
-            commit_scoped(db,timeout)?;
-            stage("commit");
-            Ok(report)
-        }
-        Err(error)=>{rollback_scoped(db,timeout)?;Err(error)}
-    }
+    let empty=batch.records.is_empty();
+    let report=prepared_batch(db,batch,timeout,cancelled,|db,batch|{
+        stage("begin");
+        batch_inside(db,session,batch,timeout,cancelled,&mut stage)
+    })?;
+    if !empty {stage("commit");}
+    Ok(report)
 }

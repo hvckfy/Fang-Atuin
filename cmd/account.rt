@@ -1,5 +1,7 @@
 #![dialect(Rust)]
 
+use fang_postgres::{Decision,TransactionMode,TransactionOutcome};
+
 // Single service instance. The final authorization and operation of a request
 // that changes an account share a stripe. A record page or index checks its
 // session in its own statement and takes no stripe. Password verification
@@ -14,10 +16,27 @@ fn text(bytes:&[u8])->Result<&str,Reason>{
     std::str::from_utf8(bytes).map_err(|_|Reason::DatabaseError)
 }
 
-fn decode(field:&PasswordField<'_>)->Result<Secret,Reason>{
-    let mut value=Secret(vec![0u8;field.decoded_bytes()]);
-    field.decode_into(&mut value.0).map_err(|_|Reason::InvalidAuthorization)?;
-    Ok(value)
+// An explicitly empty password is distinct from an absent replacement.
+// The shared buffer only owns nonempty values.
+enum Password { Empty, Value(Secret) }
+impl Password {
+    fn bytes(&self)->&[u8]{
+        match self { Self::Empty=>b"",Self::Value(value)=>value.bytes() }
+    }
+}
+
+fn decode(field:&PasswordField<'_>)->Result<Password,Reason>{
+    let len=field.decoded_bytes();
+    if len==0 {
+        field.decode_into(&mut []).map_err(|_|Reason::InvalidAuthorization)?;
+        return Ok(Password::Empty);
+    }
+    let value=Secret::decode(Length::Exact(len),|out|{
+        // The extra byte belongs to the secret owner's overflow check.
+        field.decode_into(&mut out[..len]).map_err(|_|fang_secrets::Error::Decode)?;
+        Ok(len)
+    }).map_err(|_|Reason::InvalidAuthorization)?;
+    Ok(Password::Value(value))
 }
 
 fn trace(stage:&'static str){
@@ -88,8 +107,7 @@ pub(super) const INSERTS:&[&str]=&[atuin_postgres_records::INSERT_SQL];
 
 // The operator must also attest to the pinned migration set. Refuse common
 // sources of unreviewed side effects before allowing cached write leases.
-pub(super) fn check_writer(db:&mut Db<'_>)->Result<(),Reason>{
-    let probe=query(db,"SELECT 1::pg_catalog.int8 FROM pg_catalog.pg_class c
+const WRITER_POLICY:&str="SELECT 1::pg_catalog.int8 FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_roles r ON r.rolname=current_user
         WHERE c.oid='public.store'::pg_catalog.regclass AND c.relkind='r'
           AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity AND NOT c.relhasrules
@@ -99,8 +117,22 @@ pub(super) fn check_writer(db:&mut Db<'_>)->Result<(),Reason>{
           AND pg_catalog.current_setting('search_path')='pg_catalog'
           AND pg_catalog.current_setting('row_security')='off'
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid=c.oid
-                          AND (i.indexprs IS NOT NULL OR i.indpred IS NOT NULL))",&[])?;
-    if id(probe,Reason::DatabaseError)?!=1 {return Err(Reason::DatabaseError);}
+                          AND (i.indexprs IS NOT NULL OR i.indpred IS NOT NULL))";
+
+// Check application grants and optional writer policy on the same connection,
+// using one read-only snapshot before a listener can start.
+pub(super) fn admit(db:Db<'_>,scoped:bool,stop:&AtomicBool)->Result<(),Reason>{
+    let report=db.transaction(TransactionMode::RepeatableReadOnly,WAIT,stop,|tx|{
+        if scoped {
+            let probe=tx.select(WRITER_POLICY,&[])?;
+            if !matches!(id(probe,Reason::DatabaseError),Ok(1)) {return Ok(Decision::Refuse(()));}
+        }
+        tx.select("SELECT user_id FROM sync_private.sessions LIMIT 0",&[])?;
+        Ok(Decision::Commit(()))
+    });
+    if report.release.is_err() || !matches!(report.outcome,TransactionOutcome::Committed(())){
+        return Err(Reason::DatabaseError);
+    }
     Ok(())
 }
 
@@ -117,7 +149,11 @@ fn authorize(db:&mut Db<'_>,digest:&[u8])->Result<i64,Reason>{
 fn verifier(db:&mut Db<'_>,user:i64)->Result<Secret,Reason>{
     let mut result=query(db,VERIFIER,&[P::I64(user)])?;
     match result.rows.pop().and_then(|mut row|row.pop()){
-        Some(Field::Text(value))=>Ok(Secret(value)),
+        Some(Field::Text(mut value))=>{
+            let secret=Secret::copy_from(&value,Length::Exact(value.len()));
+            cleanse(value.as_mut_slice());
+            secret.map_err(|_|Reason::DatabaseError)
+        }
         _=>Err(Reason::UserNotFound),
     }
 }
@@ -139,7 +175,10 @@ fn issue(service:&Service,db:&mut Db<'_>,user:i64)->Result<Vec<u8>,Reason>{
     let mut body=b"{\"session\":\"".to_vec();
     body.extend_from_slice(token.as_bytes());
     body.extend_from_slice(b"\",\"auth\":\"cli\"}");
-    db.commit().map_err(|_|Reason::DatabaseError)?;
+    if db.commit().is_err(){
+        cleanse(body.as_mut_slice());
+        return Err(Reason::DatabaseError);
+    }
     trace("issued");
     Ok(body)
 }
@@ -148,7 +187,7 @@ fn register(service:&Service,body:&[u8])->Result<Vec<u8>,Reason>{
     trace("register");
     let form=atuin_auth_codec::register(body).map_err(|_|Reason::InvalidUsername)?;
     trace("hash");
-    let hash=service.passwords.hash(&decode(form.password())?.0).map_err(|_|Reason::RegisterFailed)?;
+    let hash=service.passwords.hash(decode(form.password())?.bytes()).map_err(|_|Reason::RegisterFailed)?;
     let (username,email)=(text(form.username())?,text(form.email())?);
     let mut db=service.lease()?;
     let result=create(service,&mut db,username,email,&hash);
@@ -166,22 +205,22 @@ fn create(service:&Service,db:&mut Db<'_>,username:&str,email:&str,hash:&Passwor
 }
 
 // The account, the given password, the new password if any and the verifier.
-type Claim=(i64,Secret,Option<Secret>,Secret);
+type Claim=(i64,Password,Option<Password>,Secret);
 
 fn claim(db:&mut Db<'_>,job:&Job)->Result<Claim,Reason>{
     let (user,password,new_password)=match job.route{
         Route::Login=>{
-            let form=atuin_auth_codec::login(&job.body.0).map_err(|_|Reason::PasswordIncorrect)?;
+            let form=atuin_auth_codec::login(job.body()).map_err(|_|Reason::PasswordIncorrect)?;
             (lookup(db,text(form.username())?)?,decode(form.password())?,None)
         }
         Route::Change=>{
-            let user=authorize(db,&job.digest.0)?;
-            let form=atuin_auth_codec::change_password(&job.body.0).map_err(|_|Reason::PasswordIncorrect)?;
+            let user=authorize(db,job.digest()?)?;
+            let form=atuin_auth_codec::change_password(job.body()).map_err(|_|Reason::PasswordIncorrect)?;
             (user,decode(form.current_password())?,Some(decode(form.new_password())?))
         }
         _=>{
-            let user=authorize(db,&job.digest.0)?;
-            let form=atuin_auth_codec::delete_account(&job.body.0).map_err(|_|Reason::PasswordIncorrect)?;
+            let user=authorize(db,job.digest()?)?;
+            let form=atuin_auth_codec::delete_account(job.body()).map_err(|_|Reason::PasswordIncorrect)?;
             (user,decode(form.password())?,None)
         }
     };
@@ -194,11 +233,11 @@ fn credentials(service:&Service,job:&Job)->Result<Vec<u8>,Reason>{
     let claimed=claim(&mut db,job);
     settle(db);
     let (user,password,new_password,old)=claimed?;
-    if !service.passwords.verify(&password.0,&old.0).map_err(|_|Reason::DatabaseError)?{
+    if !service.passwords.verify(password.bytes(),old.bytes()).map_err(|_|Reason::DatabaseError)?{
         return Err(Reason::PasswordIncorrect);
     }
     let replacement:Option<PasswordHash>=match new_password{
-        Some(p)=>Some(service.passwords.hash(&p.0).map_err(|_|Reason::PasswordChangeFailed)?),
+        Some(p)=>Some(service.passwords.hash(p.bytes()).map_err(|_|Reason::PasswordChangeFailed)?),
         None=>None,
     };
     let _guard=service.locks[(user%64) as usize].lock().unwrap();
@@ -214,9 +253,9 @@ fn apply(service:&Service,db:&mut Db<'_>,job:&Job,user:i64,old:&Secret,
     replacement:Option<PasswordHash>)->Result<Vec<u8>,Reason>{
     db.begin().map_err(|_|Reason::DatabaseError)?;
     id(query(db,"SELECT id FROM public.users WHERE id=$1 AND password::text=$2 FOR UPDATE",
-        &[P::I64(user),P::Text(text(&old.0)?)])?,Reason::PasswordIncorrect)?;
+        &[P::I64(user),P::Text(text(old.bytes())?)])?,Reason::PasswordIncorrect)?;
     if matches!(job.route,Route::Login){return issue(service,db,user);}
-    if authorize(db,&job.digest.0)?!=user{return Err(Reason::SessionNotFound);}
+    if authorize(db,job.digest()?)?!=user{return Err(Reason::SessionNotFound);}
     query(db,"WITH removed AS (DELETE FROM sync_private.sessions WHERE user_id=$1 RETURNING user_id)
         SELECT count(*) FROM removed",&[P::I64(user)])?;
     if let Some(hash)=replacement{
@@ -234,16 +273,16 @@ fn apply(service:&Service,db:&mut Db<'_>,job:&Job,user:i64,old:&Secret,
 
 pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
     match job.route{
-        Route::Register=>return register(service,&job.body.0),
+        Route::Register=>return register(service,job.body()),
         Route::Login|Route::Delete|Route::Change=>return credentials(service,job),
         Route::User=>{
-            let name=text(&job.body.0)?;
+            let name=text(job.body())?;
             let mut db=service.lease()?;
             trace("lookup");
             let found=lookup(&mut db,name);
             settle(db);
             found?;
-            return identity_body(&job.body.0).map_err(|_|Reason::DatabaseError);
+            return identity_body(job.body()).map_err(|_|Reason::DatabaseError);
         }
         _=>()
     }
@@ -274,15 +313,15 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
 // after waiting: logout or expiry may have won.
 fn locked(service:&Service,db:&mut Db<'_>,job:&mut Job)->Result<Vec<u8>,Reason>{
     let user=if service.scoped && matches!(job.route,Route::Reset){
-        id(query(db,RESET_AUTH,&[P::Bytes(&job.digest.0)])?,Reason::SessionNotFound)?
-    } else {authorize(db,&job.digest.0)?};
+        id(query(db,RESET_AUTH,&[P::Bytes(job.digest()?)])?,Reason::SessionNotFound)?
+    } else {authorize(db,job.digest()?)?};
     job.stages.mark("authorize");
     let _guard=service.locks[(user%64) as usize].lock().unwrap();
     job.stages.mark("stripe");
     // The first statement of a scoped upload makes the same check. An empty
     // upload has no transaction.
     let inside=service.scoped && job.records.as_ref().map_or(false,|rows|!rows.is_empty());
-    if !inside && authorize(db,&job.digest.0)?!=user{return Err(Reason::SessionNotFound);}
+    if !inside && authorize(db,job.digest()?)?!=user{return Err(Reason::SessionNotFound);}
     job.stages.mark("reauthorize");
     if job.sender.is_cancelled(){return Err(Reason::DatabaseError);}
     match job.route{
@@ -295,7 +334,7 @@ fn locked(service:&Service,db:&mut Db<'_>,job:&mut Job)->Result<Vec<u8>,Reason>{
         }
         Route::Logout=>{
             id(query(db,"DELETE FROM sync_private.sessions WHERE digest=$1 RETURNING user_id",
-                &[P::Bytes(&job.digest.0)])?,Reason::SessionNotFound)?;
+                &[P::Bytes(job.digest()?)])?,Reason::SessionNotFound)?;
             Ok(b"{}".to_vec())
         }
         _=>store::handle(db,user,job,service.scoped),
