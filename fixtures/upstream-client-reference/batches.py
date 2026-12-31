@@ -4,6 +4,8 @@ Run python3 -B -u fixtures/upstream-client-reference/batches.py --compare --batc
 from the candidate root with bazel-bin/original and bazel-bin/fang_atuin.
 Use the fresh loopback fixture, RUNNER_TEMP and GITHUB_SHA from repeat.py.
 This truncates the fixture tables between targets. No ordinary CI entry point.
+Use --compare --long-batches on a second fresh fixture for a separate
+1024-request control at each of the two larger batch sizes.
 
 Each results.json row represents four streams. RPS and latency count HTTP
 operations. records_per_second counts only inserted records, excluding the
@@ -80,7 +82,9 @@ def workload(source, mode, batch, samples):
 
 
 def main():
-    need(sys.argv[1:] == ["--compare", "--batches"], "explicit batch comparison required")
+    long_run = sys.argv[1:] == ["--compare", "--long-batches"]
+    need(long_run or sys.argv[1:] == ["--compare", "--batches"], "explicit batch comparison required")
+    cases = (("upload", 10, 256), ("upload", 100, 256)) if long_run else WORKLOADS
     files = {"original": Path("bazel-bin/original").resolve(strict=True), "candidate": app.CANDIDATE}
     cores = sorted(os.sched_getaffinity(0))
     need(len(cores) == 8 and bench.STREAMS == 4, "expected eight CPUs and four streams")
@@ -91,21 +95,21 @@ def main():
     ref.command(["docker", "update", "--cpuset-cpus", ",".join(map(str, pg)), app.CID])
     db_cpu = repeat.database_clock()
     timing, snapshot = wal_reader()
-    plans = {case: workload(source, *case) for case in WORKLOADS}
+    plans = {case: workload(source, *case) for case in cases}
     repeat.save("environment.json", dict(
         commit=os.environ["GITHUB_SHA"], kernel=platform.release(), server=server,
         postgres=pg, generator=client, client=ref.VERSION, pg_image=ref.PG_IMAGE,
         pool_limit=100, requests_per_connection=bench.CONNECTION_REQUESTS,
         sessions=bench.STREAMS, pairs=len(ORDERS), orders=ORDERS, tick_hz=bench.TICKS,
         workloads=[dict(mode=mode, batch_size=batch, samples_per_stream=samples)
-                   for mode, batch, samples in WORKLOADS],
+                   for mode, batch, samples in cases],
         track_wal_io_timing=timing, fixture_sha256=ref.sha(ref.canonical(source)),
         binary_sha256={k: ref.sha(v.read_bytes()) for k, v in files.items()},
         upstream_sha256=ref.sha((app.ROOT / "atuin-server").read_bytes())))
 
     rows = []
     for block, order in enumerate(ORDERS):
-        for case in WORKLOADS:
+        for case in cases:
             mode, batch, samples = case
             for target in order:
                 repeat.reset()
@@ -123,7 +127,10 @@ def main():
                      "incomplete trial")
                 rows.append(row)
                 repeat.save("results.json", rows)
-    need(len(rows) == 75, "incomplete matched blocks")
+    need(len(rows) == len(cases) * len(ORDERS) * len(TARGETS), "incomplete matched blocks")
+    if long_run:
+        print("Completed 30 longer matched upload trials", flush=True)
+        return
 
     # Only the separate serial diagnostic processes enable traces.
     diagnostics = {}

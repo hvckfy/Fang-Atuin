@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import zipfile
 from itertools import product
 from pathlib import Path
 from statistics import median
@@ -125,6 +126,32 @@ def comparisons(trials, summary):
     return lines
 
 
+def first_requests(lines, source, trials):
+    """Keep the original percentiles. Identify synchronized first-request outliers."""
+    lines += ["## Sensitivity of the 100-record tail", "",
+              "There are 32 requests per stream, all on the same connection. The first request "
+              "includes connection setup. Each cell below shows the median of three per-trial "
+              "values in ms. The last column recomputes nearest-rank p99 on the remaining "
+              "124 requests. This diagnostic leaves every main result unchanged. "
+              "A delay affecting all four streams does not identify its cause.", ""]
+    rows = []
+    with zipfile.ZipFile(source / "trials.zip") as archive:
+        for target in TARGETS:
+            samples = []
+            for block in BLOCKS:
+                data = json.loads(archive.read(f"{block}-upload-{target}-b100.json"))
+                streams = data.pop("latency_ns_by_stream")
+                trial = trials[("upload", 100), target, block]
+                if (len(streams) != 4 or any(len(stream) != 32 for stream in streams)
+                        or data != {k: v for k, v in trial.items() if k != "verified_store_rows"}):
+                    raise ValueError(f"Unmatched latency sample for {target}, block {block}")
+                first = [stream[0] / 1e6 for stream in streams]
+                rest = sorted(ns for stream in streams for ns in stream[1:])
+                samples.append((median(first), trial["p99_ms"], rest[math.ceil(.99 * len(rest)) - 1] / 1e6))
+            rows.append([name(target), *(f"{median(col):.3f}" for col in zip(*samples))])
+    table(lines, ["Target", "First request p50", "Full p99", "After first request p99"], rows)
+
+
 def diagnostics(lines, source):
     path = source / "diagnostics.json"
     lines += ["## Serial driver diagnostics", ""]
@@ -226,12 +253,13 @@ def main():
         summary = {(case, target): {field: median(trials[case, target, i][field] for i in BLOCKS)
                                    for field in METRICS} for case, target in product(CASES, TARGETS)}
         lines = comparisons(trials, summary)
+        first_requests(lines, args.source, trials)
         diagnostics(lines, args.source)
         wal(lines, args.source, trials)
         args.output.mkdir(parents=True, exist_ok=True)
         (args.output / "tables.md").write_text("\n".join(lines), encoding="utf-8")
         (args.output / "throughput.svg").write_text(chart(summary), encoding="utf-8")
-    except (OSError, KeyError, TypeError, ValueError, OverflowError) as error:
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, zipfile.BadZipFile) as error:
         parser.error(f"Cannot render comparison ({error})")
 
 
