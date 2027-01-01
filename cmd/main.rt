@@ -172,7 +172,7 @@ impl Service {
 
 fn headers(sender:&mut CompletionSender,status:Status,json:bool)->Result<(),ApplicationError>{
     if !sender.set_status(status){return Err(ApplicationError::Internal);}
-    for &(name,value) in fang_atuin_core::RESPONSE_HEADERS {
+    for &(name,value) in &fang_atuin_core::response_headers() {
         sender.add_header(name,value).map_err(|_|ApplicationError::Internal)?;
     }
     if json {sender.content_type(b"application/json").map_err(|_|ApplicationError::Internal)?;}
