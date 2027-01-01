@@ -74,6 +74,8 @@ The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) pins the ser
 - **Database startup.** The sync service checks TLS and login with `verify_lease`, then inspects grants and writer policy in a read-only transaction on that same connection. The [retained pool](packages/atuin-secure-startup/README.md) also uses `verify_lease` on each checked-out backend.
 - **Writes.** Fang owns transaction completion and connection disposal. The optional audited writer combines BEGIN with its first registered read. Strict uploads and store reset keep the strict reset policy. Account changes check typed `RETURNING` results. A lost commit reply never triggers automatic replay. See the [protocol inventory](docs/PROTOCOL.md#shared-package-integration).
 
+The v0.2.1 integration is pending [verification](PLAN.md#verification-still-required), including the new [lost COMMIT reply cases](packages/atuin-postgres-records/README.md#lost-commit-acknowledgement). The results below apply to earlier revisions.
+
 [Hosted acceptance](https://github.com/hvckfy/Fang-Atuin/actions/runs/52232371509)
 passed with the official 18.29.0 client on revision 9710a5e. The
 [Stage 3 client assertions](fixtures/upstream-client-reference/candidate.py)

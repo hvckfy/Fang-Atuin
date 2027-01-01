@@ -40,12 +40,12 @@ FANG_ATUIN_INIT_EMPTY=1 FANG_ATUIN_PG_SCHEMA_OWNER=atuin_owner ./fang_atuin
    Keep the service isolated. Registration is open to local clients.
    Do not automatically retry a failed migration.
 
-Before opening its listener the service checks the database, user, session
-identity and TLS on a short-lived connection. It uses a read-only transaction
-on the runtime pool to check session table access and, when requested, the
-scoped writer policy. An admission or cleanup failure stops startup. A failed
-writer policy during a request still retires that connection even if rollback
-succeeds.
+Before opening its listener the service checks out one runtime connection.
+`verify_lease` checks the database, login, effective role and TLS. A strict
+read-only transaction on that same connection checks session table access
+and, when requested, the scoped writer policy. An admission or cleanup
+failure stops startup. If a writer policy check fails during a request,
+the driver retires that connection even after successful rollback.
 
 Clients use legacy CLI sync, with unique sessions per login. Password
 change revokes all sessions. POST /logout revokes the presented token.
@@ -179,10 +179,11 @@ collision result. Each upload verifies isolation, write permission and
 both effective settings before insertion. No setting-mutating statement
 is registered for reuse.
 
-The single pool still admits at most 100 physical connections. Only the
-audited INSERT is eligible for reuse after an exact transaction boundary.
-Store reset starts with an unregistered authorization query to require
-strict reset. Credential operations and logout also remain strict.
+The pool admits up to 100 physical connections. Audited uploads can
+preserve the prepared read cache across transactions. INSERT statements
+remain unnamed. A store reset rechecks authorization under the account
+lock and explicitly selects a strict write transaction. Credential
+changes and logout also require strict cleanup.
 Phase tracing now includes resets and driver elapsed nanoseconds through
 release. These diagnostics are disabled during the comparison. Compare
 against the strict control 9a19740 using the same paired workload.
@@ -231,7 +232,8 @@ It sends BEGIN and the registered check together. The default strict
 writer sends them separately because its first SELECT changes local
 settings. Both receive one owned result row and validate its columns,
 command, settings, session and collision flag before inserting. The earlier
-borrowed adapter remains available to callers that retain their lease. Skipped inserts require a second collision probe. Every accepted
+borrowed adapter remains available to callers that retain their lease.
+Skipped inserts require a second collision probe. Every accepted
 nonempty batch waits for COMMIT, including a batch of duplicates. There is
 no automatic replay after a lost commit reply.
 
@@ -242,7 +244,8 @@ Cancellation is cooperative and cannot interrupt a COMMIT already sent.
 
 In diagnostic mode `begin_read` covers the combined exchange. The strict
 path records `begin` separately. For duplicates, `recheck_ids` covers the
-extra collision check before the final cancellation decision. The managed `commit_release` and
+extra collision check before the final cancellation decision. The managed
+`commit_release` and
 `reset_release` intervals include driver cleanup. Compare like intervals
 only. A shutdown trace reports the executor's aggregate admission counts.
 The published trials below used the previous revision.

@@ -11,6 +11,10 @@ use atuin_postgres_records::{add_records,next_records,series_tails,InternalUuidV
 use atuin_record_codec::Record;
 use fang_postgres::{Connection,Pool,TransactionStatus,SessionOperations,CountedSessionOperations};
 use fang_postgres::{Disposition,Field,Parameter,TransactionOutcome};
+use fang_postgres::{AuthResponse,Authenticator,Session,SessionPool,Transport};
+use std::io::{self,Read,Write};
+use std::net::{SocketAddr,TcpStream};
+use std::sync::Arc;
 use std::time::Duration;
 use std::sync::atomic::{AtomicBool,AtomicUsize,Ordering};
 use std::thread;
@@ -164,13 +168,14 @@ fn leased_batch_fixture() {
 
 // The service's pool on a role with the service's defaults. The session
 // check and the insert share one transaction, so a refusal stores nothing.
+const SESSION_READS:&[&str]=&[SCOPED_FIRST_ID_SQL,SCOPED_BATCH_SQL,COLLISION_SQL,GROUP_IDS_SQL];
+const SESSION_INSERTS:&[&str]=&[INSERT_SQL];
+
 fn session_fixture(scoped:bool) {
     let wait=Duration::from_secs(5);
-    let reads:&'static [&'static str;4]=Box::leak(Box::new([SCOPED_FIRST_ID_SQL,SCOPED_BATCH_SQL,COLLISION_SQL,GROUP_IDS_SQL]));
-    let inserts:&'static [&'static str;1]=Box::leak(Box::new([INSERT_SQL]));
     let pool=Pool::loopback_trust(15433,"fang_sync","fang",1,wait).unwrap()
-        .with_controlled_reads(reads,4).unwrap();
-    let pool=if scoped {pool.with_scoped_inserts(inserts).unwrap()} else {pool};
+        .with_controlled_reads(SESSION_READS,SESSION_READS.len()).unwrap();
+    let pool=if scoped {pool.with_scoped_inserts(SESSION_INSERTS).unwrap()} else {pool};
     let writer=if scoped {SessionWriter::Scoped} else {SessionWriter::Strict};
     let base=if scoped {30u8} else {40u8};
     let data=if scoped {b"session".as_slice()} else {b"strict session".as_slice()};
@@ -290,6 +295,107 @@ fn session_fixture(scoped:bool) {
     assert_eq!(result.rows,vec![vec![fang_postgres::Field::I64(0)]]);
     replacement.release().unwrap();
     managed_session(&pool,writer);
+    lost_upload_commit(writer);
+}
+
+// Disposable loopback database only. The driver receives every real
+// response up to COMMIT. Consume its successful reply here, so the caller
+// cannot tell whether the insert committed. No SQL or row is synthesized.
+struct FixtureTrust;
+impl Authenticator for FixtureTrust {
+    fn respond(&mut self,body:&[u8])->Result<AuthResponse,fang_postgres::Error> {
+        if body==b"\0\0\0\0" {Ok(AuthResponse::Complete)}
+        else {Err(fang_postgres::Error::AuthenticationFailed)}
+    }
+}
+
+struct CommitLoss {
+    socket:TcpStream,
+    left:usize,
+    armed:bool,
+    lost:Arc<AtomicBool>,
+}
+
+impl Transport for CommitLoss {
+    fn write_with_timeout(&mut self,bytes:&[u8],timeout:Duration)->io::Result<usize> {
+        if self.left==0 {
+            // A second command (including rollback) on the faulted session
+            // would be a bug. Short writes continue the same request.
+            assert!(!self.armed);
+            self.armed=bytes.len()>=13 && bytes[0]==b'P' && bytes[5]==0
+                && &bytes[6..13]==b"COMMIT\0";
+        }
+        self.socket.set_write_timeout(Some(timeout))?;
+        let sent=self.socket.write(bytes)?;
+        self.left=bytes.len()-sent;
+        Ok(sent)
+    }
+
+    fn read_with_timeout(&mut self,buffer:&mut [u8],timeout:Duration)->io::Result<usize> {
+        self.socket.set_read_timeout(Some(timeout))?;
+        if !self.armed {return self.socket.read(buffer);}
+        assert_eq!(self.left,0);
+        // CommandComplete("COMMIT") followed by ReadyForQuery(Idle).
+        // Bound the read and tolerate a reply split across TCP segments.
+        let mut reply=[0u8;128];
+        let mut used=0;
+        while !reply[..used].ends_with(b"C\0\0\0\x0bCOMMIT\0Z\0\0\0\x05I") {
+            assert!(used<reply.len());
+            let count=self.socket.read(&mut reply[used..])?;
+            assert!(count>0);
+            used+=count;
+        }
+        assert!(!self.lost.swap(true,Ordering::AcqRel));
+        Err(io::ErrorKind::ConnectionReset.into())
+    }
+}
+
+fn lost_upload_commit(writer:SessionWriter) {
+    let wait=Duration::from_secs(5);
+    let connections=Arc::new(AtomicUsize::new(0));
+    let lost=Arc::new(AtomicBool::new(false));
+    let opened=connections.clone();
+    let cut=lost.clone();
+    let pool=SessionPool::with_connector(1,wait,move |_| {
+        assert!(opened.fetch_add(1,Ordering::AcqRel)<2);
+        let address:SocketAddr="127.0.0.1:15433".parse().unwrap();
+        let socket=TcpStream::connect_timeout(&address,wait).unwrap();
+        let transport=CommitLoss{socket,left:0,armed:false,lost:cut.clone()};
+        Session::authenticate(transport,"fang_sync","fang",&mut FixtureTrust,wait,wait)
+    }).unwrap();
+    let scoped=matches!(writer,SessionWriter::Scoped);
+    let pool=pool.with_controlled_reads(SESSION_READS,SESSION_READS.len()).unwrap();
+    let pool=if scoped {pool.with_scoped_inserts(SESSION_INSERTS).unwrap()} else {pool};
+    let stop=AtomicBool::new(false);
+    let scope=WriteScope::from_trusted_user_id(166).unwrap();
+    let id=if scoped {98u8} else {97u8};
+    let batch=prepare_record_write(scope,vec![record(id,59,b"lost reply")],
+        &mut source(vec![v7(id)]),&stop).unwrap();
+    let mut stages=Vec::new();
+    let report=settle_records_session(pool.checkout(wait).unwrap(),batch,&[166;32],writer,
+        ScopedWriteTimeout::from_millis(5000).unwrap(),&stop,|stage|stages.push(stage)).unwrap();
+    assert!(lost.load(Ordering::Acquire));
+    assert_eq!(connections.load(Ordering::Acquire),1);
+    let start=if scoped {"begin_read"} else {"begin"};
+    assert_eq!(stages,vec![start,"settings_first_id","insert"]);
+    assert!(matches!(report.outcome,TransactionOutcome::CommitUnknown(_)));
+    assert_eq!(report.disposition,Disposition::Retired);
+
+    // The slot is free. Only this explicit checkout may reconnect.
+    // An independent session observes the committed row, despite the error.
+    let mut next=pool.checkout(wait).unwrap();
+    assert_eq!(connections.load(Ordering::Acquire),2);
+    let result=next.query("SELECT idx,data FROM public.store WHERE user_id=166 AND id=$1",
+        &[Parameter::Uuid(v7(id))]).unwrap();
+    assert_eq!(result.rows,vec![vec![Field::I64(59),Field::Text(b"lost reply".to_vec())]]);
+    next.release().unwrap();
+    // Restore only the test row through the fixture owner. The service
+    // role never receives DELETE privileges.
+    let mut owner=Connection::connect_loopback_trust(15433,"fang","fang",wait).unwrap();
+    let removed=owner.query("DELETE FROM public.store WHERE user_id=166 AND idx=59 AND id=$1 RETURNING idx",
+        &[Parameter::Uuid(v7(id))]).unwrap();
+    assert_eq!(removed.rows,vec![vec![Field::I64(59)]]);
+    owner.close().unwrap();
 }
 
 // Use the very same one-slot service pool. A rejected digest rolls back

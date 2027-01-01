@@ -43,7 +43,16 @@ The [upload measurements](benchmarks/postgres-upload/README.md) describe the ear
 
 The driver now distinguishes ordinary refusal from explicit retirement [#808](https://github.com/hvckfy/Rattle-Fang/issues/808). The [held-lease check](https://github.com/hvckfy/Rattle-Fang/issues/791), [bounded admission](https://github.com/hvckfy/Rattle-Fang/issues/793) and [borrowed string accessor](https://github.com/hvckfy/Rattle-Fang/issues/817) replace the corresponding local code. A combined first read returns one owned row. Compare its allocation cost with the earlier borrowed callback when measurements resume.
 
-Before accepting the migration, check the package and protected fixture graphs, both PostgreSQL writer policies and the unchanged Atuin 18.29.0 client. Exercise 100/100/1 pages, retries, malformed requests, tenant isolation, refusal with reuse, cancellation, rollback and lost commit acknowledgement. Measure strict and scoped writers separately against the previous build. Retain the paired samples, throughput, P99, P99.9, CPU per operation, peak RSS, errors, database exchanges and resets.
+### Code retained for separate consumers
+
+- The [borrowed database adapters](packages/atuin-postgres-records/README.md#session-bound-sync-upload) let the caller retain the session. The standalone operations accept sessions without a pool. The HTTP response package still uses the borrowed page and write APIs.
+- The [legacy authentication fixture](fixtures/legacy-auth-ci/src/main.rt) and the [protected record owner](packages/atuin-protected-record-owner/README.md) keep local buffers in their test programs. Their checks pin independent dependency graphs. The fixtures need mutable negative-test inputs, fixed-width hexadecimal values and byte-exact synchronization files. These helpers are outside the server binary.
+
+### Verification still required
+
+Run the package and protected fixture checks, both PostgreSQL writer policies and the unchanged Atuin 18.29.0 client. Exercise 100/100/1 pages, retries, malformed requests, tenant isolation, refusal with reuse, cancellation, rollback and [lost commit acknowledgements](packages/atuin-postgres-records/README.md#lost-commit-acknowledgement). The new fault cases cover a committed upload whose reply never reaches the driver and a reset with a missing or incomplete reply.
+
+Measure strict and scoped writers separately against the previous build. Retain the paired samples, throughput, P99, P99.9, CPU per operation, peak RSS, errors, database exchanges and resets.
 
 ## Stage 2 progress
 

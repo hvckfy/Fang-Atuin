@@ -70,8 +70,8 @@ The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) uses [Fang v
 
 | Boundary | Behavior in the PostgreSQL sync profile |
 |---|---|
-| Startup | The [Linux credential loader](../README.md#shared-fang-packages) requires effective-UID ownership, one regular file link, mode `0400` or `0600` and no symlink traversal. The readiness probe requires the configured database, session and effective role `fang_sync`, TLS evidence and an idle connection. Checkout and observation share five seconds. The same connection then checks access in a strict read-only transaction before release. |
-| Listener admission | A second checkout runs a repeatable-read, read-only transaction. It checks access to `sync_private.sessions` and, when enabled, the scoped writer policy. Serving requires an acknowledged commit and successful release. Each check observes its own connection. The separate retained-pool fixture calls `verify_lease` with the expected owner and TLS policy and keeps the observed backend until release or drop. |
+| Startup | The [Linux credential loader](../README.md#shared-fang-packages) requires effective-UID ownership, one regular file link, mode `0400` or `0600` and no symlink traversal. [Checkout and verification](../cmd/main.rt) share five seconds. Fang checks the database, login and effective role `fang_sync`, TLS evidence and idle state. |
+| Listener admission | On that same connection, a [read-only, repeatable-read transaction](../cmd/account.rt) checks access to `sync_private.sessions` and the optional scoped writer policy. The listener starts only after an acknowledged commit and successful release. The independent [retained-pool fixture](../packages/atuin-secure-startup/README.md) also checks the expected database owner. |
 | Authorization | `Request::unique_header` distinguishes a missing Authorization field from duplicates. Both cause HTTP 400 with different reasons. The exact `Token ` prefix remains case-sensitive. An unknown session gives HTTP 403. |
 | Admission | Health and capabilities respond directly. Other accepted jobs use the shared executor with at most 32 queued. Overload or expiry before execution returns HTTP 503 with `{}` while the completion is still live. Only temporary lock contention allows waiting for up to 5.9 ms through `submit_within`. Waiting and time queued share one five-second budget. A full or closed queue refuses immediately. |
 | Upload | `Request::indexed_json` preserves document errors even after the index fills. A well-formed document that exceeds the index receives a codec error. The handler maps extraction errors to HTTP 400. Plain strings use `borrow_string`. Escaped values go through the full decoder. The queued job owns all required bytes. Each admitted upload allows up to 100 records and 1 MiB. |
@@ -79,7 +79,13 @@ The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) uses [Fang v
 
 Each connection can cache the four account lookups, two bounded sync reads and their two confirmations of an empty result. The optional scoped writer registers two session and settings probes and two collision queries as well. Session validity and credential data are never cached. A page or status request [checks the session in the statement that reads the records](STAGE3.md#session-checks-inside-the-statements). A nonempty upload checks it before locking and again inside the transaction. An empty upload repeats the check under the lock without starting a transaction.
 
-An ordinary [session refusal](STAGE3.md#refused-requests-keep-their-session) allows a synchronized connection to return to the pool after rollback. An invalid writer configuration or internal upload error requests retirement even if rollback succeeds. Fang reports the transaction outcome separately from cleanup. A failed reset after an acknowledged commit cannot authorize replay.
+An ordinary [session refusal](STAGE3.md#refused-requests-keep-their-session) allows a synchronized connection to return to the pool after rollback. An invalid writer configuration or internal upload error requests retirement even if rollback succeeds. Fang reports the transaction outcome separately from cleanup.
+
+| Upload or reset outcome | Service response and pool behavior |
+|---|---|
+| Confirmed commit | Return an empty HTTP 200. If cleanup fails, retire the connection and preserve the acknowledged result. |
+| Missing or expired session | Return HTTP 403 after a clean refusal. Failure to confirm rollback or cleanup becomes a database error. |
+| Lost commit reply or missing idle confirmation | Return a database error (HTTP 500), retire the connection and never replay the mutation. The database may already have applied it. |
 
 [Account and session writes](../cmd/account.rt) validate the cardinality, type and identity of returned IDs through `execute_returning`. A conflicting username or email yields zero inserted rows, rollback and HTTP 400. Session cleanup uses the same transaction as the account change. The service exposes the new token only after commit. Logout remains a single auto-commit DELETE.
 
