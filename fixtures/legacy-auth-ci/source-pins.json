@@ -1846,8 +1846,8 @@
   {
    "path": "packages/atuin-auth-codec/README.md",
    "mode": "100644",
-   "git_blob": "62169d9fe572fda34e3b68329e0dbe1987b92336",
-   "bytes": 24263
+   "git_blob": "27001cba15f44bece536765822e67128d9e713e7",
+   "bytes": 24339
   },
   {
    "path": "packages/atuin-auth-codec/fixtures/check-verdict.py",
@@ -1864,8 +1864,8 @@
   {
    "path": "packages/atuin-auth-codec/fixtures/proof-mutations.py",
    "mode": "100644",
-   "git_blob": "f1f8a6e710ca7de212ac0c5bbcb6139fbe52de1e",
-   "bytes": 30243
+   "git_blob": "d37d3f4534856bda3aad2945d763133285477b46",
+   "bytes": 30127
   },
   {
    "path": "packages/atuin-auth-codec/proofs/Lib.antt",

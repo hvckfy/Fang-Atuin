@@ -318,13 +318,10 @@ def check_flow_native_output(run):
               r"(?:\[(?P<complete>[1-9][0-9]{0,19}) / (?P=complete)\] 1 / 1 tests; no actions running\n)?"
               r"Target //:auth_test up-to-date:\n  bazel-bin/auth_test\.sh\n"
               r"INFO: Elapsed time: [\d.]+s, Critical Path: [\d.]+s\n")
-    # Bazel 9.3.1 can emit a literal empty "INFO: " separator both
-    # after its successful build count and after the test result/size note.
-    # Admit only those two empty lines at their observed forward-order
-    # locations, once each. No additional text or progress-prefixed line
-    # beyond the exact completion location above is permitted.
+    # Run 53210728563 had one separator before PASSED and three at EOF.
+    # Preserve the exact boundaries and reject text and extra separators.
     empty_info = r"(?:INFO: \n)?"
-    forward = counts + empty_info + result + empty_info
+    forward = counts + empty_info + result + r"(?:INFO: \n){0,3}"
     terminal = run.stdout[report.end():]
     matched = re.fullmatch(prefix + "(?:" + forward + "|" + result + counts + ")\n?", terminal)
     if matched is None:
@@ -352,7 +349,8 @@ def flow_native_log_controls():
     # Exact observed pinned Bazel terminal formatting, projected to the
     # public fixture names and numeric count/time fields.
     observed = report + lead + counts + empty_info + result + size_note + empty_info
-    check_flow_native_output(SimpleNamespace(returncode=0, stdout=observed))
+    for extra_separators in range(3):
+        check_flow_native_output(SimpleNamespace(returncode=0, stdout=observed + empty_info * extra_separators))
     check_flow_native_output(SimpleNamespace(returncode=0, stdout=report + lead + counts + empty_info + result))
     check_flow_native_output(SimpleNamespace(returncode=0, stdout=report + lead + counts + result + empty_info))
     found = "INFO: Found 1 test target...\n"
@@ -381,7 +379,7 @@ def flow_native_log_controls():
         observed.replace(empty_info, "INFO: unexpected failure\n", 1),
         observed.removesuffix(empty_info) + "INFO: unexpected failure\n",
         observed.replace(empty_info, empty_info + empty_info, 1),
-        observed + empty_info,
+        observed + empty_info * 3,
         observed.replace(empty_info, "INFO:\n", 1),
         observed.replace(empty_info, "[8 / 9] INFO: \n", 1),
         observed.replace(empty_info, "INFO:  \n", 1),

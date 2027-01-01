@@ -223,9 +223,9 @@ def positive_refusal(name,rejected):
 
 
 # The private proof-only workspace can instantiate the optional pinned
-# OpenSSL source repository for the first time in isolated mode. The same
-# 19 produced checksum/GPG lines were observed in the actual outer isolated
-# repository setup, never in system mode. This is a narrow positive envelope
+# OpenSSL source repository for the first time in isolated mode. The 19-line
+# checksum/GPG transcript can also contain one agent notice immediately
+# after the first key import (isolated run 53210741756). This is a narrow positive envelope
 # exception, not an ordinary/negative log rule and not signature validation
 # based on display text. A cached repository may emit no such block.
 OPENSSL_SOURCE_REPO="fang_openssl_backend++verified_openssl_source+fang_pinned_openssl_source"
@@ -285,11 +285,14 @@ def openssl_transcript(keyring):
     )
 
 
+NO_AGENT_NOTICE="gpg: no gpg-agent running in this session"
+
+
 def candidate_openssl_source_block(rejected,name,mode):
-    if name!="clean" or mode!="isolated" or len(rejected)!=19:
+    if name!="clean" or mode!="isolated" or len(rejected) not in (19,20):
         return None
     start=rejected[0][0]
-    if [index for index,_ in rejected]!=list(range(start,start+19)):
+    if [index for index,_ in rejected]!=list(range(start,start+len(rejected))):
         return None
     lines=[line for _,line in rejected]
     # Fang eb3c0179 uses mktemp -d /tmp/fang-verify.XXXXXXXXXX. Both
@@ -299,7 +302,10 @@ def candidate_openssl_source_block(rejected,name,mode):
     if not match:
         return None
     keyring=Path(match[1])
-    if tuple(lines)!=openssl_transcript(keyring):
+    expected=openssl_transcript(keyring)
+    if len(lines)==20:
+        expected=expected[:5]+(NO_AGENT_NOTICE,)+expected[5:]
+    if tuple(lines)!=expected:
         return None
     return keyring
 
@@ -577,6 +583,11 @@ def source_transcript_controls(negative_rows,theorem,source):
     good=list(enumerate(block,5))
     if candidate_openssl_source_block(good,"clean","isolated")!=keyring or any(flow_ordinary(line) for line in block):
         raise AssertionError("exact isolated source transcript control refused")
+    def with_notice(at,notice=NO_AGENT_NOTICE):
+        return list(enumerate(block[:at]+[notice]+block[at:],5))
+    hosted=with_notice(5)
+    if candidate_openssl_source_block(hosted,"clean","isolated")!=keyring or flow_ordinary(NO_AGENT_NOTICE):
+        raise AssertionError("isolated source agent notice control differs")
     def replace(position,replacement):
         changed=list(good);changed[position]=(changed[position][0],replacement);return changed
     swapped=list(good)
@@ -584,6 +595,9 @@ def source_transcript_controls(negative_rows,theorem,source):
     swapped[5]=(swapped[5][0],good[4][1])
     gap=list(good);gap[8]=(gap[8][0]+1,gap[8][1])
     variants=(
+        (with_notice(6),"clean","isolated"),(with_notice(5,NO_AGENT_NOTICE+" "),"clean","isolated"),
+        (hosted,"clean","system"),(hosted,"restored","isolated"),
+        (list(enumerate(block[:5]+[NO_AGENT_NOTICE]*2+block[5:],5)),"clean","isolated"),
         (good[:-1],"clean","isolated"),(good+[(24,block[-1])],"clean","isolated"),
         (good+[(index+19,line) for index,line in good],"clean","isolated"),
         (swapped,"clean","isolated"),(gap,"clean","isolated"),
