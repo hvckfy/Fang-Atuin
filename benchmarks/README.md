@@ -15,12 +15,15 @@ still needs its own measurements.
 ## Manual sync comparison for #74
 
 The [comparison harness](../fixtures/upstream-client-reference/compare_74.py)
-uses the binary from [main acceptance](https://github.com/hvckfy/Fang-Atuin/actions/runs/53210471578)
-at `11feea1`, a matching isolated build of `0.0.2` at `ff71dfb`, and the
+uses the binary from [candidate acceptance](https://github.com/hvckfy/Fang-Atuin/actions/runs/53212656942)
+at `5246797` (the header compilation fix on top of `11feea1`), a matching
+[isolated build of `0.0.2`](https://github.com/hvckfy/Fang-Atuin/actions/runs/53211064506/job/164779791811)
+at `ff71dfb`, and the
 official Atuin 18.29.0 archive. The optional `sync_74` dispatch in
 [the benchmark workflow](../.github/workflows/health-benchmark.yml)
 checks the run, client receipt and binary digests before measurement.
 The benchmark commit identifies the harness separately from both builds.
+This dispatch requires the original baseline artifact (two-day retention).
 
 One runner hosts all five targets. Each Fang-Atuin build runs with the
 strict and scoped writers. Six blocks alternate the target order and

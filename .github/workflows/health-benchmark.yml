@@ -1,12 +1,12 @@
 name: Health calibration
-run-name: ${{ inputs.sync_74 && 'Sync 74 — main vs 0.0.2 vs Atuin 18.29.0' || 'Health calibration' }}
+run-name: ${{ inputs.sync_74 && 'Sync 74 — 5246797 vs 0.0.2 vs Atuin 18.29.0' || 'Health calibration' }}
 on:
   pull_request:
     types: [labeled]
   workflow_dispatch:
     inputs:
       sync_74:
-        description: Compare the accepted main binary, 0.0.2 and upstream on one runner
+        description: Compare the accepted candidate binary, 0.0.2 and upstream on one runner
         type: boolean
         default: false
 
@@ -91,86 +91,26 @@ jobs:
           path: results/
           if-no-files-found: warn
 
-  build_002:
-    if: github.event_name == 'workflow_dispatch' && inputs.sync_74 && github.ref == 'refs/heads/bench/74-main-vs-0.0.2'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      BASELINE_SHA: ff71dfbabeee77678aabcd19f46c9eccc617bb0a
-    outputs:
-      digest: ${{ steps.binary.outputs.digest }}
-      baseline: ${{ steps.binary.outputs.baseline }}
-      attempt: ${{ steps.binary.outputs.attempt }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          ref: ${{ env.BASELINE_SHA }}
-          persist-credentials: false
-      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
-        with:
-          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
-          sources: 'true'
-          swap-gb: '16'
-          cache-proofs: 'false'
-      - name: Restore standard library proofs
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.cache/rattle-proofs
-          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
-      - run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
-      - name: Check the service and standalone package Git pins
-        run: python3 -I -B tests/check_module_pins.py
-      - name: Build and verify exact pinned consumer
-        env:
-          EXPECTED_HEAD: ${{ env.BASELINE_SHA }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
-          test "$(bazel --version)" = "bazel $(cat .bazelversion)"
-          bazel build --@fang_openssl_backend//:mode=isolated --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:fang_atuin
-          bazel test --@fang_openssl_backend//:mode=isolated --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:health_test
-          readelf -d bazel-bin/fang_atuin > "$RUNNER_TEMP/sync-linkage"
-          if grep -E '\(NEEDED\).*\[(libssl|libcrypto)[^]]*]' "$RUNNER_TEMP/sync-linkage"; then
-            echo "Stage 3 requires the isolated Argon2id provider"
-            exit 1
-          fi
-      - name: Exercise the actual command over loopback HTTP
-        run: bash tests/health.sh
-      - name: Record the tested 0.0.2 binary
-        id: binary
-        run: |
-          set -euo pipefail
-          echo "digest=$(sha256sum bazel-bin/fang_atuin | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "baseline=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: baseline-002-${{ github.run_attempt }}
-          path: bazel-bin/fang_atuin
-          if-no-files-found: error
-          retention-days: 2
-
   sync_74:
-    needs: build_002
+    if: github.event_name == 'workflow_dispatch' && inputs.sync_74 && github.ref == 'refs/heads/bench/74-main-vs-0.0.2'
     runs-on: ubuntu-24.04
     timeout-minutes: 105
     permissions:
       contents: read
       actions: read
     env:
-      CANDIDATE_SHA: 11feea126a0fdc9fa38b160a82eca1e7ab37d568
-      BASELINE_SHA: ${{ needs.build_002.outputs.baseline }}
-      ACCEPTANCE_RUN: '53210471578'
+      CANDIDATE_SHA: 524679744a479572d951a8ebf65f3af67caf7186
+      BASELINE_SHA: ff71dfbabeee77678aabcd19f46c9eccc617bb0a
+      ACCEPTANCE_RUN: '53212656942'
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify the exact baseline and the accepted main binary
+      - name: Verify the exact baseline and the accepted candidate binary
         env:
           GH_TOKEN: ${{ github.token }}
-          BASELINE_DIGEST: ${{ needs.build_002.outputs.digest }}
-          BASELINE_ATTEMPT: ${{ needs.build_002.outputs.attempt }}
+          BASELINE_DIGEST: 65fed5e5063e57cc585ac7943f29a40416314b21ef282dfea740e8fb17c08b59
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -182,15 +122,20 @@ jobs:
             ':(exclude).github/workflows/health-benchmark.yml' \
             ':(exclude)fixtures/upstream-client-reference/compare_74.py' \
             ':(exclude)benchmarks/README.md'
-          gh run download "$GITHUB_RUN_ID" -n "baseline-002-$BASELINE_ATTEMPT" -D bazel-bin
+          # Reuse only the verified tag build from the original #74 dispatch.
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/164779791811" | jq -e '
+            .name == "build_002" and .run_id == 53211064506 and .conclusion == "success"
+            and .head_sha == "fa5a3ad418b67853b09bd0d059d2f881e0e0591a"
+          ' >/dev/null
+          gh run download 53211064506 -n "baseline-002-1" -D bazel-bin
           mv bazel-bin/fang_atuin bazel-bin/original
           echo "$BASELINE_DIGEST  bazel-bin/original" | sha256sum --check
-          # Never substitute a different build if the chosen main run fails.
+          # Never substitute a different build if the chosen candidate run fails.
           url="repos/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN"
           for check in {1..120}; do
             run="$(gh api "$url")"
             jq -e --arg head "$CANDIDATE_SHA" '
-              .head_sha == $head and .head_branch == "main" and
+              .head_sha == $head and .head_branch == "fix/74-response-headers" and
               .path == ".github/workflows/ci.yml" and .event == "workflow_dispatch"
             ' <<< "$run" >/dev/null
             if [[ "$(jq -r .status <<< "$run")" == completed ]]; then break; fi
@@ -198,9 +143,9 @@ jobs:
           done
           jq -e '.conclusion == "success"' <<< "$run" >/dev/null
           attempt="$(jq -er .run_attempt <<< "$run")"
-          gh api "$url/attempts/$attempt/jobs" --jq '.jobs[] | [.name,.conclusion] | @tsv' > "$RUNNER_TEMP/main-jobs"
+          gh api "$url/attempts/$attempt/jobs" --jq '.jobs[] | [.name,.conclusion] | @tsv' > "$RUNNER_TEMP/candidate-jobs"
           for job in health status_owner_native benchmark_harness compare_stage3; do
-            grep -Fx "$job"$'\t'success "$RUNNER_TEMP/main-jobs"
+            grep -Fx "$job"$'\t'success "$RUNNER_TEMP/candidate-jobs"
           done
           gh run download "$ACCEPTANCE_RUN" -n "accepted-fang-atuin-$attempt" -D bazel-bin
           gh run download "$ACCEPTANCE_RUN" -n "atuin-stage3-$ACCEPTANCE_RUN-$attempt" -D "$RUNNER_TEMP/receipt"
@@ -260,7 +205,7 @@ jobs:
       - name: Run six balanced blocks and collect driver diagnostics
         run: |
           set -euo pipefail
-          cp "$RUNNER_TEMP/receipt/candidate.json" "$RUNNER_TEMP/fang-atuin-stock-client-evidence/accepted-main.json"
+          cp "$RUNNER_TEMP/receipt/candidate.json" "$RUNNER_TEMP/fang-atuin-stock-client-evidence/accepted-candidate.json"
           python3 -B -u fixtures/upstream-client-reference/compare_74.py --compare --matrix74
       - name: Remove only exact disposable container and all private stock state
         id: cleanup

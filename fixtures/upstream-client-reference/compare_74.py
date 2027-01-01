@@ -1,6 +1,6 @@
 """Manual #74 comparison on one fresh, disposable GitHub runner.
 
-Run from the checkout with --compare --matrix74 after main's client acceptance.
+Run from the checkout with --compare --matrix74 after the candidate passes client acceptance.
 The benchmark uses only the integration fixture and resets its tables per trial.
 """
 from contextlib import contextmanager
@@ -38,7 +38,7 @@ def summary(rows, candidate, baseline, shared):
     lines = [
         "## Fang-Atuin #74 · Stage 3",
         "",
-        f"Main `{candidate[:12]}` vs 0.0.2 `{baseline[:12]}` and Atuin {ref.VERSION}. "
+        f"Candidate `{candidate[:12]}` vs 0.0.2 `{baseline[:12]}` and Atuin {ref.VERSION}. "
         f"{sum(r['operations'] for r in rows):,} measured requests across six blocks.",
         "",
         "Medians of six trials. RPS changes are median within-block ratios, "
@@ -60,7 +60,7 @@ def summary(rows, candidate, baseline, shared):
                 return f"{median(ratios):+.2%}"
 
             name, _, writer = target.partition("-")
-            label = {"upstream": "Atuin", "original": "0.0.2", "candidate": "main"}[name]
+            label = {"upstream": "Atuin", "original": "0.0.2", "candidate": "candidate"}[name]
             old = change("original-" + writer) if name == "candidate" else "—"
             stock = change("upstream") if name != "upstream" else "—"
             latency = " / ".join(f"{typical(k):.3f}" for k in ("p50_ms", "p95_ms", "p99_ms", "p999_ms"))
@@ -84,12 +84,12 @@ def main():
     need(all(re.fullmatch(r"[0-9a-f]{40}", s) for s in (candidate, baseline, workflow)),
          "expected full commit IDs")
     need(baseline == "ff71dfbabeee77678aabcd19f46c9eccc617bb0a" and candidate != baseline,
-         "expected 0.0.2 and a distinct main commit")
+         "expected 0.0.2 and a distinct candidate commit")
     files = {"original": Path("bazel-bin/original").resolve(strict=True), "candidate": app.CANDIDATE}
     hashes = {name: ref.sha(path.read_bytes()) for name, path in files.items()}
-    receipt = ref.decode(ref.regular(app.EVIDENCE / "accepted-main.json", ref.LIMIT))
+    receipt = ref.decode(ref.regular(app.EVIDENCE / "accepted-candidate.json", ref.LIMIT))
     need(receipt["head"] == candidate and receipt["server_sha256"] == hashes["candidate"],
-         "candidate does not match main acceptance")
+         "candidate does not match candidate acceptance")
     need(hashes["original"] != hashes["candidate"], "the same binary was supplied twice")
     cores = sorted(os.sched_getaffinity(0))
     need(len(cores) >= 2, "need a separate generator CPU")
@@ -101,7 +101,7 @@ def main():
     source = app.main()
     need(len(source) == 100, "missing accepted source page")
     # integration.main records the checkout used to run its fixtures. Keep
-    # that distinct from the main checkout that produced the executable.
+    # that distinct from the candidate checkout that produced the executable.
     path = app.EVIDENCE / "candidate.json"
     recheck = ref.decode(ref.regular(path, ref.LIMIT))
     need(recheck.pop("head") == workflow and recheck["server_sha256"] == hashes["candidate"],
