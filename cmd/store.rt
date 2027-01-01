@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 
 use super::*;
+use fang_postgres::{SessionStats, SettlementReport, TransactionOutcome};
 use atuin_postgres_records as pg;
 use atuin_record_codec::{self as codec, RecordDocumentLimit, StatusTail};
 use std::time::UNIX_EPOCH;
@@ -23,8 +24,8 @@ impl pg::InternalUuidV7Source for Ids<'_> {
     }
 }
 
-// Sample the clock once per row. The single-record path avoids both
-// temporary vectors in Fang's batch generator. A larger batch still uses
+// Sample the clock once per row. The single-record path needs no
+// output vector from the batch generator. A larger batch still uses
 // one provider call and preserves order. Empty uploads need no entropy.
 fn prepare(scope:pg::WriteScope,records:Vec<codec::Record>,cancelled:&AtomicBool)
     ->Result<pg::PreparedRecordWrite,Reason>{
@@ -66,15 +67,36 @@ pub(super) fn read(db:&mut Db<'_>,job:&Job)->Result<Vec<u8>,Reason>{
     result.ok_or(Reason::SessionNotFound)
 }
 
-pub(super) fn handle(db:&mut Db<'_>,user:i64,job:&mut Job,scoped:bool)->Result<Vec<u8>,Reason>{
+fn finish<V>(report:SettlementReport<V,pg::WriteError>,stats:&mut Option<SessionStats>)
+    ->Result<Vec<u8>,Reason>{
+    *stats=report.stats;
+    match report.outcome {
+        // Cleanup is independent of the database outcome. Never replay a
+        // committed write or retry an uncertain COMMIT.
+        TransactionOutcome::Committed(_)=>Ok(Vec::new()),
+        TransactionOutcome::Refused(pg::WriteError::Session)
+            if report.failure.is_none() && report.cleanup.is_ok()=>Err(Reason::SessionNotFound),
+        _=>Err(Reason::DatabaseError),
+    }
+}
+
+pub(super) fn handle(db:Db<'_>,user:i64,job:&mut Job,scoped:bool)->account::Reply{
+    let mut stats=None;
+    let answer=write(db,user,job,scoped,&mut stats);
+    (answer,stats)
+}
+
+fn write(db:Db<'_>,user:i64,job:&mut Job,scoped:bool,stats:&mut Option<SessionStats>)
+    ->Result<Vec<u8>,Reason>{
     let error=Reason::DatabaseError;
     let wt=pg::ScopedWriteTimeout::from_millis(5000).ok_or(error)?;
     let cancelled=AtomicBool::new(job.sender.is_cancelled());
     match job.route{
         Route::Reset=>{
             let scope=pg::StoreResetScope::from_trusted_user_id(user).map_err(|_|error)?;
-            pg::reset_store_scoped(db,scope,wt,&cancelled).map_err(|_|error)?;
-            Ok(Vec::new())
+            let report=pg::settle_store_reset(db,scope,wt,&cancelled,||job.sender.is_cancelled());
+            job.stages.mark("reset_release");
+            finish(report,stats)
         }
         Route::Upload=>{
             let scope=pg::WriteScope::from_trusted_user_id(user).map_err(|_|error)?;
@@ -89,15 +111,15 @@ pub(super) fn handle(db:&mut Db<'_>,user:i64,job:&mut Job,scoped:bool)->Result<V
             let stages=&mut job.stages;
             let sender=&job.sender;
             let stage=|label:&'static str|{
-                stages.mark(label);
+                stages.mark(if label=="commit" {"commit_release"} else {label});
                 if label!="commit" && sender.is_cancelled(){
                     cancelled.store(true,std::sync::atomic::Ordering::Release);
                 }
             };
             let writer=if scoped {pg::SessionWriter::Scoped} else {pg::SessionWriter::Strict};
-            pg::add_prepared_records_session(db,batch,digest,writer,wt,&cancelled,stage)
-                .map_err(|e|if e==pg::WriteError::Session {Reason::SessionNotFound} else {error})?;
-            Ok(Vec::new())
+            let report=pg::settle_records_session(db,batch,digest,writer,wt,&cancelled,stage)
+                .map_err(|_|error)?;
+            finish(report,stats)
         }
         _=>Err(error),
     }

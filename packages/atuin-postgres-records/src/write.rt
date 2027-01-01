@@ -4,6 +4,7 @@
 //! independently reviewed UUIDv7 source; this is not auth or a generator.
 use atuin_record_codec::Record;
 use fang_postgres::{CountedSessionOperations, DmlPolicy, Field, Parameter, QueryResult, Session, SessionLease, SessionOperations, TransactionStatus, Transport};
+use fang_postgres::{Settlement, SettlementReport, Transaction, TransactionMode};
 use std::time::Duration;
 use super::policy;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -328,10 +329,9 @@ fn commit_scoped<S:SessionOperations>(db:&mut S,timeout:ScopedWriteTimeout)->Res
     Err(WriteError::CommitUnknown)
 }
 
-// Keep disposal with the caller. Fang's consuming transaction helper can
-// recycle a synchronized session after refusal. Atuin must also be able to
-// discard an idle session when the application rejects the writer settings.
-// Use the same typed Fang boundaries for single inserts, batches and reset.
+// The borrowed adapters also serve callers without an owned pool lease.
+// Their contract leaves settlement with the caller. The sync service gives
+// its lease to Fang instead (settle_records_session and settle_store_reset).
 pub(super) fn run_scoped<S:SessionOperations,V,F:FnOnce(&mut S)->Result<V,WriteError>>(
     db:&mut S,timeout:ScopedWriteTimeout,cancelled:&AtomicBool,body:F)->Result<V,WriteError> {
     if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
@@ -365,7 +365,7 @@ fn valid_settings(iso:&[u8],readonly:&[u8],path:&[u8],rls:&[u8])->bool {
     iso==b"read committed" && readonly==b"off" && path==b"pg_catalog" && rls==b"off"
 }
 
-fn verify_settings(settings:&QueryResult)->Result<(),WriteError> {
+pub(super) fn verify_settings(settings:&QueryResult)->Result<(),WriteError> {
     if settings.command.as_slice()!=b"SELECT 1" || settings.columns.len()!=4
         || !settings.columns.iter().all(|c| c.name.as_slice()==b"current_setting" && c.oid==25) {
         return Err(WriteError::Finish);
@@ -479,8 +479,7 @@ const FIRST_ID_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolatio
 // lookup is subject to the same planning rules as the ID lookup. Reject
 // active row security on either relation as an internal error. Keep this
 // setting-changing statement out of the prepared read list.
-const SESSION_FIRST_ID_SQL:&str="SELECT
-    pg_catalog.current_setting('transaction_isolation'),
+const SESSION_FIRST_ID_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolation'),
     pg_catalog.current_setting('transaction_read_only'),
     pg_catalog.set_config('search_path','pg_catalog',true) AS current_setting,
     pg_catalog.set_config('row_security','off',true) AS current_setting,
@@ -491,8 +490,7 @@ const SESSION_FIRST_ID_SQL:&str="SELECT
     (SELECT user_id FROM sync_private.sessions WHERE digest OPERATOR(pg_catalog.=) $2
         AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP
         AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP) AS session_user_id";
-const SESSION_BATCH_SQL:&str="SELECT
-    pg_catalog.current_setting('transaction_isolation'),
+const SESSION_BATCH_SQL:&str="SELECT pg_catalog.current_setting('transaction_isolation'),
     pg_catalog.current_setting('transaction_read_only'),
     pg_catalog.set_config('search_path','pg_catalog',true) AS current_setting,
     pg_catalog.set_config('row_security','off',true) AS current_setting,
@@ -578,6 +576,17 @@ fn upload_row(fields:&[fang_postgres::FieldRef<'_>],user:i64,session:bool)->Resu
     if *present {Err(WriteError::IdCollision)} else {Ok(())}
 }
 
+fn upload_columns(result:&QueryResult,session:bool)->Result<(),WriteError> {
+    let columns=&result.columns;
+    if columns.len()!=5+session as usize
+        || !columns[..4].iter().all(|c| c.name.as_slice()==b"current_setting" && c.oid==25)
+        || columns[4].name.as_slice()!=b"present" || columns[4].oid!=16
+        || (session && (columns[5].name.as_slice()!=b"session_user_id" || columns[5].oid!=20)) {
+        return Err(WriteError::UnexpectedResult);
+    }
+    Ok(())
+}
+
 // Return the number of IDs checked in the settings query. Existing library
 // callers can keep their original allowlist and separate remaining-ID query.
 fn check_upload<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,session:UploadCheck<'_>,user:i64,ids:&[[u8;16]],
@@ -613,13 +622,7 @@ fn check_upload<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,session:Upl
         || rows!=1 || !result.rows.is_empty() || result.command.as_slice()!=b"SELECT 1" {
         return Err(WriteError::Finish);
     }
-    let columns=&result.columns;
-    if columns.len()!=5+digest.is_some() as usize
-        || !columns[..4].iter().all(|c| c.name.as_slice()==b"current_setting" && c.oid==25)
-        || columns[4].name.as_slice()!=b"present" || columns[4].oid!=16
-        || (digest.is_some() && (columns[5].name.as_slice()!=b"session_user_id" || columns[5].oid!=20)) {
-        return Err(WriteError::UnexpectedResult);
-    }
+    upload_columns(&result,digest.is_some())?;
     decision.ok_or(WriteError::UnexpectedResult)??;
     Ok(checked)
 }
@@ -641,6 +644,23 @@ fn batch_inside<T:Transport+Send+'static,F:FnMut(&'static str)>(db:&mut SessionL
         check_group(db,&ids[checked..],timeout,cancelled)?;
         stage("remaining_ids");
     }
+    let (inserted,skipped)=write_chunks(batch,cancelled,|rows|{
+        let counts=db.execute_many_in_transaction(INSERT_SQL,rows,timeout.duration)
+            .map_err(|_|WriteError::Backend)?;
+        if db.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(WriteError::Finish);}
+        Ok(counts)
+    })?;
+    stage("insert");
+    check_group(db,&skipped,timeout,cancelled)?;
+    partition(ids.len(),inserted,skipped.len(),cancelled)
+}
+
+// Both the caller-owned and managed adapters use the same chunk limits,
+// per-row acknowledgement checks, and post-conflict UUID checks.
+fn write_chunks<F>(batch:&PreparedRecordWrite,cancelled:&AtomicBool,mut execute:F)
+    ->Result<(usize,Vec<[u8;16]>),WriteError>
+where F: FnMut(&[&[Parameter<'_>]])->Result<Vec<u64>,WriteError> {
+    let ids=&batch.ids;
     let mut skipped=Vec::new();
     let mut inserted=0;
     let mut start=0;
@@ -664,9 +684,7 @@ fn batch_inside<T:Transport+Send+'static,F:FnMut(&'static str)>(db:&mut SessionL
         let mut rows=Vec::with_capacity(params.len());
         for row in &params {rows.push(row.as_slice());}
         check_cancelled(cancelled)?;
-        let counts=db.execute_many_in_transaction(INSERT_SQL,&rows,timeout.duration)
-            .map_err(|_|WriteError::Backend)?;
-        if db.transaction_status()!=Some(TransactionStatus::InTransaction) {return Err(WriteError::Finish);}
+        let counts=execute(&rows)?;
         if counts.len()!=rows.len() {return Err(WriteError::UnexpectedResult);}
         for (&count,&id) in counts.iter().zip(ids[start..end].iter()) {
             match count {
@@ -677,11 +695,13 @@ fn batch_inside<T:Transport+Send+'static,F:FnMut(&'static str)>(db:&mut SessionL
         }
         start=end;
     }
-    stage("insert");
-    check_group(db,&skipped,timeout,cancelled)?;
-    if !policy::write_partition(ids.len(),inserted,skipped.len()) {return Err(WriteError::UnexpectedResult);}
+    Ok((inserted,skipped))
+}
+
+fn partition(count:usize,inserted:usize,duplicates:usize,cancelled:&AtomicBool)->Result<WriteReport,WriteError> {
+    if !policy::write_partition(count,inserted,duplicates) {return Err(WriteError::UnexpectedResult);}
     check_cancelled(cancelled)?;
-    Ok(WriteReport{inserted,duplicates:skipped.len()})
+    Ok(WriteReport{inserted,duplicates})
 }
 
 /// Single-use sync upload for the pinned store schema. One explicit strict
@@ -726,5 +746,115 @@ fn submit<T:Transport+Send+'static,F:FnMut(&'static str)>(
         batch_inside(db,session,batch,timeout,cancelled,&mut stage)
     })?;
     if !empty {stage("commit");}
+    Ok(report)
+}
+
+// The combined BEGIN/read interface returns an owned row. Borrow its text
+// in place so both adapters enforce exactly the same policy and error order.
+fn managed_check(first:&QueryResult,user:i64)->Result<(),WriteError> {
+    use fang_postgres::FieldRef as F;
+    if first.command.as_slice()!=b"SELECT 1" {return Err(WriteError::Finish);}
+    upload_columns(first,true)?;
+    let [row]=first.rows.as_slice() else {return Err(WriteError::Finish);};
+    let [Field::Text(iso),Field::Text(readonly),Field::Text(path),Field::Text(rls),
+        Field::Bool(present),owner]=row.as_slice() else {return Err(WriteError::UnexpectedResult);};
+    let owner=match owner {
+        Field::Null=>F::Null,
+        Field::I64(id)=>F::I64(*id),
+        _=>return Err(WriteError::UnexpectedResult),
+    };
+    upload_row(&[F::Text(iso),F::Text(readonly),F::Text(path),F::Text(rls),F::Bool(*present),owner],user,true)
+}
+
+fn check_skipped<T:Transport+Send+'static>(tx:&mut Transaction<'_,'_,T>,ids:&[[u8;16]])->Result<(),WriteError> {
+    if ids.is_empty() {return Ok(());}
+    let result=if ids.len()==1 {
+        tx.select(COLLISION_SQL,&[Parameter::Uuid(ids[0])])
+    } else {
+        let list=id_list(ids);
+        tx.select(GROUP_IDS_SQL,&[Parameter::Text(text(&list)?)])
+    }.map_err(|_|WriteError::Backend)?;
+    if collision_result(&result)? {return Err(WriteError::IdCollision);}
+    Ok(())
+}
+
+fn managed_insert<T:Transport+Send+'static,F:FnMut(&'static str)>(
+    tx:&mut Transaction<'_,'_,T>,first:&QueryResult,batch:&PreparedRecordWrite,
+    cancelled:&AtomicBool,stage:&mut F)->Result<WriteReport,WriteError> {
+    managed_check(first,batch.scope.user_id)?;
+    stage("settings_first_id");
+    check_cancelled(cancelled)?;
+    if batch.ids.len()==1 {
+        let params=insert_params(batch.scope,batch.ids[0],&batch.records[0])?;
+        let count=tx.execute(INSERT_SQL,&params,DmlPolicy::InsertOne).map_err(|_|WriteError::Backend)?;
+        stage("insert");
+        check_cancelled(cancelled)?;
+        match count {
+            0=>{
+                check_skipped(tx,&batch.ids)?;
+                stage("recheck_ids");
+            }
+            1=>(),
+            _=>return Err(WriteError::UnexpectedResult),
+        }
+        return partition(1,count as usize,1-count as usize,cancelled);
+    }
+    let (inserted,skipped)=write_chunks(batch,cancelled,|rows|{
+        tx.execute_many(INSERT_SQL,rows).map_err(|_|WriteError::Backend)
+    })?;
+    stage("insert");
+    check_cancelled(cancelled)?;
+    if !skipped.is_empty() {
+        check_skipped(tx,&skipped)?;
+        stage("recheck_ids");
+    }
+    partition(batch.ids.len(),inserted,skipped.len(),cancelled)
+}
+
+fn decision(result:Result<WriteReport,WriteError>)->Settlement<WriteReport,WriteError> {
+    match result {
+        Ok(report)=>Settlement::Commit(report),
+        Err(WriteError::Session)=>Settlement::Refuse(WriteError::Session),
+        Err(error)=>Settlement::Retire(error),
+    }
+}
+
+/// Consume a nonempty authorized batch and its lease under the account lock.
+/// A strict write changes transaction-local settings. Only an audited pool
+/// may combine BEGIN with a registered, side-effect-free read. An empty
+/// request is authorized separately and never enters a transaction.
+pub fn settle_records_session<T:Transport+Send+'static,F:FnMut(&'static str)>(
+    db:SessionLease<'_,T>,batch:PreparedRecordWrite,digest:&[u8],writer:SessionWriter,
+    timeout:ScopedWriteTimeout,cancelled:&AtomicBool,mut stage:F)
+    ->Result<SettlementReport<WriteReport,WriteError>,WriteError> {
+    let ids=&batch.ids;
+    if ids.is_empty() || ids.len()!=batch.records.len() || !policy::write_count(ids.len()) {
+        return Err(WriteError::BatchLimit);
+    }
+    check_cancelled(cancelled)?;
+    let list;
+    let key=if ids.len()==1 {Parameter::Uuid(ids[0])} else {
+        list=id_list(ids);
+        Parameter::Text(text(&list)?)
+    };
+    let args=[key,Parameter::Bytes(digest)];
+    let report=match writer {
+        SessionWriter::Scoped=>{
+            let sql=if ids.len()==1 {SCOPED_FIRST_ID_SQL} else {SCOPED_BATCH_SQL};
+            db.settle_transaction_with_read(sql,&args,timeout.duration,cancelled,|tx,first|{
+                stage("begin_read");
+                Ok(decision(managed_insert(tx,&first,&batch,cancelled,&mut stage)))
+            })
+        }
+        SessionWriter::Strict=>{
+            let sql=if ids.len()==1 {SESSION_FIRST_ID_SQL} else {SESSION_BATCH_SQL};
+            db.settle_transaction(TransactionMode::ReadCommittedWrite,timeout.duration,cancelled,|tx|{
+                stage("begin");
+                let first=tx.select(sql,&args)?;
+                Ok(decision(managed_insert(tx,&first,&batch,cancelled,&mut stage)))
+            })
+        }
+    };
+    if matches!(&report.outcome,fang_postgres::TransactionOutcome::Committed(_)) {stage("commit");}
     Ok(report)
 }

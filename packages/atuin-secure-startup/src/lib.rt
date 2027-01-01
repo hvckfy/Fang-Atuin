@@ -164,7 +164,7 @@ impl AdmittedService {
     /// No arbitrary SQL, raw Session, user credential or HTTP route is exposed.
     /// A failed probe or unreleased lease retires its session.
     pub fn checkout_probe(&self, timeout:Duration) -> Result<ProbeLease<'_>,PoolError> {
-        self.pool.as_ref().ok_or(PoolError::Disabled)?.checkout(timeout)
+        self.pool.as_ref().ok_or(PoolError::Disabled)?.checkout(timeout,&AtomicBool::new(false))
     }
 
     /// Run the existing loopback health-only listener. The owned pool is
@@ -218,8 +218,9 @@ pub fn admit_from_environment(cancelled:&AtomicBool)->Result<AdmittedService,Sta
             // This is the first actual checkout of the lazy pool. Validate
             // the distinct role, database and TLS without reading user data;
             // reset the known idle session for reuse or refuse startup.
-            pool.checkout(STARTUP_TIMEOUT).map_err(|_| StartupError::Pool)?
-                .release().map_err(|_| StartupError::Pool)?;
+            let checked=pool.checkout(STARTUP_TIMEOUT,cancelled);
+            if cancelled.load(Ordering::Acquire) {return Err(StartupError::Cancelled);}
+            checked.map_err(|_| StartupError::Pool)?.release().map_err(|_| StartupError::Pool)?;
             Some(pool)
         }
     };

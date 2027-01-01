@@ -261,12 +261,10 @@ existing ordinary `//:health_test` proof-enabled target; no workflow,
 test gate, source pin, production module, native entry point or
 dependency changes. The fresh hosted result has not yet been observed.
 
-The existing Fang pin `3ff181b7f5d45a7ae5ef292235bf886aa212ddbc` does
-not contain the optional configuration parser merged in
-[Fang #711](https://github.com/hvckfy/Rattle-Fang/pull/711).
-The reference neither imports it nor duplicates a TOML parser. Actual
-stock parser/source precedence and Fang's optional parser qualification
-require a separately reviewed coherent dependency update. The existing
+The earlier fixture used Fang `3ff181b7`. Fang v0.2.1 includes the
+optional configuration parser from [Fang #711](https://github.com/hvckfy/Rattle-Fang/pull/711).
+The reference still consumes decoded fields. Stock parser and source
+precedence qualification remain separate work. The existing
 ordinary hosted lane also has no pinned direct stock recorder/exposition
 reference execution; the HTTP metrics profile remains source-only.
 
@@ -285,8 +283,8 @@ freezes the pinned stock metric families, matched-path label schema and
 synthetic cumulative-bucket expectations. This is source-only preparation;
 no recorder, exporter or listener is implemented, and no hosted observation result exists.
 
-The pinned Fang revision provides [cooperative wakeable shutdown](https://github.com/hvckfy/Rattle-Fang/blob/3ff181b7f5d45a7ae5ef292235bf886aa212ddbc/docs/DESIGN.md#wakeable-shutdown)
-and a public [dispatch-log hook](https://github.com/hvckfy/Rattle-Fang/blob/3ff181b7f5d45a7ae5ef292235bf886aa212ddbc/docs/DESIGN.md#structured-dispatch-logging).
+The pinned Fang revision provides [cooperative wakeable shutdown](https://github.com/hvckfy/Rattle-Fang/blob/f4a8a45a70974bd6ada4189917d6c2d03d83d159/docs/DESIGN.md#wakeable-shutdown)
+and a public [dispatch-log hook](https://github.com/hvckfy/Rattle-Fang/blob/f4a8a45a70974bd6ada4189917d6c2d03d83d159/docs/DESIGN.md#structured-dispatch-logging).
 The former does not install a process signal handler or guarantee a hard
 stop deadline. The latter is opt-in and synchronous, observes a response
 draft rather than a delivered HTTP response, and excludes raw paths, headers

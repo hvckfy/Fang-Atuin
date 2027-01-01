@@ -13,7 +13,7 @@ Compatibility target: [Atuin v18.29.0, d57805f7](https://github.com/atuinsh/atui
 
 ## UUID dependency boundary
 
-After Fang validates and indexes the complete JSON document, the decoder borrows the contents of unescaped strings from each value. It passes UUIDs straight to the parser and copies opaque fields into their final owned buffers. Escaped values still use Fang's string decoder. Both paths enforce the same decoded byte limits and reject embedded NULs.
+After Fang validates and indexes the complete JSON document, the decoder uses [`JsonValue::borrow_string`](https://github.com/hvckfy/Rattle-Fang/blob/v0.2.1/src/json_tree.rt#L127-L137). It passes plain UUIDs directly to the parser and copies opaque fields into their final owned buffers. If the string contains an escape, `JsonValue::string` decodes it before UUID parsing or length checks. A non-string produces the field's `WrongType` error. Both paths enforce the same decoded byte limits and reject embedded NULs.
 
 The public `UuidCodec` interface accepts a caller-selected adapter. `FangUuidCodec` calls `Uuid::parse_compatible` to obtain all 16 network-order bytes and `Uuid::from_bytes(...).format()` for canonical output. The original [UUID module](https://github.com/hvckfy/Rattle-Fang/tree/e2577c1e10220dd829b68f4d5c889ea4f6fe5eea/packages/fang-uuid) and [explicit JSON limits](https://github.com/hvckfy/Rattle-Fang/pull/486) landed separately. The [shared package migration](../../PLAN.md#shared-fang-packages) pins both to the same Fang revision.
 

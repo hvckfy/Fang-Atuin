@@ -3,8 +3,9 @@
 // Test executable only on the already approved disposable PG17.6 fixture.
 mod scoped_observer;
 use scoped_observer::{Observed,Stage,configured,expected,database_error};
-use atuin_postgres_records::{reset_store,reset_store_scoped,next_records,series_tails,ReadScope,StoreResetScope,ScopedWriteTimeout,WriteError};
-use fang_postgres::{Connection,Pool,TransactionStatus};
+use atuin_postgres_records::{reset_store,reset_store_scoped,settle_store_reset,next_records,series_tails,
+    ReadScope,StoreResetScope,ScopedWriteTimeout,WriteError,SCOPED_FIRST_ID_SQL,INSERT_SQL};
+use fang_postgres::{Connection,Pool,TransactionStatus,TransactionOutcome,Disposition,Error,StatementError};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -30,6 +31,88 @@ fn other_intact(db:&mut Connection,scope:ReadScope) {
     assert_eq!(rows.len(),1);
     assert_eq!(rows[0].idx(),0);
     assert_eq!(rows[0].ciphertext(),b"other tenant untouched");
+}
+
+// A service configured for audited inserts must still reset the session
+// after deleting records. Exercise the managed API separately from the
+// original caller-owned transaction and its statement observer.
+fn managed_reset(reset:StoreResetScope,case:&str) {
+    let wait=Duration::from_secs(5);
+    let timeout=ScopedWriteTimeout::from_millis(5000).unwrap();
+    let reads:&'static [&'static str;1]=Box::leak(Box::new([SCOPED_FIRST_ID_SQL]));
+    let inserts:&'static [&'static str;1]=Box::leak(Box::new([INSERT_SQL]));
+    let pool=Pool::loopback_trust(15433,"fang","fang",1,wait).unwrap()
+        .with_controlled_reads(reads,1).unwrap().with_scoped_inserts(inserts).unwrap();
+    let mut setup=pool.checkout(wait).unwrap();
+    let pid=setup.query("SELECT pg_backend_pid()",&[]).unwrap().rows;
+    if case=="scoped-exact" {
+        // The original reset already removed all three rows. Seed just
+        // one new row for 88 and leave the other tenant untouched.
+        let added=setup.query("INSERT INTO public.store(id,client_id,host,idx,timestamp,version,tag,data,cek,user_id)
+            VALUES ('90000000-0000-0000-0000-000000000005','00000000-0000-0000-0000-000000000005',
+                '00000000-0000-0000-0000-000000000009',12,0,'v1','history','managed reset','',88)
+            RETURNING user_id",&[]).unwrap();
+        assert_eq!(added.rows,vec![vec![fang_postgres::Field::I64(88)]]);
+    }
+    // Release first so the next checkout really is eligible for scoped work.
+    setup.release().unwrap();
+    let stop=AtomicBool::new(case=="scoped-cancel");
+    if case=="scoped-exact" {
+        // Simulate the client disconnecting after the DELETE. The next
+        // successful transaction must still find the row.
+        let seen=AtomicBool::new(false);
+        let interrupted=settle_store_reset(pool.checkout(wait).unwrap(),reset,timeout,&stop,
+            ||seen.swap(true,std::sync::atomic::Ordering::AcqRel));
+        assert_eq!(interrupted.outcome,TransactionOutcome::Cancelled);
+        assert_eq!(interrupted.cleanup,Ok(()));
+        assert_eq!(interrupted.disposition,Disposition::Retired);
+        let mut next=pool.checkout(wait).unwrap();
+        let replacement=next.query("SELECT pg_backend_pid()",&[]).unwrap().rows;
+        assert_ne!(replacement,pid);
+        next.release().unwrap();
+        for expected in [1u64,0] {
+            let lease=pool.checkout(wait).unwrap();
+            let before=lease.stats().unwrap();
+            let report=settle_store_reset(lease,reset,timeout,&stop,||false);
+            let TransactionOutcome::Committed(count)=report.outcome else {panic!("managed reset failed");};
+            assert_eq!(count.deleted(),expected);
+            assert_eq!(report.failure,None);
+            assert_eq!(report.cleanup,Ok(()));
+            assert_eq!(report.disposition,Disposition::Returned);
+            let after=report.stats.unwrap();
+            assert_eq!(after.resets,before.resets+1);
+            // BEGIN, settings, DELETE, COMMIT, DISCARD ALL.
+            assert_eq!(after.exchanges,before.exchanges+5);
+        }
+        let mut reused=pool.checkout(wait).unwrap();
+        assert_eq!(reused.query("SELECT pg_backend_pid()",&[]).unwrap().rows,replacement);
+        reused.release().unwrap();
+        return;
+    }
+
+    let mut lease=pool.checkout(wait).unwrap();
+    if case=="scoped-rls" {lease.query("SET ROLE reset_operator",&[]).unwrap();}
+    let before=lease.stats().unwrap();
+    let report=settle_store_reset(lease,reset,timeout,&stop,||false);
+    assert_eq!(report.disposition,Disposition::Retired);
+    assert_eq!(report.cleanup,Ok(()));
+    let after=report.stats.unwrap();
+    assert_eq!(after.resets,before.resets);
+    if case=="scoped-cancel" {
+        assert_eq!(report.outcome,TransactionOutcome::Cancelled);
+        assert_eq!(report.failure,Some(StatementError::Cancelled));
+        assert_eq!(after.exchanges,before.exchanges);
+    } else {
+        let failure=Error::Database(if case=="scoped-rls" {*b"42501"} else {*b"P0001"});
+        assert_eq!(report.outcome,TransactionOutcome::Failed(failure));
+        assert_eq!(report.failure,Some(StatementError::Driver(failure)));
+        // BEGIN, settings, rejected DELETE and acknowledged ROLLBACK.
+        assert_eq!(after.exchanges,before.exchanges+4);
+    }
+    let mut replacement=pool.checkout(wait).unwrap();
+    assert_eq!(replacement.stats().unwrap().exchanges,0);
+    assert_ne!(replacement.query("SELECT pg_backend_pid()",&[]).unwrap().rows,pid);
+    replacement.release().unwrap();
 }
 
 fn main() {
@@ -96,6 +179,7 @@ fn main() {
             let mut reused=pool.checkout(timeout).unwrap();
             assert_eq!(reused.query("SELECT pg_backend_pid()",&[]).unwrap().rows,pid);
             reused.release().unwrap();
+            managed_reset(reset,args[1].as_str());
             if args[1].as_str()=="scoped-exact" {
                 assert!(series_tails(&mut db,read).unwrap().is_empty());
             } else {intact(&mut db,read);}

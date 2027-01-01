@@ -21,8 +21,8 @@ The stock login path returns the existing *same* opaque session token after pass
 
 ## Verification
 
-For #74 the source manifest pins Fang `d5c91a7e` across 183 files in
-seven provider packages, 105 root files and 15 local codec files. The
+For #74 the source manifest pins Fang v0.2.1 (`f4a8a45a`) across 183 files in
+seven provider packages, 109 root files and 15 local codec files. The
 proof graph selects the existing package targets. The separate AES-GCM
 and SHA-256 subpackages are present in the checkout but are outside this
 fixture's dependency graph. The isolated source verifier uses a temporary

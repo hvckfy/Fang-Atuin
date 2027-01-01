@@ -54,20 +54,14 @@ provider result is evidence for the new dependency graph.
 
 ## Shared Fang integration for #74
 
-The scope `stage3-fang-d5c91a7e-v1` uses Fang-Atuin base `82c82e82` and
-Fang `d5c91a7e`. Its 19-file record codec tree changes the module pin,
-the evidence pin, the README, the encoder and its tests.
-The pinned store graph now includes PostgreSQL transactions. The A3
-specialization adds the secure driver's readiness source and checks all
-78 Fang sources, 12 specifications and 12 proof files. The ten approved
-imports are unchanged. Both provider modes need fresh hosted evidence.
+The scope `stage3-fang-f4a8a45a-v1` uses Fang-Atuin base `ff71dfba` and
+Fang v0.2.1 at `f4a8a45a`. In the 19-file record codec tree, the module
+pin, evidence pin, README, decoder and tests change. The verifier checks
+the five blob pairs and every remaining entry and mode against the base.
+The record library exports managed upload and reset operations. The
+native status query and A3 bytea projection retain their previous digests.
 
-## Upload comparison for #3 and #7
-
-The scope `stage3-upload-ff71dfba-v1` uses Fang-Atuin base `ff71dfba`
-and the same Fang revision. Only the record codec README, decoder and
-tests change in the 19-file codec tree. The verifier checks the three
-before/after blob pairs and every remaining entry and mode against that
-base. New exports change the PostgreSQL record library's file identity.
-The native status query and its A3 bytea projection retain their previous
-digests. Both provider modes and the mutation controls need fresh evidence.
+The A3 specialization checks 80 Fang sources, 13 specifications and
+13 proof files. The ten approved imports stay unchanged. Both provider
+modes and all mutation controls need fresh hosted evidence. Measurements
+for the previous upload revision do not qualify this dependency graph.

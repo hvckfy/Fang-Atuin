@@ -226,11 +226,26 @@ repeat the session lookup under the lock and skip BEGIN. The strict writer
 still applies local settings and resets the lease. The optional scoped
 writer checks the dedicated role defaults.
 
-The application decodes these rows in the driver callback. A refusal is
-reported only after validating the result shape, command and transaction
-state. Skipped inserts require a second collision probe. Every accepted
+With Fang v0.2.1 the audited writer uses `settle_transaction_with_read`.
+It sends BEGIN and the registered check together. The default strict
+writer sends them separately because its first SELECT changes local
+settings. Both receive one owned result row and validate its columns,
+command, settings, session and collision flag before inserting. The earlier
+borrowed adapter remains available to callers that retain their lease. Skipped inserts require a second collision probe. Every accepted
 nonempty batch waits for COMMIT, including a batch of duplicates. There is
 no automatic replay after a lost commit reply.
+
+A managed transaction has five seconds from BEGIN through COMMIT.
+Rollback and pool cleanup have separate driver budgets. A reset always
+uses a strict transaction, even if uploads use the scoped writer.
+Cancellation is cooperative and cannot interrupt a COMMIT already sent.
+
+In diagnostic mode `begin_read` covers the combined exchange. The strict
+path records `begin` separately. For duplicates, `recheck_ids` covers the
+extra collision check before the final cancellation decision. The managed `commit_release` and
+`reset_release` intervals include driver cleanup. Compare like intervals
+only. A shutdown trace reports the executor's aggregate admission counts.
+The published trials below used the previous revision.
 
 The [batch launcher](../fixtures/upstream-client-reference/batches.py)
 uses the disposable setup described below with `--compare --batches`,
@@ -301,7 +316,7 @@ also removes and restores the role settings of the scoped writer.
 
 ## Shared package comparison
 
-See the [dedicated Debian results and raw samples](../benchmarks/stage3-shared/README.md).
+The [dedicated Debian results and raw samples](../benchmarks/stage3-shared/README.md) apply to 0.0.2. The v0.2.1 dependency update has no benchmark results yet.
 
 The dedicated [repeat launcher](../fixtures/upstream-client-reference/repeat.py)
 uses the same disposable database and the unchanged Atuin 18.29.0 client as

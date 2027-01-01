@@ -1,6 +1,6 @@
 module(name = "atuin_postgres_records", version = "0.1.0")
 bazel_dep(name = "rattle")
-bazel_dep(name = "fang", version = "0.2.0")
+bazel_dep(name = "fang", version = "0.2.1")
 bazel_dep(name = "fang_postgres", version = "0.1.0")
 bazel_dep(name = "atuin_record_codec", version = "0.1.0")
 local_path_override(module_name = "atuin_record_codec", path = "../atuin-record-codec")
@@ -13,18 +13,18 @@ git_override(
 git_override(
     module_name = "fang",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
+    commit = "f4a8a45a70974bd6ada4189917d6c2d03d83d159",
 )
 git_override(
     module_name = "fang_postgres",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
+    commit = "f4a8a45a70974bd6ada4189917d6c2d03d83d159",
     strip_prefix = "packages/fang-postgres",
 )
 # Root-only overrides must be repeated for the record codec dependency.
 git_override(
     module_name = "fang_uuid",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
+    commit = "f4a8a45a70974bd6ada4189917d6c2d03d83d159",
     strip_prefix = "packages/fang-uuid",
 )

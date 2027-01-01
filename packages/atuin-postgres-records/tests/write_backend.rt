@@ -6,10 +6,11 @@ use scoped_observer::{Observed,Stage,configured,expected,database_error};
 use atuin_postgres_records::{add_records,next_records,series_tails,InternalUuidV7Source,ReadScope,WriteScope,WriteError,
     prepare_record_write,add_prepared_records_cached,SessionWriter,SCOPED_FIRST_ID_SQL,SCOPED_BATCH_SQL,
     COLLISION_SQL,GROUP_IDS_SQL,INSERT_SQL,
-    add_prepared_records_session,add_prepared_records_leased,add_prepared_records_scoped,
+    add_prepared_records_session,add_prepared_records_leased,add_prepared_records_scoped,settle_records_session,
     ScopedWriteTimeout,next_records_scoped,ScopedReadTimeout};
 use atuin_record_codec::Record;
 use fang_postgres::{Connection,Pool,TransactionStatus,SessionOperations,CountedSessionOperations};
+use fang_postgres::{Disposition,Field,Parameter,TransactionOutcome};
 use std::time::Duration;
 use std::sync::atomic::{AtomicBool,AtomicUsize,Ordering};
 use std::thread;
@@ -288,6 +289,123 @@ fn session_fixture(scoped:bool) {
     let result=replacement.query("SELECT count(*) FROM public.store WHERE user_id <> 166 AND data = 'strict session'",&[]).unwrap();
     assert_eq!(result.rows,vec![vec![fang_postgres::Field::I64(0)]]);
     replacement.release().unwrap();
+    managed_session(&pool,writer);
+}
+
+// Use the very same one-slot service pool. A rejected digest rolls back
+// without throwing away the backend. A failed writer must give up its slot.
+fn managed_session(pool:&Pool,writer:SessionWriter) {
+    let wait=Duration::from_secs(5);
+    let timeout=ScopedWriteTimeout::from_millis(5000).unwrap();
+    let user=WriteScope::from_trusted_user_id(166).unwrap();
+    let stop=AtomicBool::new(false);
+    let scoped=matches!(writer,SessionWriter::Scoped);
+    let mut observer=Connection::connect_loopback_trust(15433,"fang","fang",wait).unwrap();
+    let mut first=pool.checkout(wait).unwrap();
+    let pid=first.query("SELECT pg_backend_pid()",&[]).unwrap().rows;
+    let mut previous=first.release_with_stats().unwrap();
+
+    // Both the guessed account and the actual account try the same ID.
+    // Only the latter may commit. The ID is unused despite the first try.
+    for session in [177u8,166] {
+        let batch=prepare_record_write(user,vec![record(90,55,b"managed")],
+            &mut source(vec![v7(90)]),&stop).unwrap();
+        let lease=pool.checkout(wait).unwrap();
+        assert_eq!(lease.stats(),Some(previous));
+        let mut stages=Vec::new();
+        let report=settle_records_session(lease,batch,&[session;32],writer,timeout,&stop,
+            |label|stages.push(label)).unwrap();
+        assert_eq!(report.cleanup,Ok(()));
+        assert_eq!(report.failure,None);
+        assert_eq!(report.disposition,Disposition::Returned);
+        let start=if scoped {"begin_read"} else {"begin"};
+        let stats=report.stats.unwrap();
+        assert_eq!(stats.resets-previous.resets,if scoped {0} else {1});
+        // The strict total includes the reset after COMMIT or ROLLBACK.
+        let settled=if scoped {2} else {4};
+        if session==177 {
+            assert_eq!(report.outcome,TransactionOutcome::Refused(WriteError::Session));
+            assert_eq!(stages,vec![start]);
+            assert_eq!(stats.exchanges-previous.exchanges,settled);
+        } else {
+            let TransactionOutcome::Committed(counts)=report.outcome else {panic!("managed insert failed");};
+            assert_eq!(counts.inserted(),1);
+            assert_eq!(counts.duplicates(),0);
+            assert_eq!(stages,vec![start,"settings_first_id","insert","commit"]);
+            assert_eq!(stats.exchanges-previous.exchanges,settled+1);
+        }
+        previous=stats;
+    }
+
+    // Retry an existing series position and insert a new position in the
+    // same batch. The ignored record must not replace the first payload.
+    let batch=prepare_record_write(user,vec![record(91,55,b"ignored"),record(92,56,b"managed")],
+        &mut source(vec![v7(91),v7(92)]),&stop).unwrap();
+    let lease=pool.checkout(wait).unwrap();
+    assert_eq!(lease.stats(),Some(previous));
+    let report=settle_records_session(lease,batch,&[166;32],writer,timeout,&stop,|_|{}).unwrap();
+    assert_eq!(report.cleanup,Ok(()));
+    assert_eq!(report.failure,None);
+    assert_eq!(report.disposition,Disposition::Returned);
+    let TransactionOutcome::Committed(counts)=report.outcome else {panic!("managed batch failed");};
+    assert_eq!(counts.inserted(),1);
+    assert_eq!(counts.duplicates(),1);
+    let mut reused=pool.checkout(wait).unwrap();
+    assert_eq!(reused.stats(),report.stats);
+    assert_eq!(reused.query("SELECT pg_backend_pid()",&[]).unwrap().rows,pid);
+    reused.release().unwrap();
+
+    // Observe cancellation *after* PostgreSQL accepted the write. Rollback
+    // must finish and the connection must retire, even if it is now idle.
+    let batch=prepare_record_write(user,vec![record(93,57,b"cancelled"),record(94,58,b"cancelled")],
+        &mut source(vec![v7(93),v7(94)]),&stop).unwrap();
+    let result=settle_records_session(pool.checkout(wait).unwrap(),batch,&[166;32],writer,timeout,&stop,|label|{
+        if label=="insert" {stop.store(true,Ordering::Release);}
+        assert_ne!(label,"commit");
+    }).unwrap();
+    assert!(stop.load(Ordering::Acquire));
+    assert_eq!(result.outcome,TransactionOutcome::Refused(WriteError::Cancelled));
+    assert_eq!(result.cleanup,Ok(()));
+    assert_eq!(result.disposition,Disposition::Retired);
+    let mut next=pool.checkout(wait).unwrap();
+    assert_eq!(next.stats().unwrap().exchanges,0);
+    assert_ne!(next.query("SELECT pg_backend_pid()",&[]).unwrap().rows,pid);
+    next.release().unwrap();
+
+    // A disconnect during the last duplicate-ID check must still prevent
+    // the accompanying new record from being committed.
+    stop.store(false,Ordering::Release);
+    let batch=prepare_record_write(user,vec![record(93,55,b"ignored"),record(94,57,b"cancelled")],
+        &mut source(vec![v7(93),v7(94)]),&stop).unwrap();
+    let result=settle_records_session(pool.checkout(wait).unwrap(),batch,&[166;32],writer,timeout,&stop,|label|{
+        if label=="recheck_ids" {stop.store(true,Ordering::Release);}
+        assert_ne!(label,"commit");
+    }).unwrap();
+    assert!(stop.load(Ordering::Acquire));
+    assert_eq!(result.outcome,TransactionOutcome::Refused(WriteError::Cancelled));
+    assert_eq!(result.cleanup,Ok(()));
+    assert_eq!(result.disposition,Disposition::Retired);
+
+    // A colliding internal ID in the final row must reject the entire
+    // batch before the first insert, including on the pipelined path.
+    stop.store(false,Ordering::Release);
+    let batch=prepare_record_write(user,vec![record(95,57,b"new"),record(96,58,b"collision")],
+        &mut source(vec![v7(95),v7(90)]),&stop).unwrap();
+    let rejected=settle_records_session(pool.checkout(wait).unwrap(),batch,&[166;32],writer,timeout,&stop,
+        |label|assert!(label=="begin" || label=="begin_read")).unwrap();
+    assert_eq!(rejected.outcome,TransactionOutcome::Refused(WriteError::IdCollision));
+    assert_eq!(rejected.failure,None);
+    assert_eq!(rejected.cleanup,Ok(()));
+    assert_eq!(rejected.disposition,Disposition::Retired);
+    let rows=observer.query("SELECT idx,data FROM public.store WHERE user_id=166 AND idx BETWEEN 55 AND 58 ORDER BY idx",&[]).unwrap();
+    assert_eq!(rows.rows,vec![vec![Field::I64(55),Field::Text(b"managed".to_vec())],
+        vec![Field::I64(56),Field::Text(b"managed".to_vec())]]);
+    // Restore only the two disposable rows created above. The service
+    // role still has no DELETE grant, and all prior fixture rows remain.
+    let removed=observer.query("DELETE FROM public.store WHERE user_id=166 AND id IN ($1,$2) RETURNING idx",
+        &[Parameter::Uuid(v7(90)),Parameter::Uuid(v7(92))]).unwrap();
+    assert_eq!(removed.rows.len(),2);
+    observer.close().unwrap();
 }
 
 // Existing consumers retain their original prepared read list.

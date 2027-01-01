@@ -3,6 +3,7 @@
 //! Explicit single-user store reset only. No account deletion, history or
 //! session mutations, authorization, HTTP route, or deployment startup hook.
 use fang_postgres::{CountedSessionOperations, DmlPolicy, Parameter, QueryResult, Session, TransactionStatus, Transport};
+use fang_postgres::{SessionLease, Settlement, SettlementReport, StatementError, TransactionMode};
 use std::sync::atomic::AtomicBool;
 use super::{policy,write,ScopedWriteTimeout,WriteError};
 
@@ -102,4 +103,22 @@ fn reset_inside_scoped<S:CountedSessionOperations>(db:&mut S,scope:StoreResetSco
     }
     write::check_cancelled(cancelled)?;
     Ok(StoreResetReport{deleted:result.affected_rows})
+}
+
+/// Consume the authorized lease. Reset always uses a strict transaction,
+/// including on an audited upload pool. Never replay a lost COMMIT.
+/// Check the live HTTP cancellation signal before DELETE and before commit.
+pub fn settle_store_reset<T:Transport+Send+'static,F:Fn()->bool>(db:SessionLease<'_,T>,scope:StoreResetScope,
+    timeout:ScopedWriteTimeout,cancelled:&AtomicBool,disconnected:F)->SettlementReport<StoreResetReport,WriteError> {
+    db.settle_transaction(TransactionMode::ReadCommittedWrite,timeout.duration(),cancelled,|tx|{
+        let settings=tx.select(super::snapshot::SCOPED_SETTINGS_SQL,&[])?;
+        if let Err(error)=write::verify_settings(&settings) {
+            return Ok(Settlement::Retire(error));
+        }
+        if disconnected() {return Err(StatementError::Cancelled);}
+        let deleted=tx.execute(DELETE_SQL,&[Parameter::I64(scope.user_id)],
+            DmlPolicy::Delete{minimum:0,maximum:u64::MAX})?;
+        if disconnected() {return Err(StatementError::Cancelled);}
+        Ok(Settlement::Commit(StoreResetReport{deleted}))
+    })
 }

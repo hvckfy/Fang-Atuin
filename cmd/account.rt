@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 
-use fang_postgres::{Decision,TransactionMode,TransactionOutcome};
+use fang_postgres::{ReturningPolicy,Settlement,StatementError,
+    Transaction,TransactionMode,TransactionOutcome,Type,WriteCommand};
 
 // Single service instance. The final authorization and operation of a request
 // that changes an account share a stripe. A record page or index checks its
@@ -58,13 +59,10 @@ fn query(db:&mut Db<'_>,sql:&str,args:&[P<'_>])->Result<QueryResult,Reason>{
     db.query(sql,args).map_err(query_error)
 }
 
-// Give the session back after an answer or a refusal, after rolling back an
-// open transaction. A refusal must not cost the next request a new login.
-// The driver closes a session after a transport, protocol, prepared read or
-// commit failure. The pool takes back only an idle one, so a failed session
-// is still discarded here.
-fn settle(mut db:Db<'_>)->Option<SessionStats>{
-    if db.transaction_status()!=Some(TransactionStatus::Idle) && db.rollback().is_err(){return None;}
+// These lookups and auto-commit statements never own a transaction.
+// Dropping anything other than a confirmed idle lease retires it.
+fn release(db:Db<'_>)->Option<SessionStats>{
+    if db.transaction_status()!=Some(TransactionStatus::Idle){return None;}
     db.release_with_stats().ok()
 }
 
@@ -94,11 +92,6 @@ pub(super) const READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
     atuin_postgres_records::SESSION_STATUS_SQL,
     atuin_postgres_records::SESSION_PAGE_SQL];
 
-// The exact read/write BEGIN is shared by uploads and store reset.
-// Start the latter with an unregistered authorization query so its DELETE
-// always gets a strict lease. The digest column is the primary key.
-const RESET_AUTH:&str="SELECT user_id FROM sync_private.sessions WHERE digest OPERATOR(pg_catalog.=) $1
-        AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP LIMIT 2";
 pub(super) const SCOPED_READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
     atuin_postgres_records::SESSION_EMPTY_STATUS_SQL,atuin_postgres_records::SESSION_EMPTY_PAGE_SQL,
     atuin_postgres_records::SESSION_STATUS_SQL,
@@ -125,15 +118,15 @@ const WRITER_POLICY:&str="SELECT 1::pg_catalog.int8 FROM pg_catalog.pg_class c
 // Check application grants and optional writer policy on the same connection,
 // using one read-only snapshot before a listener can start.
 pub(super) fn admit(db:Db<'_>,scoped:bool,stop:&AtomicBool)->Result<(),Reason>{
-    let report=db.transaction(TransactionMode::RepeatableReadOnly,WAIT,stop,|tx|{
+    let report=db.settle_transaction(TransactionMode::RepeatableReadOnly,WAIT,stop,|tx|{
         if scoped {
             let probe=tx.select(WRITER_POLICY,&[])?;
-            if !matches!(id(probe,Reason::DatabaseError),Ok(1)) {return Ok(Decision::Refuse(()));}
+            if !matches!(id(probe,Reason::DatabaseError),Ok(1)) {return Ok(Settlement::Retire(()));}
         }
         tx.select("SELECT user_id FROM sync_private.sessions LIMIT 0",&[])?;
-        Ok(Decision::Commit(()))
+        Ok(Settlement::Commit(()))
     });
-    if report.release.is_err() || !matches!(report.outcome,TransactionOutcome::Committed(())){
+    if report.cleanup.is_err() || !matches!(report.outcome,TransactionOutcome::Committed(())){
         return Err(Reason::DatabaseError);
     }
     Ok(())
@@ -179,50 +172,93 @@ fn verifier(db:&mut Db<'_>,user:i64)->Result<Secret,Reason>{
     }
 }
 
-fn issue(service:&Service,db:&mut Db<'_>,user:i64)->Result<Vec<u8>,Reason>{
+type AccountTx<'a,'pool>=Transaction<'a,'pool,SecureTransport>;
+
+// Drop the zeroizing token on rollback or an uncertain COMMIT. Construct
+// the response only after the driver has confirmed the actual mutation.
+enum Change { Issued(LegacyCliToken), Updated }
+
+fn account_write<'pool,F>(db:Db<'pool>,job:&Job,change:F)->Result<Vec<u8>,Reason>
+where F:FnOnce(&mut AccountTx<'_,'pool>)->Result<Change,Reason>{
+    let stop=AtomicBool::new(job.sender.is_cancelled());
+    let report=db.settle_transaction(TransactionMode::ReadCommittedWrite,WAIT,&stop,|tx|{
+        let result=change(tx);
+        if job.sender.is_cancelled(){return Err(StatementError::Cancelled);}
+        Ok(match result {
+            Ok(value)=>Settlement::Commit(value),
+            Err(Reason::DatabaseError)=>Settlement::Retire(Reason::DatabaseError),
+            Err(reason)=>Settlement::Refuse(reason),
+        })
+    });
+    // A post-COMMIT cleanup failure retires the connection. It cannot
+    // change the acknowledged outcome or authorize a second attempt.
+    match report.outcome {
+        TransactionOutcome::Committed(Change::Issued(token))=>{
+            trace("issued");
+            let mut body=b"{\"session\":\"".to_vec();
+            body.extend_from_slice(token.as_bytes());
+            body.extend_from_slice(b"\",\"auth\":\"cli\"}");
+            Ok(body)
+        }
+        TransactionOutcome::Committed(Change::Updated)=>Ok(b"{}".to_vec()),
+        TransactionOutcome::Refused(reason) if report.failure.is_none() && report.cleanup.is_ok()=>Err(reason),
+        _=>Err(Reason::DatabaseError),
+    }
+}
+
+fn statement(error:StatementError)->Reason{
+    match error {
+        StatementError::Driver(error)=>query_error(error),
+        StatementError::Cancelled=>Reason::DatabaseError,
+    }
+}
+
+const ID_COLUMN:&[Type]=&[Type::I64];
+
+fn returning(command:WriteCommand)->ReturningPolicy<'static>{
+    ReturningPolicy{command,columns:ID_COLUMN,minimum:0,maximum:1}
+}
+
+fn remove_related(tx:&mut AccountTx<'_,'_>,sql:&str,user:i64,columns:&[Type])->Result<(),Reason>{
+    tx.execute_returning(sql,&[P::I64(user)],ReturningPolicy{
+        command:WriteCommand::WithSelect,columns,minimum:1,maximum:1,
+    }).map_err(statement)?;
+    Ok(())
+}
+
+fn issue(service:&Service,tx:&mut AccountTx<'_,'_>,user:i64)->Result<Change,Reason>{
     trace("issue");
     let token=LegacyCliToken::generate().map_err(|_|Reason::DatabaseError)?;
     let digest=service.key.digest(&token).map_err(|_|Reason::DatabaseError)?;
-    // The caller already holds the user row lock. Reap only this account.
-    query(db,"WITH expired AS (DELETE FROM sync_private.sessions
+    remove_related(tx,"WITH expired AS (DELETE FROM sync_private.sessions
         WHERE user_id=$1 AND expires_at<=CURRENT_TIMESTAMP RETURNING user_id)
-        SELECT count(*) FROM expired",&[P::I64(user)])?;
+        SELECT count(*) FROM expired",user,&[Type::I64])?;
     trace("insert-session");
-    let inserted=query(db,"INSERT INTO sync_private.sessions(user_id,digest)
+    let inserted=tx.execute_returning("INSERT INTO sync_private.sessions(user_id,digest)
         SELECT $1,$2 WHERE (SELECT count(*) FROM sync_private.sessions WHERE user_id=$1)<64
-        RETURNING user_id",&[P::I64(user),P::Bytes(digest.as_bytes())])?;
+        RETURNING user_id",&[P::I64(user),P::Bytes(digest.as_bytes())],
+        returning(WriteCommand::Insert)).map_err(statement)?;
     if id(inserted,Reason::RegisterFailed)?!=user{return Err(Reason::DatabaseError);}
     trace("commit-session");
-    let mut body=b"{\"session\":\"".to_vec();
-    body.extend_from_slice(token.as_bytes());
-    body.extend_from_slice(b"\",\"auth\":\"cli\"}");
-    if db.commit().is_err(){
-        cleanse(body.as_mut_slice());
-        return Err(Reason::DatabaseError);
-    }
-    trace("issued");
-    Ok(body)
+    Ok(Change::Issued(token))
 }
 
-fn register(service:&Service,body:&[u8])->Result<Vec<u8>,Reason>{
+fn register(service:&Service,job:&Job)->Result<Vec<u8>,Reason>{
     trace("register");
-    let form=atuin_auth_codec::register(body).map_err(|_|Reason::InvalidUsername)?;
+    let form=atuin_auth_codec::register(job.body()).map_err(|_|Reason::InvalidUsername)?;
     trace("hash");
     let hash=service.passwords.hash(decode(form.password())?.bytes()).map_err(|_|Reason::RegisterFailed)?;
     let (username,email)=(text(form.username())?,text(form.email())?);
-    let mut db=service.lease()?;
-    let result=create(service,&mut db,username,email,&hash);
-    settle(db);
-    result
-}
-
-fn create(service:&Service,db:&mut Db<'_>,username:&str,email:&str,hash:&PasswordHash)->Result<Vec<u8>,Reason>{
-    db.begin().map_err(|_|Reason::DatabaseError)?;
-    trace("insert-user");
-    let inserted=db.query("INSERT INTO public.users(username,email,password) VALUES($1,$2,$3) RETURNING id",
-        &[P::Text(username),P::Text(email),P::Text(text(hash.as_bytes())?)])
-        .map_err(|_|Reason::RegisterFailed)?;
-    issue(service,db,id(inserted,Reason::RegisterFailed)?)
+    account_write(service.lease()?,job,|tx|{
+        trace("insert-user");
+        // Any unique username or email index can refuse registration.
+        // Zero rows is an ordinary refusal, so rollback can reuse the lease.
+        let inserted=tx.execute_returning("INSERT INTO public.users(username,email,password)
+            VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id",
+            &[P::Text(username),P::Text(email),P::Text(text(hash.as_bytes())?)],
+            returning(WriteCommand::Insert)).map_err(statement)?;
+        issue(service,tx,id(inserted,Reason::RegisterFailed)?)
+    })
 }
 
 // The account, the given password, the new password if any and the verifier.
@@ -252,7 +288,7 @@ fn claim(db:&mut Db<'_>,job:&Job)->Result<Claim,Reason>{
 fn credentials(service:&Service,job:&Job)->Result<Vec<u8>,Reason>{
     let mut db=service.lease()?;
     let claimed=claim(&mut db,job);
-    settle(db);
+    release(db);
     let (user,password,new_password,old)=claimed?;
     if !service.passwords.verify(password.bytes(),old.bytes()).map_err(|_|Reason::DatabaseError)?{
         return Err(Reason::PasswordIncorrect);
@@ -263,45 +299,51 @@ fn credentials(service:&Service,job:&Job)->Result<Vec<u8>,Reason>{
     };
     let _guard=service.locks[(user%64) as usize].lock().unwrap();
     if job.sender.is_cancelled(){return Err(Reason::DatabaseError);}
-    let mut db=service.lease()?;
-    let result=apply(service,&mut db,job,user,&old,replacement);
-    settle(db);
-    result
+    account_write(service.lease()?,job,|tx|apply(service,tx,job,user,&old,replacement))
 }
 
-// The caller holds the account stripe until the session is settled.
-fn apply(service:&Service,db:&mut Db<'_>,job:&Job,user:i64,old:&Secret,
-    replacement:Option<PasswordHash>)->Result<Vec<u8>,Reason>{
-    db.begin().map_err(|_|Reason::DatabaseError)?;
-    id(query(db,"SELECT id FROM public.users WHERE id=$1 AND password::text=$2 FOR UPDATE",
-        &[P::I64(user),P::Text(text(old.bytes())?)])?,Reason::PasswordIncorrect)?;
-    if matches!(job.route,Route::Login){return issue(service,db,user);}
-    if authorize(db,job.digest()?)?!=user{return Err(Reason::SessionNotFound);}
-    query(db,"WITH removed AS (DELETE FROM sync_private.sessions WHERE user_id=$1 RETURNING user_id)
-        SELECT count(*) FROM removed",&[P::I64(user)])?;
-    if let Some(hash)=replacement{
-        id(query(db,"UPDATE public.users SET password=$2 WHERE id=$1 RETURNING id",
-            &[P::I64(user),P::Text(text(hash.as_bytes())?)])?,Reason::PasswordChangeFailed)?;
-    }else{
-        query(db,"WITH a AS (DELETE FROM public.store WHERE user_id=$1),
-            b AS (DELETE FROM public.history WHERE user_id=$1) SELECT 1::integer",&[P::I64(user)])?;
-        id(query(db,"DELETE FROM public.users WHERE id=$1 RETURNING id",
-            &[P::I64(user)])?,Reason::DeleteUserFailed)?;
+// The caller holds the account stripe through settlement. Validate the
+// session again inside the transaction after acquiring the database lock.
+fn apply(service:&Service,tx:&mut AccountTx<'_,'_>,job:&Job,user:i64,old:&Secret,
+    replacement:Option<PasswordHash>)->Result<Change,Reason>{
+    let locked=tx.select("SELECT id FROM public.users WHERE id=$1 AND password::text=$2 FOR UPDATE",
+        &[P::I64(user),P::Text(text(old.bytes())?)]).map_err(statement)?;
+    if id(locked,Reason::PasswordIncorrect)?!=user{return Err(Reason::DatabaseError);}
+    if matches!(job.route,Route::Login){return issue(service,tx,user);}
+    let session=tx.select(AUTHORIZE,&[P::Bytes(job.digest()?)]).map_err(statement)?;
+    if session.columns.len()!=1 || session.columns[0].name.as_slice()!=b"user_id" || session.columns[0].oid!=20
+        || !((session.rows.is_empty() && session.command.as_slice()==b"SELECT 0")
+            || (session.rows.len()==1 && session.command.as_slice()==b"SELECT 1")){
+        return Err(Reason::DatabaseError);
     }
-    db.commit().map_err(|_|Reason::DatabaseError)?;
-    Ok(b"{}".to_vec())
+    if id(session,Reason::SessionNotFound)?!=user{return Err(Reason::SessionNotFound);}
+    remove_related(tx,"WITH removed AS (DELETE FROM sync_private.sessions WHERE user_id=$1 RETURNING user_id)
+        SELECT count(*) FROM removed",user,&[Type::I64])?;
+    let changed=if let Some(hash)=replacement{
+        let row=tx.execute_returning("UPDATE public.users SET password=$2 WHERE id=$1 RETURNING id",
+            &[P::I64(user),P::Text(text(hash.as_bytes())?)],returning(WriteCommand::Update)).map_err(statement)?;
+        id(row,Reason::PasswordChangeFailed)?
+    }else{
+        remove_related(tx,"WITH a AS (DELETE FROM public.store WHERE user_id=$1),
+            b AS (DELETE FROM public.history WHERE user_id=$1) SELECT 1::integer",user,&[Type::I32])?;
+        let row=tx.execute_returning("DELETE FROM public.users WHERE id=$1 RETURNING id",
+            &[P::I64(user)],returning(WriteCommand::Delete)).map_err(statement)?;
+        id(row,Reason::DeleteUserFailed)?
+    };
+    if changed!=user {return Err(Reason::DatabaseError);}
+    Ok(Change::Updated)
 }
 
 pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
     match job.route{
-        Route::Register=>return register(service,job.body()),
+        Route::Register=>return register(service,job),
         Route::Login|Route::Delete|Route::Change=>return credentials(service,job),
         Route::User=>{
             let name=text(job.body())?;
             let mut db=service.lease()?;
             trace("lookup");
             let found=lookup(&mut db,name);
-            settle(db);
+            release(db);
             found?;
             return identity_body(job.body()).map_err(|_|Reason::DatabaseError);
         }
@@ -312,39 +354,59 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
     let mut db=service.lease()?;
     job.stages.mark("checkout");
     let before=if service.trace {db.stats()} else {None};
-    let result=match job.route{
-        Route::Index|Route::Next=>store::read(&mut db,job),
-        _=>locked(service,&mut db,job),
+    let (result,released)=match job.route{
+        Route::Index|Route::Next=>{
+            let answer=store::read(&mut db,job);
+            finish_idle(db,answer,job)
+        }
+        _=>locked(service,db,job),
     };
-    job.stages.mark("operation");
-    // The record writer can refuse the settings of an idle session. It asks to
-    // discard that session regardless of its state.
-    let released=if matches!(result,Err(Reason::DatabaseError)) {drop(db);None} else {settle(db)};
     if let (Some(start),Some(end))=(before,released) {
         println!("sync exchanges={} hits={} tls_reads={} resets={} exchange_ns={}",
             end.exchanges.saturating_sub(start.exchanges),end.cache_hits.saturating_sub(start.cache_hits),
             end.tls_reads.saturating_sub(start.tls_reads),end.resets.saturating_sub(start.resets),
             end.exchange_ns.saturating_sub(start.exchange_ns));
     }
-    job.stages.mark("release");
     result
 }
 
-// Account changes take turns. Read the session again in a new statement
-// after waiting: logout or expiry may have won.
-fn locked(service:&Service,db:&mut Db<'_>,job:&mut Job)->Result<Vec<u8>,Reason>{
-    let user=if service.scoped && matches!(job.route,Route::Reset){
-        id(query(db,RESET_AUTH,&[P::Bytes(job.digest()?)])?,Reason::SessionNotFound)?
-    } else {authorize(db,job.digest()?)?};
+pub(super) type Reply=(Result<Vec<u8>,Reason>,Option<SessionStats>);
+
+fn finish_idle(db:Db<'_>,answer:Result<Vec<u8>,Reason>,job:&mut Job)->Reply{
+    job.stages.mark("operation");
+    let stats=if matches!(answer,Err(Reason::DatabaseError)){drop(db);None}else{release(db)};
+    job.stages.mark("release");
+    (answer,stats)
+}
+
+// Account changes take turns. Read the session again after waiting for
+// the stripe. A nonempty upload does that inside its first SQL statement.
+fn locked(service:&Service,mut db:Db<'_>,job:&mut Job)->Reply{
+    let user=match job.digest().and_then(|digest|authorize(&mut db,digest)) {
+        Ok(user)=>user,
+        Err(reason)=>return finish_idle(db,Err(reason),job),
+    };
     job.stages.mark("authorize");
     let _guard=service.locks[(user%64) as usize].lock().unwrap();
     job.stages.mark("stripe");
-    // Both writers recheck the session after taking the stripe, in the
-    // first query of the transaction. Empty uploads never start one.
-    let inside=matches!(job.route,Route::Upload) && job.records.as_ref().map_or(false,|rows|!rows.is_empty());
-    if !inside && authorize(db,job.digest()?)?!=user{return Err(Reason::SessionNotFound);}
+    let upload=matches!(job.route,Route::Upload) && job.records.as_ref().map_or(false,|rows|!rows.is_empty());
+    if !upload {
+        match job.digest().and_then(|digest|authorize(&mut db,digest)) {
+            Ok(owner) if owner==user=>(),
+            Ok(_)=>return finish_idle(db,Err(Reason::SessionNotFound),job),
+            Err(reason)=>return finish_idle(db,Err(reason),job),
+        }
+    }
     job.stages.mark("reauthorize");
-    if job.sender.is_cancelled(){return Err(Reason::DatabaseError);}
+    if job.sender.is_cancelled(){return finish_idle(db,Err(Reason::DatabaseError),job);}
+    if upload || matches!(job.route,Route::Reset){
+        return store::handle(db,user,job,service.scoped);
+    }
+    let result=idle_change(&mut db,user,job);
+    finish_idle(db,result,job)
+}
+
+fn idle_change(db:&mut Db<'_>,user:i64,job:&Job)->Result<Vec<u8>,Reason>{
     match job.route{
         Route::Me=>{
             let result=query(db,USERNAME,&[P::I64(user)])?;
@@ -358,6 +420,7 @@ fn locked(service:&Service,db:&mut Db<'_>,job:&mut Job)->Result<Vec<u8>,Reason>{
                 &[P::Bytes(job.digest()?)])?,Reason::SessionNotFound)?;
             Ok(b"{}".to_vec())
         }
-        _=>store::handle(db,user,job,service.scoped),
+        Route::Upload if job.records.as_ref().map_or(false,|rows|rows.is_empty())=>Ok(Vec::new()),
+        _=>Err(Reason::DatabaseError),
     }
 }

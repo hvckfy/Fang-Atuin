@@ -3,7 +3,8 @@ import ast
 from pathlib import Path
 import subprocess
 
-FANG = "d5c91a7e747cf04868068aad6b9d94c40efdba9e"
+FANG = "f4a8a45a70974bd6ada4189917d6c2d03d83d159"
+FANG_VERSION = "0.2.1"
 RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 
 
@@ -22,6 +23,8 @@ def check(path):
         args = {k.arg: ast.literal_eval(k.value) for k in call.keywords}
         if call.func.id == "bazel_dep":
             name = args["name"]
+            if name == "fang" and args.get("version") != FANG_VERSION:
+                raise ValueError(f"{path}: expected Fang {FANG_VERSION}")
             if name in {"rattle", "fang"} or (name.startswith("fang_") and name != "fang_atuin"):
                 declared.add(name)
             continue

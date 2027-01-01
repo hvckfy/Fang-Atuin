@@ -109,9 +109,19 @@ The new scripted consumer fixtures admit ordinary synchronized ERROR plus exact 
 
 ## Scoped writes and resets (stage 3 candidate)
 
-The caller supplies a single-use `PreparedRecordWrite` with an authorized scope, typed records and internal IDs. Standalone callers can prepare the batch before checkout. The sync service already holds the lease used for authorization and prepares the batch before BEGIN. The batch retains no database connection or credential. `ScopedWriteTimeout` bounds each operation individually to 1–60,000 ms.
+The caller supplies a single-use `PreparedRecordWrite` with an authorized scope, typed records and internal IDs. Standalone callers can prepare the batch before checkout. The sync service already holds the lease used for authorization and prepares the batch before BEGIN. The batch retains no database connection or credential. The borrowed adapters apply `ScopedWriteTimeout` per operation. The managed adapters use it as one budget from BEGIN through COMMIT (1–60,000 ms).
 
-The [shared write adapter](src/write.rt) applies the same transaction boundaries to per-row inserts, batched uploads and [reset](src/reset.rt). It borrows the session so the application can release a healthy connection after a missing-session refusal and deliberately discard one after an internal error. The latter includes a rejected settings check even if rollback restored idle status. [Fang #790](https://github.com/hvckfy/Rattle-Fang/issues/790) tracks this distinction for managed transactions. The service uses `SessionLease::transaction` for its separate [read-only startup checks](../../cmd/account.rt).
+The live service consumes one lease with [`settle_records_session`](src/write.rt)
+or [`settle_store_reset`](src/reset.rt). The account lock covers the full call.
+The scoped writer combines BEGIN with one registered read. The strict
+writer starts separately and sets local policy in its SELECT. Reset always
+selects a strict transaction. Empty uploads recheck the session under the
+lock and skip this API. A missing session can return a healthy connection
+after rollback. Internal errors force retirement. The service preserves
+an acknowledged commit even when pool cleanup fails.
+
+The original borrowed functions below remain available to independent
+callers that own their transaction boundaries and lease disposal.
 
 The scoped writer preserves the existing SQL and binds, including explicit
 series conflict DO NOTHING, before/after visible internal-ID collision

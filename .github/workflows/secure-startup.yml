@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: hvckfy/Rattle-Fang
-          ref: d5c91a7e747cf04868068aad6b9d94c40efdba9e
+          ref: f4a8a45a70974bd6ada4189917d6c2d03d83d159
           path: fang-secure-reference
           persist-credentials: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -77,17 +77,17 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git -C fang-secure-reference rev-parse HEAD)" = d5c91a7e747cf04868068aad6b9d94c40efdba9e
-          test "$(git -C fang-secure-reference rev-parse HEAD^{tree})" = 4ede39f9ac3c14d4eb18fd640d003b299e19b03e
-          test "$(grep -Fc '    commit = "d5c91a7e747cf04868068aad6b9d94c40efdba9e",' packages/atuin-secure-startup/MODULE.bazel)" = 14
+          test "$(git -C fang-secure-reference rev-parse HEAD)" = f4a8a45a70974bd6ada4189917d6c2d03d83d159
+          test "$(git -C fang-secure-reference rev-parse HEAD^{tree})" = d4d06bdb2ceddf139752ebc5270a5e78d574d4af
+          test "$(grep -Fc '    commit = "f4a8a45a70974bd6ada4189917d6c2d03d83d159",' packages/atuin-secure-startup/MODULE.bazel)" = 14
           # Pin the private file reader alongside the secure PostgreSQL stack.
           test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-secrets)" = 9492c4d029667ccdf9e552a1db28396df657eec3
-          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-postgres)" = 2ed10a0b9e94bcf1306fdd025e3b11badd9a27b3
-          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-postgres-secure)" = edae3ba5663e4366e7d402e0ed1665962902ce26
+          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-postgres)" = 7a841b96d1efb65f23ae91ca01687b07b0e6e157
+          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-postgres-secure)" = 542bbb494bc869aa0e675c2250cc6ebc505efdf5
           test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-sqlx-profile)" = 3357f7edac75f0b3c122efd3a26196998e1c75fc
           test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-sqlx-postgres)" = 760f0dc1e260f09531c215ec06e74391037daaa2
           test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-tls-openssl)" = 9fc48c7c648bc9cd03bbf2171a64025ccfed1947
-          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-openssl-backend)" = 38e328d276cb1d03abcf8ac18388724cc8db7479
+          test "$(git -C fang-secure-reference rev-parse HEAD:packages/fang-openssl-backend)" = 19547f008ef0f5b2134b9d2c5e2ca0c2cb681f47
           test "$(git -C atuin-reference rev-parse HEAD)" = d57805f70157da858c3d7fb6644315cc7720f1dc
           test "$(git -C atuin-reference hash-object Cargo.lock)" = 7983c1aa0fb8550a230fd73a9fa1d85e6ef82b4c
           python3 -I fixtures/sqlx-oracle/verify-source-alignment.py atuin-reference . "$EXPECTED_HEAD"

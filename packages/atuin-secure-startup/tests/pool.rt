@@ -32,6 +32,7 @@ fn main()->io::Result<()> {
     for _ in 0..100 {
         let lease=service.checkout_probe(timeout).unwrap();
         let pid=lease.backend_pid();
+        assert!(pid>0);
         assert!(!pids.contains(&pid));
         pids.push(pid);
         leases.push(lease);
@@ -54,6 +55,7 @@ fn main()->io::Result<()> {
     // replacement must be different and keep the held count at the cap.
     drop(reused);
     let replacement=service.checkout_probe(timeout).unwrap();
+    assert!(replacement.backend_pid()>0);
     assert_ne!(replacement.backend_pid(),pid);
     assert!(!pids.contains(&replacement.backend_pid()));
     assert!(matches!(service.checkout_probe(Duration::from_millis(50)),Err(PoolError::Timeout)));

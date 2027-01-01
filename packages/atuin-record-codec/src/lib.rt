@@ -159,17 +159,9 @@ fn required<'a>(object: &JsonValue<'a>, name: &str, field: Field) -> Result<Json
     object.field(name).map_err(|e| input_error(field,e))
 }
 
-// JsonTree has already validated UTF-8 and the complete JSON token. Without
-// escapes the bytes inside its quotes are exactly the decoded string.
-fn unescaped<'a>(value: JsonValue<'a>) -> Option<&'a [u8]> {
-    let raw=value.text().as_bytes();
-    if raw.len()<2 || raw[0]!=b'"' || raw[raw.len()-1]!=b'"' { return None; }
-    let bytes=&raw[1..raw.len()-1];
-    if bytes.contains(&b'\\') { None } else { Some(bytes) }
-}
-
 fn string(value: JsonValue<'_>, field: Field) -> Result<Vec<u8>, Error> {
-    match unescaped(value) {
+    // The queued record owns these bytes after the request document is gone.
+    match value.borrow_string().map_err(|e| input_error(field,e))? {
         Some(bytes)=>Ok(bytes.to_vec()),
         None=>value.string().map_err(|e| input_error(field,e)),
     }
@@ -198,7 +190,9 @@ fn counter(value: JsonValue<'_>, field: Field) -> Result<i64, Error> {
 }
 
 fn uuid<C: UuidCodec>(value: JsonValue<'_>, field: Field, codec: &C) -> Result<[u8; 16], Error> {
-    if let Some(bytes)=unescaped(value) { return uuid_bytes(bytes,field,codec); }
+    if let Some(bytes)=value.borrow_string().map_err(|e| input_error(field,e))? {
+        return uuid_bytes(bytes,field,codec);
+    }
     let bytes=value.string().map_err(|e| input_error(field,e))?;
     uuid_bytes(&bytes,field,codec)
 }

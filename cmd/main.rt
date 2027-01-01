@@ -1,6 +1,6 @@
 #![dialect(Rust)]
 
-use fang_postgres_secure::readiness::{Expectations,TlsEvidence,probe};
+use fang_postgres_secure::readiness::{Expectations,TlsEvidence,verify_lease};
 
 use fang::{ConcurrentConfig, ServerConfig};
 use std::io;
@@ -123,12 +123,14 @@ use fang_postgres_secure::{Config,Pool,SecureTransport};
 use fang_password::PasswordGate;
 use fang_secrets::{Length,Newline,Secret};
 use fang_tls_openssl::cleanse;
-use fang_workers::{Executor,ExecutorConfig,SubmissionError,Submitter};
+use fang_workers::{Executor,ExecutorConfig,Submitter};
 use std::sync::{Arc,Mutex};
 use std::thread;
 
 const MAX:usize=1048576;
 const WAIT:Duration=Duration::from_secs(5);
+// The previous retry loop requested up to 59 sleeps of 100 microseconds.
+const ADMISSION_WAIT:Duration=Duration::from_micros(5_900);
 const MAX_QUEUED:usize=32;
 const CAPS:&[u8]=br#"{"version":"3107083a4e7dff41","capabilities":{"sh.atuin.server/capabilities":{"version":1},"sh.atuin.server/records.page_size":{"version":1,"page_size":100}}}"#;
 type Db<'a>=SessionLease<'a,SecureTransport>;
@@ -185,6 +187,10 @@ impl Job {
 // ownership exactly once so expiry, rejection and execution cannot all reply.
 struct Pending(Option<Job>);
 impl Pending {
+    fn disconnected(&self)->bool{
+        self.0.as_ref().map(|job|job.sender.is_cancelled()).unwrap_or(true)
+    }
+
     fn reject(&mut self)->Result<(),ApplicationError>{
         if let Some(job)=self.0.take(){
             if !job.sender.is_cancelled(){return send(job.sender,Status::ServiceUnavailable,b"{}");}
@@ -315,30 +321,13 @@ fn dispatch(service:&Service,queue:&Submitter<Pending>,route:Route,req:&Request,
         }
         _=>()
     }
-    let start=Instant::now();
-    if service.trace {job.stages=Stages(Some(start));}
-    let mut pending=Pending(Some(job));
-    // Keep one budget across transient lock contention and the queue wait.
-    // A capacity refusal is final and returns the original completion sender.
-    let mut remaining=WAIT;
-    // A descheduled mutex owner can outlast many consecutive yields.
-    // Back off only for Contended. Full, closed or over-budget queues refuse immediately.
-    for attempt in 0..64 {
-        match queue.try_submit(pending,1,remaining){
-            Ok(_)=>return Ok(()),
-            Err(SubmissionError::Contended(returned,_))=>pending=returned,
-            Err(error)=>return error.into_job().reject(),
-        }
-        if attempt==63 || pending.0.as_ref().map(|j|j.sender.is_cancelled()).unwrap_or(true){break;}
-        if attempt<4 {
-            thread::yield_now();
-        } else {
-            thread::sleep(Duration::from_micros(100));
-        }
-        remaining=WAIT.checked_sub(start.elapsed()).unwrap_or(Duration::ZERO);
-        if remaining.is_zero(){break;}
+    if service.trace {job.stages=Stages(Some(Instant::now()));}
+    // Only a busy lock can spend ADMISSION_WAIT, which counts towards WAIT.
+    // Refusal returns the original sender for one terminal response.
+    match queue.submit_within(Pending(Some(job)),1,WAIT,ADMISSION_WAIT,Pending::disconnected){
+        Ok(_)=>Ok(()),
+        Err(error)=>error.into_job().reject(),
     }
-    pending.reject()
 }
 
 fn required(name:&[u8],limit:usize)->io::Result<&'static str>{
@@ -391,8 +380,14 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     let stop=AtomicBool::new(false);
     let expected=Expectations::new(database,"fang_sync","fang_sync",TlsEvidence::Required)
         .map_err(|_|invalid())?;
-    probe(&pool,&expected,WAIT,&stop).map_err(|_|invalid())?;
+    // Verify TLS and the login on the backend whose grants we inspect.
+    // Share the readiness budget between checkout and observation. The
+    // following strict read-only transaction resets the lease on release.
+    let started=Instant::try_now().map_err(|_|invalid())?;
     let db=pool.checkout(WAIT).map_err(|_|invalid())?;
+    let elapsed=Instant::try_now().map_err(|_|invalid())?.checked_duration_since(started).ok_or_else(invalid)?;
+    let remaining=WAIT.checked_sub(elapsed).ok_or_else(invalid)?;
+    let (db,_)=verify_lease(db,&expected,remaining,&stop).map_err(|_|invalid())?;
     account::admit(db,scoped,&stop).map_err(|_|invalid())?;
     let mut locks=Vec::new();
     for _ in 0..64{locks.push(Mutex::new(()));}
@@ -438,6 +433,14 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     let result=server.run_concurrent_with_completion(&router,&AtomicBool::new(false),
         ConcurrentConfig{workers,queue_capacity:128,drain_timeout:Duration::ZERO},
         CompletionConfig{extra_count:48,initialized_bytes:112*MAX});
+    // Reading the expiry count takes the queue lock. Keep it off the request path.
+    let diagnostics=if trace {Some(executor.submitter())} else {None};
     executor.shutdown();
+    if let Some(queue)=diagnostics {
+        let counts=queue.admission();
+        println!("sync admission busy_attempts={} contended={} cancelled={} expired={} full={} cost_limit={} closed={} invalid_timeout={}",
+            counts.busy_attempts,counts.contended,counts.cancelled,counts.expired,
+            counts.full,counts.cost_limit,counts.closed,counts.invalid_timeout);
+    }
     result
 }
