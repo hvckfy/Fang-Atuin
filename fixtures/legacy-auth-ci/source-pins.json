@@ -1,8 +1,8 @@
 {
  "version": 1,
  "provider": {
-  "commit": "f4a8a45a70974bd6ada4189917d6c2d03d83d159",
-  "tree": "d4d06bdb2ceddf139752ebc5270a5e78d574d4af",
+  "commit": "eb3c017963684453df0273cc1ec884357ebb72ba",
+  "tree": "e1e1fdfbd4839f946da62ddcaec0e1b108489432",
   "files": [
    {
     "path": "packages/fang-api-auth/.bazelrc",
@@ -517,7 +517,7 @@
    {
     "path": "packages/fang-openssl-backend/tests/fang-consumer/MODULE.bazel",
     "mode": "100644",
-    "git_blob": "59b1cfdf740c231a9a7a784df60e2cf1b426c070",
+    "git_blob": "61cd31e8743bd591b95d072e0f2a1d31c586570a",
     "bytes": 4413
    },
    {
@@ -543,6 +543,18 @@
     "mode": "100755",
     "git_blob": "566b5457ba61c3f34b913d380e237a7ce54e35cf",
     "bytes": 8466
+   },
+   {
+    "path": "packages/fang-openssl-backend/tests/hybrid/evaluate.py",
+    "mode": "100644",
+    "git_blob": "efa88d2a1a1f2d8df71a3c0fc9881c89374122c3",
+    "bytes": 7211
+   },
+   {
+    "path": "packages/fang-openssl-backend/tests/hybrid/policy.c",
+    "mode": "100644",
+    "git_blob": "d4c90c4698cea8850795ee6fb2daa6cef540e3c9",
+    "bytes": 5902
    },
    {
     "path": "packages/fang-openssl-backend/tests/mixed_graph_fixture.c",
@@ -967,7 +979,7 @@
    {
     "path": "packages/fang-postgres/tests/fang-consumer/MODULE.bazel",
     "mode": "100644",
-    "git_blob": "a317fbdf077177e7bf10f3d0cdf15f0fb8d19e65",
+    "git_blob": "5cfb88c4497eb7fab21d6410ba22d12141e1e712",
     "bytes": 297
    },
    {
@@ -1033,8 +1045,8 @@
    {
     "path": "packages/fang-tls-openssl/BUILD.bazel",
     "mode": "100644",
-    "git_blob": "c74acef2198ec2a8ea2002737ad5059c96dc0631",
-    "bytes": 1002
+    "git_blob": "6f65785c5c80038db8ba5c1abd8ed91a38f5857c",
+    "bytes": 1485
    },
    {
     "path": "packages/fang-tls-openssl/MODULE.bazel",
@@ -1045,8 +1057,8 @@
    {
     "path": "packages/fang-tls-openssl/README.md",
     "mode": "100644",
-    "git_blob": "c36c342c0773e6d1e9549b13695290649d766065",
-    "bytes": 8173
+    "git_blob": "ed8025433761018c0e6b06c83cc1fec7402ac50a",
+    "bytes": 9345
    },
    {
     "path": "packages/fang-tls-openssl/ci/install-openssl.sh",
@@ -1091,6 +1103,12 @@
     "bytes": 6865
    },
    {
+    "path": "packages/fang-tls-openssl/tests/shim_contracts.c",
+    "mode": "100644",
+    "git_blob": "f10a3e83a9f072f4d1a0fd8c16f7e97cfe90cf34",
+    "bytes": 6225
+   },
+   {
     "path": "packages/fang-tls-openssl/tests/tls_integration.py",
     "mode": "100644",
     "git_blob": "2398593473b63ba421cf046a007adc1ea4d911be",
@@ -1105,8 +1123,8 @@
   ]
  },
  "codec_root": {
-  "commit": "f4a8a45a70974bd6ada4189917d6c2d03d83d159",
-  "tree": "d4d06bdb2ceddf139752ebc5270a5e78d574d4af",
+  "commit": "eb3c017963684453df0273cc1ec884357ebb72ba",
+  "tree": "e1e1fdfbd4839f946da62ddcaec0e1b108489432",
   "files": [
    {
     "path": ".bazelversion",
@@ -1123,7 +1141,7 @@
    {
     "path": "MODULE.bazel",
     "mode": "100644",
-    "git_blob": "5385b89a835a21f04e6bdec8f83357a18fdbc381",
+    "git_blob": "93eaf7f2edfc528f47a1ad4f8470535951e33622",
     "bytes": 80
    },
    {
@@ -1157,6 +1175,12 @@
     "bytes": 2666
    },
    {
+    "path": "proofs/Http2State.antt",
+    "mode": "100644",
+    "git_blob": "91ced594a36830075401d6819c01072d124a0d04",
+    "bytes": 7029
+   },
+   {
     "path": "proofs/InputErrors.antt",
     "mode": "100644",
     "git_blob": "0fb0006fbcd47ed005a7b59f69ba37cd8288260a",
@@ -1165,8 +1189,8 @@
    {
     "path": "proofs/Invariants.antt",
     "mode": "100644",
-    "git_blob": "b9864a2aa3a15f4f3503a51dca4791e3c5bee146",
-    "bytes": 8467
+    "git_blob": "eacfacf4660e45624cdf915d213fb8ed31efd402",
+    "bytes": 10124
    },
    {
     "path": "proofs/JsonStrings.antt",
@@ -1177,8 +1201,8 @@
    {
     "path": "proofs/Lib.antt",
     "mode": "100644",
-    "git_blob": "2650cd3421bab2b977f45100903fd1a0f250dbb7",
-    "bytes": 14184
+    "git_blob": "1ab83a0f82fb0321a2ef8a26aef56ce6d77ef297",
+    "bytes": 20442
    },
    {
     "path": "proofs/Mime.antt",
@@ -1249,8 +1273,8 @@
    {
     "path": "specs/Lib.antt",
     "mode": "100644",
-    "git_blob": "ea0077745dfdbbd98b1df74aa64a3c881828ea5e",
-    "bytes": 4868
+    "git_blob": "921be06ea67d9e3fae3c4345de4c8faf192e12b6",
+    "bytes": 8832
    },
    {
     "path": "specs/Mime.antt",
@@ -1375,20 +1399,20 @@
    {
     "path": "src/hpack.rt",
     "mode": "100644",
-    "git_blob": "e3192d3b674964bc92d79ae3a268b3794a557d8d",
-    "bytes": 24593
+    "git_blob": "a11fd7338e493693190c31fd3d0bca46bd3ef8e3",
+    "bytes": 28257
    },
    {
     "path": "src/hpack_context.rt",
     "mode": "100644",
-    "git_blob": "e60fe0e2c98fb0ac9c5675a5d357bbe726e8db74",
-    "bytes": 18304
+    "git_blob": "e9b64623330cc93af3659e975eafef3692f6786e",
+    "bytes": 20343
    },
    {
     "path": "src/hpack_integer.rt",
     "mode": "100644",
-    "git_blob": "431a0b44e9a2dda3b47df6d53f942df36a1cc92c",
-    "bytes": 571
+    "git_blob": "fc9562c585514ee597bac6ad88a45168bcfb38a4",
+    "bytes": 8544
    },
    {
     "path": "src/hpack_table.rt",
@@ -1417,26 +1441,38 @@
    {
     "path": "src/http2_fields.rt",
     "mode": "100644",
-    "git_blob": "afe409bcfa5d1133f3ee5a53808109aca67e499f",
-    "bytes": 30946
+    "git_blob": "4f65f4e90e80a63ff6e7e05530ea9dd4ea089a36",
+    "bytes": 36354
+   },
+   {
+    "path": "src/http2_fields/bounds.rt",
+    "mode": "100644",
+    "git_blob": "2b75cf6a653166e0f5be846bb492a494cbbd725a",
+    "bytes": 7209
    },
    {
     "path": "src/http2_frame.rt",
     "mode": "100644",
-    "git_blob": "7d4ad6a56e506add884ca19c8a9c20a67e6977bc",
-    "bytes": 38137
+    "git_blob": "f4994b122837491305f1736c1fa1e7a7b15a9594",
+    "bytes": 38462
    },
    {
     "path": "src/http2_frame/bounds.rt",
     "mode": "100644",
-    "git_blob": "df1427c41cbb8ab17bdb00f9449e3a84e51ee72d",
-    "bytes": 1860
+    "git_blob": "512e3205b38eabf4a9e6da99487476d07c786e6a",
+    "bytes": 9753
    },
    {
     "path": "src/http2_server.rt",
     "mode": "100644",
-    "git_blob": "f5684fb32844577cccb739cf99a5db2a309ad2c7",
-    "bytes": 32335
+    "git_blob": "b771768c195d12fbac198d292b6d7f57177cce94",
+    "bytes": 66779
+   },
+   {
+    "path": "src/http2_server/accounting.rt",
+    "mode": "100644",
+    "git_blob": "f339fe5bcb55f9ab0d410c3863eb656421779343",
+    "bytes": 4771
    },
    {
     "path": "src/http2_server/closing.rt",
@@ -1445,22 +1481,46 @@
     "bytes": 526
    },
    {
+    "path": "src/http2_server/slot_identity.rt",
+    "mode": "100644",
+    "git_blob": "ffe020bf867d1580669a04268ab683217b93eeb9",
+    "bytes": 2046
+   },
+   {
+    "path": "src/http2_server/transport.rt",
+    "mode": "100644",
+    "git_blob": "49cf5c842c484e3f6805538c6a2bf24986fb7d75",
+    "bytes": 3580
+   },
+   {
     "path": "src/http2_session.rt",
     "mode": "100644",
-    "git_blob": "b43761a4ef249a1eb851d0f3e63f15bbf1b46853",
-    "bytes": 79047
+    "git_blob": "27a9082dfa8872348dcf11765aa17df766666be5",
+    "bytes": 92043
+   },
+   {
+    "path": "src/http2_session/transitions.rt",
+    "mode": "100644",
+    "git_blob": "efae53c76dd2a8dba3f6355217d08305537dc33c",
+    "bytes": 6779
+   },
+   {
+    "path": "src/http2_session/transport_cursor.rt",
+    "mode": "100644",
+    "git_blob": "e6ae4444dafafab45372adb7c72c8fefcbc63ded",
+    "bytes": 1775
    },
    {
     "path": "src/http2_state.rt",
     "mode": "100644",
-    "git_blob": "cb33a70afa9bea4f3dd4183d17d9f7b9032fd74d",
-    "bytes": 52320
+    "git_blob": "66af1f4295bbcf80b4e51c5a5d15df0cfba21570",
+    "bytes": 53567
    },
    {
     "path": "src/http2_state/admission.rt",
     "mode": "100644",
-    "git_blob": "a3e2bc7c46144f078f0b06eb2c7124f7b1dfad5d",
-    "bytes": 4337
+    "git_blob": "3ccde6e65fe9bc98593f87a2e5f9a90b1a583db3",
+    "bytes": 25692
    },
    {
     "path": "src/input_error.rt",
@@ -1519,8 +1579,8 @@
    {
     "path": "src/lib.rt",
     "mode": "100644",
-    "git_blob": "4eff506a2ada86e2c25bf6996b20c88ab5dc1728",
-    "bytes": 70631
+    "git_blob": "3caef2f26268c29c7a46c332f24edc193a3149c5",
+    "bytes": 70795
    },
    {
     "path": "src/mime.rt",
@@ -1669,8 +1729,8 @@
    {
     "path": "src/readiness.rt",
     "mode": "100644",
-    "git_blob": "35f9c6505594cbfd0a66d8422e060ccbccc86882",
-    "bytes": 25656
+    "git_blob": "20bc29e92de2c169ca0a8120ee807f7008666e93",
+    "bytes": 28243
    },
    {
     "path": "src/referrer_policy.rt",
@@ -1780,7 +1840,7 @@
   {
    "path": "packages/atuin-auth-codec/MODULE.bazel",
    "mode": "100644",
-   "git_blob": "ebb9909b28c2bd5cb6f63c20d1341e182072faeb",
+   "git_blob": "7f18c612f1d1a0a99b4a08f19fc38184c2d17ab5",
    "bytes": 468
   },
   {

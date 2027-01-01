@@ -22,13 +22,14 @@ check GET, HEAD and response headers separately.
 ## How the check runs
 
 The [reference workflow](../../.github/workflows/openapi-health-reference.yml)
-checks out the application and [Fang generator](https://github.com/hvckfy/Rattle-Fang/tree/f4a8a45a70974bd6ada4189917d6c2d03d83d159/tools/fang-openapi-codegen)
-separately. The generator and consumer both use Fang
-`f4a8a45a70974bd6ada4189917d6c2d03d83d159`, Rattle
+checks out the application and the [OpenAPI generator](https://github.com/hvckfy/Rattle-Fang/tree/eb3c017963684453df0273cc1ec884357ebb72ba/tools/fang-openapi-codegen)
+separately. The generator checkout and the application's Fang dependency
+use [Fang v0.3.0](https://github.com/hvckfy/Rattle-Fang/tree/v0.3.0)
+at `eb3c017963684453df0273cc1ec884357ebb72ba`. Both builds use Rattle
 `3237c1496bb7566637d2bacf51c67d8c984d4e56` and Bazel 9.3.1.
 
 1. [qualify.py](qualify.py) verifies the checkout revisions, the generator
-   repository tree `d4d06bdb2ceddf139752ebc5270a5e78d574d4af` and the
+   repository tree `e1e1fdfbd4839f946da62ddcaec0e1b108489432` and the
    Bazel versions. It builds `//:fang_openapi_codegen` in the tool's module.
 2. The script passes the committed schema to `--json-codecs` twice on
    standard input. Both runs must exit successfully within 20 seconds, with

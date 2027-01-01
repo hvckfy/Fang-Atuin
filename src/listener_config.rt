@@ -1,6 +1,6 @@
 #![dialect(Rust)]
 
-//! Pure loopback listener configuration for the explicit start subset.
+//! Pure loopback listener and worker configuration.
 //! This module does not read process state or construct a listener.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,18 +22,29 @@ impl ListenerConfigError {
     }
 }
 
-fn positive_port(value: &[u8]) -> Result<u32, ListenerConfigError> {
+fn decimal(value: &[u8]) -> Option<u32> {
     if value.is_empty() || value.len() > 5 || (value.len() > 1 && value[0] == b'0') {
-        return Err(ListenerConfigError::InvalidPort);
+        return None;
     }
     let mut result = 0u32;
     // At most five ASCII digits: every intermediate is at most 99,999.
     for &byte in value {
         if !byte.is_ascii_digit() {
-            return Err(ListenerConfigError::InvalidPort);
+            return None;
         }
         result = result * 10 + (byte - b'0') as u32;
     }
+    Some(result)
+}
+
+pub fn worker_count(value: &[u8], maximum: u32) -> Result<usize, &'static str> {
+    let count = decimal(value).ok_or("invalid worker count")?;
+    if count == 0 || count > maximum { return Err("worker count out of range"); }
+    Ok(count as usize)
+}
+
+fn positive_port(value: &[u8]) -> Result<u32, ListenerConfigError> {
+    let result = decimal(value).ok_or(ListenerConfigError::InvalidPort)?;
     if result == 0 || result > 65535 {
         return Err(ListenerConfigError::PortOutOfRange);
     }
@@ -87,15 +98,17 @@ pub(super) fn selected_port(
     Ok(port)
 }
 
-/// Select only an exact first-token `start` command. Other argv rosters
-/// leave the existing caller path unchanged. Before calling this wrapper,
-/// the executable retains its existing environment validation; this pure
-/// parser also validates the environment when an explicit start is chosen.
+/// Validate the environment exactly once, including for non-start argv.
+/// Only an exact first-token start command may override the result.
+pub fn listener_port(env_host: &[u8], env_port: &[u8], args: &[&[u8]])
+    -> Result<u32, &'static str> {
+    let command = if !args.is_empty() && args[0] == b"start" { args } else { &[] };
+    selected_port(env_host, env_port, command).map_err(|error| error.message())
+}
+
+/// Compatibility entry point for callers that ask only about explicit start.
 pub fn start_override(env_host: &[u8], env_port: &[u8], args: &[&[u8]])
     -> Result<Option<u32>, &'static str> {
     if args.is_empty() || args[0] != b"start" { return Ok(None); }
-    match selected_port(env_host, env_port, args) {
-        Ok(port) => Ok(Some(port)),
-        Err(error) => Err(error.message()),
-    }
+    listener_port(env_host, env_port, args).map(Some)
 }

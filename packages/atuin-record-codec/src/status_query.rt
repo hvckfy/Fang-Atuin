@@ -5,7 +5,7 @@
 //! tenant authorization or capability advertisement. No second percent
 //! decoder: the HTTP adapter uses only Fang's query_pairs.
 use crate::{policy, status_query_policy as admission, FangUuidCodec, UuidCodec, RecordDocumentLimit};
-use fang::{JsonWriter, Request};
+use fang::{JsonBuffer, Request};
 
 pub const MAX_STATUS_SERIES: usize = 128;
 pub const MAX_NEXT_QUERY_PAIRS: usize = 16;
@@ -75,8 +75,9 @@ pub fn encode_status(rows: &[StatusTail<'_>], limit: RecordDocumentLimit)
 
     // PostgreSQL already returns this order. Sort only indices when a
     // different caller supplies a permutation. Duplicate checks stay separate.
-    let mut order:Vec<usize>=(0..rows.len()).collect();
+    let mut order:Vec<usize>=Vec::new();
     if (1..rows.len()).any(|i|key_before(&rows[i],&rows[i-1])) {
+        order=(0..rows.len()).collect();
         order.sort_unstable_by(|&a,&b| {
             if key_before(&rows[a],&rows[b]) {std::cmp::Ordering::Less}
             else if key_before(&rows[b],&rows[a]) {std::cmp::Ordering::Greater}
@@ -84,25 +85,29 @@ pub fn encode_status(rows: &[StatusTail<'_>], limit: RecordDocumentLimit)
         });
     }
 
+    let index = |i:usize| if order.is_empty() {i} else {order[i]};
     let limits = limit.fang_limits().map_err(|_| StatusError::OutputLimit)?;
-    let mut hosts = JsonWriter::with_limits(limits);
+    // A single destination owns the root, host map and each group of tags.
+    // The initial capacity is a hint. Fang bounds every key, value and closer.
+    let mut out = JsonBuffer::with_capacity(limits, 12 + rows.len()*64)
+        .object(None).and_then(|b| b.object(Some("hosts")))
+        .map_err(|_| StatusError::OutputLimit)?;
     let mut cursor = 0;
-    while cursor < order.len() {
-        let first = &rows[order[cursor]];
-        let host = first.host;
+    while cursor < rows.len() {
+        let host = rows[index(cursor)].host;
         let uuid = FangUuidCodec.encode(&host).ok_or(StatusError::UuidAdapter)?;
         let name = std::str::from_utf8(&uuid).map_err(|_| StatusError::UuidAdapter)?;
-        let mut tags = JsonWriter::with_limits(limits);
-        while cursor < order.len() && rows[order[cursor]].host == host {
-            let tail = &rows[order[cursor]];
+        out = out.object(Some(name)).map_err(|_| StatusError::OutputLimit)?;
+        while cursor < rows.len() && rows[index(cursor)].host == host {
+            let tail = &rows[index(cursor)];
             let tag = std::str::from_utf8(tail.tag).map_err(|_| StatusError::Tag)?;
-            tags = tags.integer(tag, tail.idx).map_err(|_| StatusError::OutputLimit)?;
+            out = out.integer(Some(tag), tail.idx).map_err(|_| StatusError::OutputLimit)?;
             cursor += 1;
         }
-        hosts = hosts.object(name, tags).map_err(|_| StatusError::OutputLimit)?;
+        out = out.end().map_err(|_| StatusError::OutputLimit)?;
     }
-    let body = JsonWriter::with_limits(limits).object("hosts", hosts)
-        .map_err(|_| StatusError::OutputLimit)?.finish();
+    let body = out.end().and_then(|b| b.end()).and_then(|b| b.finish())
+        .map_err(|_| StatusError::OutputLimit)?;
     if !policy::profile_document_bytes(body.len(), limit.max_bytes()) {
         return Err(StatusError::OutputLimit);
     }
@@ -253,16 +258,15 @@ impl OwnedNextQuery {
 pub fn extract_next_query(request: &Request, limit: NextPageLimit)
     -> Result<OwnedNextQuery, HttpNextQueryError> {
     let decoded = request.query_pairs().map_err(|_| HttpNextQueryError::Decode)?;
-    // Fang admits at most 32 decoded pairs. Apply the existing narrower
-    // app predicate before allocating the temporary borrowed view.
-    if !admission::query_pairs(decoded.len()) {
-        return Err(HttpNextQueryError::Profile(NextQueryError::PairLimit));
+    // Keep only borrowed views here. The queued job owns the accepted tag.
+    let mut slots: [(&[u8], &[u8]); MAX_NEXT_QUERY_PAIRS] =
+        [(b"".as_slice(), b"".as_slice()); MAX_NEXT_QUERY_PAIRS];
+    let pairs = slots.get_mut(..decoded.len())
+        .ok_or(HttpNextQueryError::Profile(NextQueryError::PairLimit))?;
+    for (slot, (name, value)) in pairs.iter_mut().zip(decoded.iter()) {
+        *slot = (name.as_slice(), value.as_slice());
     }
-    let mut pairs: Vec<(&[u8], &[u8])> = Vec::new();
-    for (name, value) in &decoded {
-        pairs.push((name.as_slice(), value.as_slice()));
-    }
-    let view = decode_next_query(&pairs, limit)
+    let view = decode_next_query(pairs, limit)
         .map_err(|error| HttpNextQueryError::Profile(error))?;
     Ok(OwnedNextQuery { host: *view.host(), tag: view.tag().to_vec(),
         start: view.start(), count: view.count() })

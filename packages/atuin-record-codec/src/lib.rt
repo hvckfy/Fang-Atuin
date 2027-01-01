@@ -13,7 +13,8 @@ pub use crate::status_query::{decode_next_query, encode_status, extract_next_que
     MAX_NEXT_PAGE_RECORDS, MAX_NEXT_QUERY_BYTES, MAX_NEXT_QUERY_PAIRS, MAX_STATUS_SERIES};
 
 use fang::{InputError, InputErrorKind, JsonBuffer, JsonError, JsonLimits, JsonStringRef, JsonTree, JsonValue};
-use fang_uuid::Uuid;
+// Record and PostgreSQL adapters use the same pinned UUID implementation.
+pub use fang_uuid::Uuid;
 
 pub const MAX_DOCUMENT_BYTES: usize = 65536;
 /// Explicit opt-in codec ceiling; ordinary encode/decode remain 64 KiB.
@@ -179,11 +180,9 @@ fn aliased(object: &JsonValue<'_>, canonical: &str, legacy: &str, field: Field)
 }
 
 fn counter(value: JsonValue<'_>, field: Field) -> Result<i64, Error> {
-    // Atuin declares these as u64. PG stores signed BIGINT; accept the exact
-    // nonnegative integer subset (not floats, exponents, negative zero).
-    let text=value.text();
-    let raw=text.as_bytes();
-    if raw.is_empty() || !raw.iter().all(|b| b.is_ascii_digit()) {
+    // Atuin rejects all negative spellings, including -0. Fang already
+    // rejects fractions, exponents and non-numbers and checks the i64 range.
+    if value.text().as_bytes().first()==Some(&b'-') {
         return Err(Error::Field(field,Kind::WrongType));
     }
     value.integer().map_err(|e| input_error(field,e))

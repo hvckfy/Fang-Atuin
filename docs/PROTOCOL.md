@@ -66,7 +66,7 @@ The merged [explicit retained PostgreSQL service-role pool](../packages/atuin-se
 
 ### Shared package integration
 
-The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) uses [Fang v0.2.1 (`f4a8a45a`)](https://github.com/hvckfy/Rattle-Fang/commit/f4a8a45a70974bd6ada4189917d6c2d03d83d159). The [earlier revision](STAGE3.md#fang-3ff181b7-repeat) has separate historical evidence. Verification of the current service is pending.
+The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) uses [Fang v0.3.0 (`eb3c0179`)](https://github.com/hvckfy/Rattle-Fang/commit/eb3c017963684453df0273cc1ec884357ebb72ba). The [earlier revision](STAGE3.md#fang-3ff181b7-repeat) has separate historical evidence. Verification of the current service is pending.
 
 | Boundary | Behavior in the PostgreSQL sync profile |
 |---|---|
@@ -75,6 +75,8 @@ The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) uses [Fang v
 | Authorization | `Request::unique_header` distinguishes a missing Authorization field from duplicates. Both cause HTTP 400 with different reasons. The exact `Token ` prefix remains case-sensitive. An unknown session gives HTTP 403. |
 | Admission | Health and capabilities respond directly. Other accepted jobs use the shared executor with at most 32 queued. Overload or expiry before execution returns HTTP 503 with `{}` while the completion is still live. Only temporary lock contention allows waiting for up to 5.9 ms through `submit_within`. Waiting and time queued share one five-second budget. A full or closed queue refuses immediately. |
 | Upload | `Request::indexed_json` preserves document errors even after the index fills. A well-formed document that exceeds the index receives a codec error. The handler maps extraction errors to HTTP 400. Plain strings use `borrow_string`. Escaped values go through the full decoder. The queued job owns all required bytes. Each admitted upload allows up to 100 records and 1 MiB. |
+| Account reads | Lookup, session authorization, password verifier and identity use `query_each`. They require a single expected column and a matching `SELECT 0` or `SELECT 1` tag on an idle lease. The verifier is copied from the row directly into `Secret`. Unexpected shapes fail as database errors. |
+| Status | The driver lends one row at a time. The application checks one owner, at most 128 distinct host/tag pairs, column types, the final count and idle state. `JsonBuffer` emits the ordered host map in one document. |
 | Pages | Fang's `JsonBuffer` writes the complete canonical record array, including escaped fields and closing delimiters. A record page is limited to 100 rows and 1 MiB. An oversized result fails as a whole. |
 
 Each connection can cache the four account lookups, two bounded sync reads and their two confirmations of an empty result. The optional scoped writer registers two session and settings probes and two collision queries as well. Session validity and credential data are never cached. A page or status request [checks the session in the statement that reads the records](STAGE3.md#session-checks-inside-the-statements). A nonempty upload checks it before locking and again inside the transaction. An empty upload repeats the check under the lock without starting a transaction.

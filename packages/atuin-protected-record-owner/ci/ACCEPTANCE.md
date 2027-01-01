@@ -54,14 +54,20 @@ provider result is evidence for the new dependency graph.
 
 ## Shared Fang integration for #74
 
-The scope `stage3-fang-f4a8a45a-v1` uses Fang-Atuin base `ff71dfba` and
-Fang v0.2.1 at `f4a8a45a`. In the 19-file record codec tree, the module
-pin, evidence pin, README, decoder and tests change. The verifier checks
-the five blob pairs and every remaining entry and mode against the base.
-The record library exports managed upload and reset operations. The
-native status query and A3 bytea projection retain their previous digests.
+The [source manifest](source-pins.json) identifies the candidate as
+`stage3-fang-eb3c0179-v1`. Its base is [Fang-Atuin `3256c7c8`](https://github.com/hvckfy/Fang-Atuin/commit/3256c7c882bf8248751e444b6f501721be2069f2).
+The service and A3 both use [Fang v0.3.0 at `eb3c0179`](https://github.com/hvckfy/Rattle-Fang/commit/eb3c017963684453df0273cc1ec884357ebb72ba).
 
-The A3 specialization checks 80 Fang sources, 13 specifications and
-13 proof files. The ten approved imports stay unchanged. Both provider
-modes and all mutation controls need fresh hosted evidence. Measurements
-for the previous upload revision do not qualify this dependency graph.
+[The hosted verifier](check_hosted.py) compares the full 19-file record
+codec tree with the base. It checks six before-and-after Git blob pairs
+for `MODULE.bazel`, `fixtures/check-native-query-evidence.py`, `README.md`,
+`src/lib.rt`, `src/status_query.rt` and `src/tests.rt`. The other 13 entries and all
+file modes must match the base. The native status query and the A3
+`bytea` projection keep their separate SQL digests.
+
+[The A3 graph](check_graph.py) now includes 86 Fang sources, 13
+specifications and 14 proof files. The additions cover six HTTP/2
+modules and `proofs/Http2State.antt`. The ten approved imports stay
+unchanged. Both provider modes require fresh hosted runs of the positive
+cases and mutation controls. Earlier measurements apply only to the
+revisions listed with those results.

@@ -81,10 +81,10 @@ def verify(work,fang):
     source=read(work/fixture["path"],131072)
     need(blob(source)==fixture["blob"] and len(source)==fixture["len"] and
          hashlib.sha256(source).hexdigest()==fixture["sha256"])
-    need(pins["scope"]=="stage3-fang-f4a8a45a-v1" and
-         pins["base"]=="ff71dfbabeee77678aabcd19f46c9eccc617bb0a" and
-         pins["codec_tree"]=="e211a1126a2478041a813f6022d178721c3df915" and
-         pins["fang"]=="f4a8a45a70974bd6ada4189917d6c2d03d83d159" and
+    need(pins["scope"]=="stage3-fang-eb3c0179-v1" and
+         pins["base"]=="3256c7c882bf8248751e444b6f501721be2069f2" and
+         pins["codec_tree"]=="5526b9d042b6a7071a27e9e2bd112d7852e160dd" and
+         pins["fang"]=="eb3c017963684453df0273cc1ec884357ebb72ba" and
          pins["rattle"]=="3237c1496bb7566637d2bacf51c67d8c984d4e56" and pins["bazel"]=="9.3.1")
     modules=pins["modules"]
     expected={"F:MODULE.bazel","F:packages/fang-uuid/MODULE.bazel","F:packages/fang-api-auth/MODULE.bazel",

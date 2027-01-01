@@ -10,7 +10,7 @@ use fang_postgres::{ReturningPolicy,Settlement,StatementError,
 use super::*;
 use atuin_auth_codec::{PasswordField, identity_body};
 use fang_api_auth::LegacyCliToken;
-use fang_postgres::{Field, Parameter as P, QueryResult, SessionStats, TransactionStatus};
+use fang_postgres::{Field, FieldRef, Parameter as P, QueryResult, SessionStats, TransactionStatus};
 use fang_password::PasswordHash;
 
 fn text(bytes:&[u8])->Result<&str,Reason>{
@@ -40,23 +40,19 @@ fn decode(field:&PasswordField<'_>)->Result<Password,Reason>{
     Ok(Password::Value(value))
 }
 
-fn trace(stage:&'static str){
-    if std::env::var_bytes(b"FANG_ATUIN_TRACE_STAGES")==Some(b"1".as_slice()){
+fn trace(enabled:bool,stage:&'static str){
+    if enabled {
         println!("stage {}",stage);
     }
 }
 
 fn query_error(error:fang_postgres::Error)->Reason{
-    trace(match error{
+    trace(trace_enabled(),match error{
         fang_postgres::Error::Database(code) if code==*b"42501"=>"denied",
         fang_postgres::Error::Database(_)=>"sql",
         _=>"transport",
     });
     Reason::DatabaseError
-}
-
-fn query(db:&mut Db<'_>,sql:&str,args:&[P<'_>])->Result<QueryResult,Reason>{
-    db.query(sql,args).map_err(query_error)
 }
 
 // These lookups and auto-commit statements never own a transaction.
@@ -85,8 +81,8 @@ fn id(result:QueryResult,missing:Reason)->Result<i64,Reason>{
 const LOOKUP:&str="SELECT id FROM public.users WHERE username::text=$1 LIMIT 2";
 const AUTHORIZE:&str="SELECT user_id FROM sync_private.sessions WHERE digest OPERATOR(pg_catalog.=) $1
         AND issued_at OPERATOR(pg_catalog.<=) CURRENT_TIMESTAMP AND expires_at OPERATOR(pg_catalog.>) CURRENT_TIMESTAMP";
-const VERIFIER:&str="SELECT password::text FROM public.users WHERE id=$1";
-const USERNAME:&str="SELECT username::text FROM public.users WHERE id=$1";
+const VERIFIER:&str="SELECT password::text AS password FROM public.users WHERE id=$1";
+const USERNAME:&str="SELECT username::text AS username FROM public.users WHERE id=$1";
 pub(super) const READS:&[&str]=&[LOOKUP,AUTHORIZE,VERIFIER,USERNAME,
     atuin_postgres_records::SESSION_EMPTY_STATUS_SQL,atuin_postgres_records::SESSION_EMPTY_PAGE_SQL,
     atuin_postgres_records::SESSION_STATUS_SQL,
@@ -132,44 +128,56 @@ pub(super) fn admit(db:Db<'_>,scoped:bool,stop:&AtomicBool)->Result<(),Reason>{
     Ok(())
 }
 
-fn lookup(db:&mut Db<'_>,name:&str)->Result<i64,Reason>{
-    id(query(db,LOOKUP,
-        &[P::Text(name)])?,Reason::UserNotFound)
-}
-
-fn authorize(db:&mut Db<'_>,digest:&[u8])->Result<i64,Reason>{
-    // Keep only the account number. Decide after the command tag and
-    // ReadyForQuery, even if an unexpected row arrives.
-    let before=db.transaction_status();
-    let mut rows=0;
-    let mut owner=None;
-    let result=db.query_each(AUTHORIZE,&[P::Bytes(digest)],WAIT,|_,fields|{
-        rows+=1;
-        if let [fang_postgres::FieldRef::I64(id)]=fields {
-            if *id>0 {owner=Some(*id);}
-        }
-        Ok(())
-    }).map_err(query_error)?;
-    if before.is_none() || db.transaction_status()!=before || !result.rows.is_empty()
-        || result.columns.len()!=1 || result.columns[0].name.as_slice()!=b"user_id"
-        || result.columns[0].oid!=20 {return Err(Reason::DatabaseError);}
-    match rows {
-        0 if result.command.as_slice()==b"SELECT 0"=>Err(Reason::SessionNotFound),
-        1 if result.command.as_slice()==b"SELECT 1"=>owner.ok_or(Reason::DatabaseError),
+// A value remains provisional until the exact tag and ReadyForQuery arrive.
+// Managed SELECTs return owned rows. Idle lookups use the same shape check
+// with the count observed by query_each.
+fn check_select(result:&QueryResult,rows:usize,column:&[u8],oid:u32)->Result<(),Reason>{
+    if result.columns.len()!=1 || result.columns[0].name.as_slice()!=column || result.columns[0].oid!=oid {
+        return Err(Reason::DatabaseError);
+    }
+    match (rows,result.command.as_slice()) {
+        (0,b"SELECT 0")|(1,b"SELECT 1")=>Ok(()),
         _=>Err(Reason::DatabaseError),
     }
 }
 
-fn verifier(db:&mut Db<'_>,user:i64)->Result<Secret,Reason>{
-    let mut result=query(db,VERIFIER,&[P::I64(user)])?;
-    match result.rows.pop().and_then(|mut row|row.pop()){
-        Some(Field::Text(mut value))=>{
-            let secret=Secret::copy_from(&value,Length::Exact(value.len()));
-            cleanse(value.as_mut_slice());
-            secret.map_err(|_|Reason::DatabaseError)
+fn one_value<T,F>(db:&mut Db<'_>,sql:&str,arg:P<'_>,column:&[u8],oid:u32,missing:Reason,
+    mut decode:F)->Result<T,Reason> where F:FnMut(&FieldRef<'_>)->Option<T>{
+    if db.transaction_status()!=Some(TransactionStatus::Idle){return Err(Reason::DatabaseError);}
+    let mut rows=0usize;
+    let mut value=None;
+    let result=db.query_each(sql,&[arg],WAIT,|_,fields|{
+        rows+=1;
+        if rows==1 {
+            if let [field]=fields {value=decode(field);}
         }
-        _=>Err(Reason::UserNotFound),
+        Ok(())
+    }).map_err(query_error)?;
+    if db.transaction_status()!=Some(TransactionStatus::Idle) || !result.rows.is_empty(){
+        return Err(Reason::DatabaseError);
     }
+    check_select(&result,rows,column,oid)?;
+    if rows==0 {return Err(missing);}
+    value.ok_or(Reason::DatabaseError)
+}
+
+fn account_id(field:&FieldRef<'_>)->Option<i64>{
+    match field {FieldRef::I64(id) if *id>0=>Some(*id),_=>None}
+}
+
+fn lookup(db:&mut Db<'_>,name:&str)->Result<i64,Reason>{
+    one_value(db,LOOKUP,P::Text(name),b"id",20,Reason::UserNotFound,account_id)
+}
+
+fn authorize(db:&mut Db<'_>,digest:&[u8])->Result<i64,Reason>{
+    one_value(db,AUTHORIZE,P::Bytes(digest),b"user_id",20,Reason::SessionNotFound,account_id)
+}
+
+fn verifier(db:&mut Db<'_>,user:i64)->Result<Secret,Reason>{
+    one_value(db,VERIFIER,P::I64(user),b"password",25,Reason::UserNotFound,|field|match field{
+        FieldRef::Text(value)=>Secret::copy_from(value,Length::Exact(value.len())).ok(),
+        _=>None,
+    })
 }
 
 type AccountTx<'a,'pool>=Transaction<'a,'pool,SecureTransport>;
@@ -194,13 +202,13 @@ where F:FnOnce(&mut AccountTx<'_,'pool>)->Result<Change,Reason>{
     // change the acknowledged outcome or authorize a second attempt.
     match report.outcome {
         TransactionOutcome::Committed(Change::Issued(token))=>{
-            trace("issued");
-            let mut body=b"{\"session\":\"".to_vec();
-            body.extend_from_slice(token.as_bytes());
-            body.extend_from_slice(b"\",\"auth\":\"cli\"}");
-            Ok(body)
+            trace(job.stages.0.is_some(),"issued");
+            // The fixed envelope and ASCII CLI token fit one allocation.
+            let body=fang::JsonWriter::with_capacity(64).string("session",token.as_bytes())
+                .and_then(|json|json.string("auth",b"cli")).map_err(|_|Reason::DatabaseError)?;
+            Ok(body.finish())
         }
-        TransactionOutcome::Committed(Change::Updated)=>Ok(b"{}".to_vec()),
+        TransactionOutcome::Committed(Change::Updated)=>Ok(atuin_auth_codec::empty_object_body()),
         TransactionOutcome::Refused(reason) if report.failure.is_none() && report.cleanup.is_ok()=>Err(reason),
         _=>Err(Reason::DatabaseError),
     }
@@ -227,30 +235,30 @@ fn remove_related(tx:&mut AccountTx<'_,'_>,sql:&str,user:i64,columns:&[Type])->R
 }
 
 fn issue(service:&Service,tx:&mut AccountTx<'_,'_>,user:i64)->Result<Change,Reason>{
-    trace("issue");
+    trace(service.trace,"issue");
     let token=LegacyCliToken::generate().map_err(|_|Reason::DatabaseError)?;
     let digest=service.key.digest(&token).map_err(|_|Reason::DatabaseError)?;
     remove_related(tx,"WITH expired AS (DELETE FROM sync_private.sessions
         WHERE user_id=$1 AND expires_at<=CURRENT_TIMESTAMP RETURNING user_id)
         SELECT count(*) FROM expired",user,&[Type::I64])?;
-    trace("insert-session");
+    trace(service.trace,"insert-session");
     let inserted=tx.execute_returning("INSERT INTO sync_private.sessions(user_id,digest)
         SELECT $1,$2 WHERE (SELECT count(*) FROM sync_private.sessions WHERE user_id=$1)<64
         RETURNING user_id",&[P::I64(user),P::Bytes(digest.as_bytes())],
         returning(WriteCommand::Insert)).map_err(statement)?;
     if id(inserted,Reason::RegisterFailed)?!=user{return Err(Reason::DatabaseError);}
-    trace("commit-session");
+    trace(service.trace,"commit-session");
     Ok(Change::Issued(token))
 }
 
 fn register(service:&Service,job:&Job)->Result<Vec<u8>,Reason>{
-    trace("register");
+    trace(service.trace,"register");
     let form=atuin_auth_codec::register(job.body()).map_err(|_|Reason::InvalidUsername)?;
-    trace("hash");
+    trace(service.trace,"hash");
     let hash=service.passwords.hash(decode(form.password())?.bytes()).map_err(|_|Reason::RegisterFailed)?;
     let (username,email)=(text(form.username())?,text(form.email())?);
     account_write(service.lease()?,job,|tx|{
-        trace("insert-user");
+        trace(service.trace,"insert-user");
         // Any unique username or email index can refuse registration.
         // Zero rows is an ordinary refusal, so rollback can reuse the lease.
         let inserted=tx.execute_returning("INSERT INTO public.users(username,email,password)
@@ -311,11 +319,7 @@ fn apply(service:&Service,tx:&mut AccountTx<'_,'_>,job:&Job,user:i64,old:&Secret
     if id(locked,Reason::PasswordIncorrect)?!=user{return Err(Reason::DatabaseError);}
     if matches!(job.route,Route::Login){return issue(service,tx,user);}
     let session=tx.select(AUTHORIZE,&[P::Bytes(job.digest()?)]).map_err(statement)?;
-    if session.columns.len()!=1 || session.columns[0].name.as_slice()!=b"user_id" || session.columns[0].oid!=20
-        || !((session.rows.is_empty() && session.command.as_slice()==b"SELECT 0")
-            || (session.rows.len()==1 && session.command.as_slice()==b"SELECT 1")){
-        return Err(Reason::DatabaseError);
-    }
+    check_select(&session,session.rows.len(),b"user_id",20)?;
     if id(session,Reason::SessionNotFound)?!=user{return Err(Reason::SessionNotFound);}
     remove_related(tx,"WITH removed AS (DELETE FROM sync_private.sessions WHERE user_id=$1 RETURNING user_id)
         SELECT count(*) FROM removed",user,&[Type::I64])?;
@@ -341,7 +345,7 @@ pub(super) fn handle(service:&Service,job:&mut Job)->Result<Vec<u8>,Reason>{
         Route::User=>{
             let name=text(job.body())?;
             let mut db=service.lease()?;
-            trace("lookup");
+            trace(service.trace,"lookup");
             let found=lookup(&mut db,name);
             release(db);
             found?;
@@ -408,17 +412,14 @@ fn locked(service:&Service,mut db:Db<'_>,job:&mut Job)->Reply{
 
 fn idle_change(db:&mut Db<'_>,user:i64,job:&Job)->Result<Vec<u8>,Reason>{
     match job.route{
-        Route::Me=>{
-            let result=query(db,USERNAME,&[P::I64(user)])?;
-            match result.rows.first().and_then(|row|row.first()){
-                Some(Field::Text(name))=>identity_body(name).map_err(|_|Reason::DatabaseError),
-                _=>Err(Reason::SessionNotFound),
-            }
-        }
+        Route::Me=>one_value(db,USERNAME,P::I64(user),b"username",25,Reason::SessionNotFound,|field|match field{
+            FieldRef::Text(name)=>identity_body(name).ok(),
+            _=>None,
+        }),
         Route::Logout=>{
-            id(query(db,"DELETE FROM sync_private.sessions WHERE digest=$1 RETURNING user_id",
-                &[P::Bytes(job.digest()?)])?,Reason::SessionNotFound)?;
-            Ok(b"{}".to_vec())
+            id(db.query("DELETE FROM sync_private.sessions WHERE digest=$1 RETURNING user_id",
+                &[P::Bytes(job.digest()?)]).map_err(query_error)?,Reason::SessionNotFound)?;
+            Ok(atuin_auth_codec::empty_object_body())
         }
         Route::Upload if job.records.as_ref().map_or(false,|rows|rows.is_empty())=>Ok(Vec::new()),
         _=>Err(Reason::DatabaseError),

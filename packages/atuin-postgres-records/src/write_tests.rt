@@ -30,6 +30,13 @@ fn record(idx:i64)->Record {
 }
 
 #[test]
+fn collision_parameter_uses_canonical_uuid_array_text() {
+    assert_eq!(write::id_list(&[]).as_slice(),b"{}");
+    assert_eq!(write::id_list(&[v7(1),v7(255)]).as_slice(),
+        b"{00000000-0000-7000-8000-000000000001,00000000-0000-7000-8000-0000000000ff}");
+}
+
+#[test]
 fn preallocated_internal_ids_shape_uniqueness_and_source_failures() {
     let mut ids=source(vec![v7(1),v7(2)]);
     let result=write::prepared_ids(&mut ids,2,&AtomicBool::new(false)).unwrap();

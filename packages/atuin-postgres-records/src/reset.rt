@@ -67,19 +67,7 @@ fn inside<T:Transport>(db:&mut Session<T>,scope:StoreResetScope,cancelled:&Atomi
 pub fn reset_store<T:Transport>(db:&mut Session<T>,scope:StoreResetScope,cancelled:&AtomicBool)
     ->Result<StoreResetReport,WriteError> {
     if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
-    write::check_cancelled(cancelled)?;
-    write::begin(db)?;
-    match inside(db,scope,cancelled) {
-        Ok(report)=>{
-            if write::check_cancelled(cancelled).is_err() {
-                write::rollback(db)?;
-                return Err(WriteError::Cancelled);
-            }
-            write::commit_transaction(db)?;
-            Ok(report)
-        }
-        Err(error)=>{write::rollback(db)?; Err(error)}
-    }
+    write::run_standalone(db,cancelled,|db|inside(db,scope,cancelled))
 }
 
 // One explicit user-bound DELETE under the existing trusted reset scope.

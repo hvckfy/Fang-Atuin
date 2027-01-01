@@ -65,12 +65,10 @@ options. It loads settings first; the supplied start host and port then
 override them. The [upstream settings source](https://github.com/atuinsh/atuin/blob/d57805f70157da858c3d7fb6644315cc7720f1dc/crates/atuin-server/src/settings.rs)
 also defines server.toml and environment sources.
 
-The narrow source integration reuses the already tested
-[pure listener parser](../src/listener_config.rt) for exactly the first
-argument `start`. The current environment validation and no-argument
-behavior remain unchanged. After the same validated environment port,
-an explicit start port can override it; the final listener address is
-still constructed with the fixed loopback host `127.0.0.1`. Both existing
+The [listener parser](../src/listener_config.rt) validates the loopback
+host and port once, including when no command is supplied. Only an exact
+first argument `start` can override a valid environment port. The final
+address always uses `127.0.0.1`. Both existing
 server paths retain their prior setup and invocation. No other argv
 roster is given new behavior.
 
@@ -101,9 +99,9 @@ Only for `start` does it retain up to six borrowed byte slices: the
 command, two allowed option/value pairs, and one extra token that makes
 the grammar invalid. A longer argument roster cannot be accepted by
 truncation. There is no UTF-8 conversion, allocation of an argument list,
-partial option match or change to the listener host. The old environment
-validation runs first, preserving its error ordering. The pure parser
-also validates those same environment values for the explicit path.
+partial option match or change to the listener host. The parser
+checks host, environment port and command options in that order. Worker
+counts use the same decimal grammar with their own ranges.
 
 The original [native parser fixture](../src/listener_config_tests.rt)
 exercises defaults, boundaries, valid precedence, invalid environment
@@ -177,13 +175,11 @@ fang_atuin (Atuin reference 18.29.0)
 
 The narrow [entry-point integration](../cmd/main.rt) uses pinned Rattle's
 [byte-preserving argument API](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/std/src/env.rt).
-It skips the executable name, examines at most three subsequent arguments
-and returns with a complete stdout write only for an exact recognized
-singleton or exact start-help pair. A third argument disqualifies the
-pair. It does not interpret UTF-8 or collect the argument list.
-All other argument rosters, including no arguments, preserve the
-previous entry-point path. The earlier listener parser and live serving
-configuration are untouched; this is not general command dispatch.
+After skipping the executable name it borrows up to six arguments once.
+The presentation and listener parsers share that array. Only an exact
+singleton or start-help pair can return before listener validation.
+A third argument disqualifies the pair. All other rosters follow the
+existing serving path. No UTF-8 conversion is required.
 
 The existing top-level help and version bytes remain unchanged. The new
 start help lists the actual separated loopback host and canonical port
@@ -261,7 +257,7 @@ existing ordinary `//:health_test` proof-enabled target; no workflow,
 test gate, source pin, production module, native entry point or
 dependency changes. The fresh hosted result has not yet been observed.
 
-The earlier fixture used Fang `3ff181b7`. Fang v0.2.1 includes the
+The earlier fixture used Fang `3ff181b7`. Fang v0.3.0 includes the
 optional configuration parser from [Fang #711](https://github.com/hvckfy/Rattle-Fang/pull/711).
 The reference still consumes decoded fields. Stock parser and source
 precedence qualification remain separate work. The existing
@@ -283,8 +279,8 @@ freezes the pinned stock metric families, matched-path label schema and
 synthetic cumulative-bucket expectations. This is source-only preparation;
 no recorder, exporter or listener is implemented, and no hosted observation result exists.
 
-The pinned Fang revision provides [cooperative wakeable shutdown](https://github.com/hvckfy/Rattle-Fang/blob/f4a8a45a70974bd6ada4189917d6c2d03d83d159/docs/DESIGN.md#wakeable-shutdown)
-and a public [dispatch-log hook](https://github.com/hvckfy/Rattle-Fang/blob/f4a8a45a70974bd6ada4189917d6c2d03d83d159/docs/DESIGN.md#structured-dispatch-logging).
+The pinned Fang revision provides [cooperative wakeable shutdown](https://github.com/hvckfy/Rattle-Fang/blob/eb3c017963684453df0273cc1ec884357ebb72ba/docs/DESIGN.md#wakeable-shutdown)
+and a public [dispatch-log hook](https://github.com/hvckfy/Rattle-Fang/blob/eb3c017963684453df0273cc1ec884357ebb72ba/docs/DESIGN.md#structured-dispatch-logging).
 The former does not install a process signal handler or guarantee a hard
 stop deadline. The latter is opt-in and synchronous, observes a response
 draft rather than a delivered HTTP response, and excludes raw paths, headers

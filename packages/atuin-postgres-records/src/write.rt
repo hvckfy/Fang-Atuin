@@ -2,7 +2,7 @@
 
 //! Bounded atomic insert only. A caller supplies authorized scope and an
 //! independently reviewed UUIDv7 source; this is not auth or a generator.
-use atuin_record_codec::Record;
+use atuin_record_codec::{Record,Uuid};
 use fang_postgres::{CountedSessionOperations, DmlPolicy, Field, Parameter, QueryResult, Session, SessionLease, SessionOperations, TransactionStatus, Transport};
 use fang_postgres::{Settlement, SettlementReport, Transaction, TransactionMode};
 use std::time::Duration;
@@ -76,7 +76,7 @@ pub(super) fn prepared_ids<S:InternalUuidV7Source>(source:&mut S,count:usize,can
         let id=source.next_id().ok_or(WriteError::IdSource)?;
         // Admission only: UUID version nibble 7 and RFC variant 10. The
         // reusable source owns timestamp and all 74 random bits.
-        if (id[6]&0xf0)!=0x70 || (id[8]&0xc0)!=0x80 {return Err(WriteError::InvalidId);}
+        if Uuid::from_bytes(id).version()!=Some(7) {return Err(WriteError::InvalidId);}
         if ids.iter().any(|old| old==&id) {return Err(WriteError::DuplicateId);}
         ids.push(id);
     }
@@ -173,29 +173,12 @@ pub(super) fn configure<T:Transport>(db:&mut Session<T>,cancelled:&AtomicBool)->
     query(db,"SET LOCAL search_path TO pg_catalog",&[],cancelled)?;
     query(db,"SET LOCAL row_security TO off",&[],cancelled)?;
     let settings=query(db,"SELECT pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('search_path'), pg_catalog.current_setting('row_security')",&[],cancelled)?;
-    match settings.rows.as_slice() {
-        [row]=>match row.as_slice() {
-            [Field::Text(iso),Field::Text(readonly),Field::Text(path),Field::Text(rls)]
-                if iso.as_slice()==b"read committed" && readonly.as_slice()==b"off"
-                    && path.as_slice()==b"pg_catalog" && rls.as_slice()==b"off"=>Ok(()),
-            _=>Err(WriteError::Finish),
-        },
-        _=>Err(WriteError::Finish),
-    }
+    verify_settings(&settings)
 }
 
 fn collision<T:Transport>(db:&mut Session<T>,id:&[u8;16],cancelled:&AtomicBool)->Result<bool,WriteError> {
     let result=query(db,COLLISION_SQL,&[Parameter::Uuid(*id)],cancelled)?;
-    if result.columns.len()!=1 || result.columns[0].name.as_slice()!=b"present" || result.columns[0].oid!=16 {
-        return Err(WriteError::UnexpectedResult);
-    }
-    match result.rows.as_slice() {
-        [row]=>match row.as_slice() {
-            [Field::Bool(present)]=>Ok(*present),
-            _=>Err(WriteError::UnexpectedResult),
-        },
-        _=>Err(WriteError::UnexpectedResult),
-    }
+    collision_result(&result)
 }
 
 pub(super) fn inserted(result:&QueryResult)->Result<bool,WriteError> {
@@ -216,14 +199,8 @@ fn insert<T:Transport>(db:&mut Session<T>,scope:WriteScope,id:&[u8;16],record:&R
     // series tuple. The unique DB primary key independently protects actual
     // inserts against concurrent collisions, including outside this module.
     if collision(db,id,cancelled)? {return Err(WriteError::IdCollision);}
-    let version=text(record.version())?;
-    let tag=text(record.tag())?;
-    let data=text(record.ciphertext())?;
-    let cek=text(record.content_key())?;
-    let result=query(db,INSERT_SQL,&[Parameter::Uuid(*id),Parameter::Uuid(*record.id()),
-        Parameter::Uuid(*record.host()),Parameter::I64(record.idx()),Parameter::I64(record.timestamp()),
-        Parameter::Text(version),Parameter::Text(tag),Parameter::Text(data),Parameter::Text(cek),
-        Parameter::I64(scope.user_id)],cancelled)?;
+    let params=insert_params(scope,*id,record)?;
+    let result=query(db,INSERT_SQL,&params,cancelled)?;
     let did_insert=inserted(&result)?;
     // A skipped duplicate leaves its newly allocated ID unused. Check visible
     // collisions again without claiming a global reservation of an unused ID.
@@ -257,14 +234,21 @@ pub fn add_records<T:Transport,S:InternalUuidV7Source>(db:&mut Session<T>,scope:
     if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(WriteError::SessionState);}
     let ids=prepared_ids(source,records.len(),cancelled)?;
     if records.is_empty() {return Ok(WriteReport{inserted:0,duplicates:0});}
+    run_standalone(db,cancelled,|db|inside(db,scope,&ids,records,cancelled))
+}
+
+// A standalone Session<T> has no pool owner to transfer to settle_transaction.
+// Preserve its command checks and leave any unknown commit to the caller.
+pub(super) fn run_standalone<T:Transport,V,F:FnOnce(&mut Session<T>)->Result<V,WriteError>>(
+    db:&mut Session<T>,cancelled:&AtomicBool,body:F)->Result<V,WriteError> {
     check_cancelled(cancelled)?;
     begin(db)?;
-    match inside(db,scope,&ids,records,cancelled) {
-        Ok(report)=>{
-            if check_cancelled(cancelled).is_err() {rollback(db)?; return Err(WriteError::Cancelled);}
-            commit_transaction(db)?;
-            Ok(report)
-        }
+    let result=body(db).and_then(|value| {
+        check_cancelled(cancelled)?;
+        Ok(value)
+    });
+    match result {
+        Ok(value)=>{commit_transaction(db)?; Ok(value)}
         Err(error)=>{rollback(db)?; Err(error)}
     }
 }
@@ -520,16 +504,12 @@ pub const SCOPED_BATCH_SQL:&str="SELECT pg_catalog.current_setting('transaction_
 pub const GROUP_IDS_SQL:&str="SELECT EXISTS (SELECT 1 FROM public.store WHERE id = ANY($1::pg_catalog.uuid[])) AS present";
 
 // Only generated UUIDs, as one bound parameter. No SQL or user text here.
-fn id_list(ids:&[[u8;16]])->Vec<u8> {
-    let hex=b"0123456789abcdef";
-    let mut list=Vec::with_capacity(ids.len()*33+1);
+pub(super) fn id_list(ids:&[[u8;16]])->Vec<u8> {
+    let mut list=Vec::with_capacity(ids.len()*37+2);
     list.push(b'{');
     for id in ids {
         if list.len()>1 {list.push(b',');}
-        for &byte in id {
-            list.push(hex[(byte>>4) as usize]);
-            list.push(hex[(byte&15) as usize]);
-        }
+        list.extend_from_slice(&Uuid::from_bytes(*id).format());
     }
     list.push(b'}');
     list

@@ -8,7 +8,7 @@ The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh
 
 ## Comparison with Atuin 18.29.0
 
-These measurements predate the Fang v0.2.1 integration. The current source has no new benchmark results.
+These measurements predate the Fang v0.3.0 integration. The current source has no new benchmark results.
 
 The [PostgreSQL upload comparison](benchmarks/postgres-upload/README.md)
 covered 193,920 measured requests in two runs without errors. In the
@@ -67,14 +67,15 @@ Page and status queries [check the session in the statement that reads records](
 
 ### Shared Fang packages
 
-The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) pins the service and its package consumers to [Fang v0.2.1 (`f4a8a45a`)](https://github.com/hvckfy/Rattle-Fang/commit/f4a8a45a70974bd6ada4189917d6c2d03d83d159). The previous [`3ff181b7` comparison](docs/STAGE3.md#fang-3ff181b7-repeat) remains a baseline. The [0.0.2 comparison](benchmarks/stage3-shared/README.md) includes the old server, a dependency-only control, both writers and the upstream release.
+The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) pins the service and its package consumers to [Fang v0.3.0 (`eb3c0179`)](https://github.com/hvckfy/Rattle-Fang/commit/eb3c017963684453df0273cc1ec884357ebb72ba). The previous [`3ff181b7` comparison](docs/STAGE3.md#fang-3ff181b7-repeat) remains a baseline. The [0.0.2 comparison](benchmarks/stage3-shared/README.md) includes the old server, a dependency-only control, both writers and the upstream release.
 
 - **Private files.** Use an absolute `FANG_ATUIN_SYNC_DIR` under trusted directories. The Linux service must own each private file by effective UID. Use regular files with one link, mode `0400` or `0600`, and no symlinks in any path component. Startup requires Linux `openat2` and trusted access to `/proc/self/fd`. The loader preserves every byte. Supply exactly 64 bytes for each password and 32 bytes for `session-key`. Keep `service-password` available only for empty-database initialization. The TLS provider reads `ca.pem` separately.
 - **Request handling.** `Submitter::submit_within` allows up to 5.9 ms for lock contention within the existing five-second queue budget. A full queue still refuses immediately. The service keeps account serialization and HTTP error mapping. The [record codec](packages/atuin-record-codec/README.md) borrows plain JSON strings and decodes escaped ones before validating UUIDs.
+- **Reads and responses.** Account lookups and sync reads use Fang's borrowed PostgreSQL rows. The [status encoder](packages/atuin-record-codec/src/status_query.rt) writes the complete host map into one bounded JSON buffer. Account credentials stay in zeroizing storage. The existing HTTP/1.1 listener and client protocol are unchanged.
 - **Database startup.** The sync service checks TLS and login with `verify_lease`, then inspects grants and writer policy in a read-only transaction on that same connection. The [retained pool](packages/atuin-secure-startup/README.md) also uses `verify_lease` on each checked-out backend.
 - **Writes.** Fang owns transaction completion and connection disposal. The optional audited writer combines BEGIN with its first registered read. Strict uploads and store reset keep the strict reset policy. Account changes check typed `RETURNING` results. A lost commit reply never triggers automatic replay. See the [protocol inventory](docs/PROTOCOL.md#shared-package-integration).
 
-The v0.2.1 integration is pending [verification](PLAN.md#verification-still-required), including the new [lost COMMIT reply cases](packages/atuin-postgres-records/README.md#lost-commit-acknowledgement). The results below apply to earlier revisions.
+The v0.3.0 integration is pending [verification](PLAN.md#verification-still-required), including the new [lost COMMIT reply cases](packages/atuin-postgres-records/README.md#lost-commit-acknowledgement). The results below apply to earlier revisions.
 
 [Hosted acceptance](https://github.com/hvckfy/Fang-Atuin/actions/runs/52232371509)
 passed with the official 18.29.0 client on revision 9710a5e. The

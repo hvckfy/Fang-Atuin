@@ -1,6 +1,6 @@
 module(name = "atuin_record_http_response", version = "0.1.0")
 bazel_dep(name = "rattle")
-bazel_dep(name = "fang", version = "0.2.1")
+bazel_dep(name = "fang", version = "0.3.0")
 bazel_dep(name = "fang_uuid", version = "0.1.0")
 bazel_dep(name = "atuin_record_codec", version = "0.1.0")
 bazel_dep(name = "atuin_postgres_records", version = "0.1.0")
@@ -22,17 +22,17 @@ git_override(
 git_override(
     module_name = "fang",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "f4a8a45a70974bd6ada4189917d6c2d03d83d159",
+    commit = "eb3c017963684453df0273cc1ec884357ebb72ba",
 )
 git_override(
     module_name = "fang_uuid",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "f4a8a45a70974bd6ada4189917d6c2d03d83d159",
+    commit = "eb3c017963684453df0273cc1ec884357ebb72ba",
     strip_prefix = "packages/fang-uuid",
 )
 git_override(
     module_name = "fang_postgres",
     remote = "https://github.com/hvckfy/Rattle-Fang.git",
-    commit = "f4a8a45a70974bd6ada4189917d6c2d03d83d159",
+    commit = "eb3c017963684453df0273cc1ec884357ebb72ba",
     strip_prefix = "packages/fang-postgres",
 )

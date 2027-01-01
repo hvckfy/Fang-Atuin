@@ -227,7 +227,7 @@ repeat the session lookup under the lock and skip BEGIN. The strict writer
 still applies local settings and resets the lease. The optional scoped
 writer checks the dedicated role defaults.
 
-With Fang v0.2.1 the audited writer uses `settle_transaction_with_read`.
+With Fang v0.3.0 the audited writer uses `settle_transaction_with_read`.
 It sends BEGIN and the registered check together. The default strict
 writer sends them separately because its first SELECT changes local
 settings. Both receive one owned result row and validate its columns,
@@ -319,7 +319,9 @@ also removes and restores the role settings of the scoped writer.
 
 ## Shared package comparison
 
-The [dedicated Debian results and raw samples](../benchmarks/stage3-shared/README.md) apply to 0.0.2. The v0.2.1 dependency update has no benchmark results yet.
+The [dedicated Debian results and raw samples](../benchmarks/stage3-shared/README.md) apply to 0.0.2. The v0.3.0 dependency update has no benchmark results yet.
+
+The current service uses `JobContext::queue_time()` for the queue trace. It measures from submission, including admission lock contention, until the executor takes the job. The next interval starts after the queue trace is written. Earlier traces timed the caller and handler directly, so their stage boundaries differ. Keep tracing off for throughput comparisons.
 
 The dedicated [repeat launcher](../fixtures/upstream-client-reference/repeat.py)
 uses the same disposable database and the unchanged Atuin 18.29.0 client as

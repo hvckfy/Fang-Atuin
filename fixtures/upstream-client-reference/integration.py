@@ -90,7 +90,7 @@ def process(stock, port, scoped=True, *, trace_file=None):
                     proc.wait()
 
 
-def call(port, method, path, status, token=None, data=None):
+def call(port, method, path, status, token=None, data=None, *, check_session=False):
     headers = {"Content-Type": "application/json", "Atuin-Version": ref.VERSION}
     if token:
         headers["Authorization"] = "Token " + token
@@ -101,7 +101,14 @@ def call(port, method, path, status, token=None, data=None):
         payload = response.read(ref.LIMIT + 1)
         need(response.status == status and len(payload) <= ref.LIMIT,
              f"{method} {path} expected {status}, received {response.status}")
-        return json.loads(payload) if payload else None
+        result = json.loads(payload) if payload else None
+        if check_session:
+            # Candidate only. Never include a token in the diagnostic.
+            session = result.get("session") if isinstance(result, dict) else None
+            need(isinstance(session, str) and len(session) == 32 and session.isascii()
+                 and payload == b'{"session":"' + session.encode("ascii") + b'","auth":"cli"}',
+                 "unexpected CLI session envelope")
+        return result
 
 
 def backends():
@@ -142,7 +149,7 @@ def lifecycle(port, source):
     new = secrets.token_hex(24)
     credentials = dict(username=user, password=password)
     def login():
-        return call(port, "POST", "/login", 200, data=credentials)["session"]
+        return call(port, "POST", "/login", 200, data=credentials, check_session=True)["session"]
     page = f"/api/v0/record/next?host={source[0]['host']['id']}&tag=history&start=0&count=100"
     def refused(token):
         before, sessions = ref.pg_state(CID), backends()
@@ -159,13 +166,14 @@ def lifecycle(port, source):
         call(port, "POST", "/register", 400, data=dict(credentials, username="unused", email=taken_email))
         need(ref.pg_state(CID) == before, "a refused session changed the store")
         need(sessions and backends() == sessions, "a refusal replaced a healthy database session")
-    a = call(port, "POST", "/register", 200, data=dict(credentials, email="d@example.invalid"))["session"]
+    a = call(port, "POST", "/register", 200, data=dict(credentials, email="d@example.invalid"),
+             check_session=True)["session"]
     b = login()
     need(a != b, "login reused a token")
     call(port, "POST", "/login", 401, data=dict(credentials, password=new))
     call(port, "GET", "/api/v0/me", 400)
-    call(port, "GET", "/api/v0/me", 200, a)
-    call(port, "POST", "/logout", 200, a)
+    need(call(port, "GET", "/api/v0/me", 200, a) == {"username": user}, "wrong account identity")
+    need(call(port, "POST", "/logout", 200, a) == {}, "unexpected logout response")
     refused(a)
     c = login()
     call(port, "PATCH", "/account/password", 200, b, dict(current_password=password, new_password=new))

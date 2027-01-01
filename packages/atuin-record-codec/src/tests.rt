@@ -127,7 +127,8 @@ fn duplicate_alias_missing_wrong_type_and_malformed_reject() {
 fn unsafe_signed_bigint_and_non_integer_spellings_reject() {
     reject(b"9007199254740993",b"9223372036854775808",Error::Field(Field::Index,Kind::Range));
     reject(b"9007199254740993",b"18446744073709551615",Error::Field(Field::Index,Kind::Range));
-    for n in [b"-1".as_slice(),b"-0".as_slice(),b"1.0".as_slice(),b"1e3".as_slice(),b"\"1\"".as_slice()] {
+    for n in [b"-1".as_slice(),b"-0".as_slice(),b"-9223372036854775809".as_slice(),
+        b"1.0".as_slice(),b"1e3".as_slice(),b"1E+3".as_slice(),b"\"1\"".as_slice(),b"null".as_slice()] {
         reject(b"9007199254740993",n,Error::Field(Field::Index,Kind::WrongType));
     }
     reject(b"9223372036854775807",b"9223372036854775808",Error::Field(Field::Timestamp,Kind::Range));

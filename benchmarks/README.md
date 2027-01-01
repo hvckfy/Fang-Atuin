@@ -8,12 +8,36 @@
 | [First hosted comparison](stage3-52232371509/README.md) | GitHub-hosted runner, development build of 9710a5e | Lower throughput than Atuin on every load |
 
 The sync comparisons use the [workload and method of stage 3](../docs/STAGE3.md#stage-3-measurement).
+Each row covers the application and dependency revisions named in its
+report. The current [Fang v0.3.0 integration](https://github.com/hvckfy/Rattle-Fang/commit/eb3c017963684453df0273cc1ec884357ebb72ba)
+still needs its own measurements.
 
 ## Health benchmark calibration
 
 Only `GET /healthz` is comparable at the initial stage. Both processes return identical JSON/media type and Atuin protocol headers over HTTP/1.1. The original Atuin server must initialize a disposable SQLite database, whereas the health-only mode of the candidate opens no database. Health requests themselves do not access the database. Therefore process RSS includes different initialized functionality; it is **not** a production application or sync benchmark and must not be used to claim lower complete-service memory.
 
-The [milestone-only workflow](../.github/workflows/health-benchmark.yml) runs only on explicit dispatch or when the maintainer deliberately adds the dedicated stage-1 label to the trusted #9 project branch. Ordinary opened/synchronized PRs and pushes never start it. Ordinary PR and push CI run proof/tests without benchmarking. It pins the official upstream Linux AMD64 v18.29.0 server archive and verifies its SHA-256; it is an approved CI-only comparison artifact. The [Fang benchmark client at the exact dependency revision](https://github.com/hvckfy/Rattle-Fang/blob/c5d498fbbc7fc35e201fe0165bd4201da0b2f571/benchmarks/client/main.go), distributed under its [Apache-2.0 license](https://github.com/hvckfy/Rattle-Fang/blob/c5d498fbbc7fc35e201fe0165bd4201da0b2f571/LICENSE), is adapted mechanically at reviewed source anchors to use the actual health endpoint, validate its media/body/protocol headers, and retain client CPU reporting for closed-loop runs. No load-generator retry, reused_connection mismatch or partial response is accepted. No original server or Go dependency enters the normal Fang-Atuin build.
+The [calibration workflow](../.github/workflows/health-benchmark.yml) runs
+on manual dispatch or when a maintainer adds `benchmark-stage-1` to a
+same-repository PR from `feat/9-health-calibration`. It verifies the SHA-256
+of the official Atuin v18.29.0 Linux AMD64 server archive before use.
+
+### Why the load generator has a separate pin
+
+Fang v0.3.0 ships a C client. The stage 1 calibration uses the original
+[Go client at `3ff181b7`](https://github.com/hvckfy/Rattle-Fang/blob/3ff181b7f5d45a7ae5ef292235bf886aa212ddbc/benchmarks/client/main.go)
+under its [Apache-2.0 license](https://github.com/hvckfy/Rattle-Fang/blob/3ff181b7f5d45a7ae5ef292235bf886aa212ddbc/LICENSE)
+to keep the workload and accounting comparable. Both the calibration
+workflow and [ordinary CI](../.github/workflows/ci.yml) check the same
+commit and source blob `a0fc8c67dcab416418a1ce19943afc6daf92fc6c`.
+
+[The adapter](prepare_client.py) changes only the reviewed source locations
+for the health endpoint, media type, body, protocol headers and closed-loop
+CPU reporting. A retry, unexpected connection reuse or partial response
+invalidates the sample. Ordinary CI checks the adapter and accounting
+without generating traffic. The server build has no dependency on Go
+or the upstream Atuin binary.
+
+### Workload and measurements
 
 Two server and two client vCPUs are pinned for both processes; Tokio worker count is two, Fang worker count is two. Record the observed upstream listener Send-Q and configure Fang's candidate queue to the same effective size (fail if equality cannot be verified). Use 1,16,64 closed-loop clients with 1 or 64 requests per TCP connection and an independent 2,000 req/s fixed-rate calibration at 16 clients. Each cell has three repeats with deterministic shuffled order and alternating framework order. Warm-up is excluded from throughput and CPU delta. Latency includes new connection setup when applicable.
 
