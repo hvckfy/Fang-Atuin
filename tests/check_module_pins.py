@@ -3,8 +3,8 @@ import ast
 from pathlib import Path
 import subprocess
 
-FANG = "f4a8a45a70974bd6ada4189917d6c2d03d83d159"
-FANG_VERSION = "0.2.1"
+FANG = "eb3c017963684453df0273cc1ec884357ebb72ba"
+FANG_VERSION = "0.3.0"
 RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 
 

@@ -265,19 +265,26 @@ pub fn session_status<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,diges
 
 fn status_rows<T:Transport+Send+'static>(db:&mut SessionLease<'_,T>,digest:&[u8],
     timeout:ScopedReadTimeout)->Result<Vec<SeriesTail>,Error> {
-    let result=db.query_with_timeout(SESSION_STATUS_SQL,&[Parameter::Bytes(digest),
-        Parameter::I64((MAX_SERIES+1) as i64)],timeout.duration).map_err(|_|Error::Backend)?;
+    let mut points=Vec::new();
+    let mut owner=None;
+    let mut received=0;
+    let mut status=Ok(());
+    // Keep counting after a refused row. The terminal state, command count
+    // and series limit must be checked before publishing any observations.
+    let params=[Parameter::Bytes(digest),Parameter::I64((MAX_SERIES+1) as i64)];
+    let result=db.query_each(SESSION_STATUS_SQL,&params,timeout.duration,|_,fields|{
+        received+=1;
+        if status.is_ok() && policy::series_count(received) {
+            status=rows::borrow_tail(&mut points,&mut owner,fields);
+        }
+        Ok(())
+    }).map_err(|_|Error::Backend)?;
     if db.transaction_status()!=Some(TransactionStatus::Idle) {return Err(Error::Finish);}
-    let mut tag=b"SELECT ".to_vec();
-    tag.extend_from_slice(result.rows.len().to_string().as_bytes());
-    if result.command!=tag {return Err(Error::RowShape);}
-    // Every row must name the account of the first one.
-    let owner=match result.rows.first().and_then(|row|row.first()) {
-        Some(Field::I64(id))=>Some(*id),
-        Some(_)=>return Err(Error::RowShape),
-        None=>None,
-    };
-    rows::tails(result,owner.unwrap_or(0))
+    if !result.rows.is_empty() {return Err(Error::RowShape);}
+    rows::select_count(&result,received)?;
+    rows::status_metadata(&result,received)?;
+    status?;
+    rows::unique_tails(points)
 }
 
 struct PageOutput {
@@ -310,9 +317,7 @@ impl PageOutput {
         if !result.rows.is_empty() {return Err(shape);}
         rows::columns(&result.columns,&[(b"client_id",2950),(b"idx",20),(b"timestamp",20),
             (b"version",25),(b"data",25),(b"cek",25)]).map_err(JsonPageError::Read)?;
-        let mut expected=b"SELECT ".to_vec();
-        expected.extend_from_slice(self.received.to_string().as_bytes());
-        if result.command!=expected {return Err(shape);}
+        rows::select_count(result,self.received).map_err(JsonPageError::Read)?;
         self.writer.ok_or(shape)?.finish().map_err(JsonPageError::Encode)
     }
 }

@@ -15,12 +15,12 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-PROVIDER_COMMIT = "f4a8a45a70974bd6ada4189917d6c2d03d83d159"
-PROVIDER_TREE = "d4d06bdb2ceddf139752ebc5270a5e78d574d4af"
-CODEC_COMMIT = "f4a8a45a70974bd6ada4189917d6c2d03d83d159"
-CODEC_TREE = "d4d06bdb2ceddf139752ebc5270a5e78d574d4af"
-MODULES = {"fang-postgres":35,"fang-postgres-secure":10,"fang-tls-openssl":14,
-           "fang-openssl-backend":38,"fang-password":33,"fang-crypto":30,"fang-api-auth":23}
+PROVIDER_COMMIT = "eb3c017963684453df0273cc1ec884357ebb72ba"
+PROVIDER_TREE = "e1e1fdfbd4839f946da62ddcaec0e1b108489432"
+CODEC_COMMIT = "eb3c017963684453df0273cc1ec884357ebb72ba"
+CODEC_TREE = "e1e1fdfbd4839f946da62ddcaec0e1b108489432"
+MODULES = {"fang-postgres":35,"fang-postgres-secure":10,"fang-tls-openssl":15,
+           "fang-openssl-backend":40,"fang-password":33,"fang-crypto":30,"fang-api-auth":23}
 STANDARDS = {"core":1371,"os":74,"access":10,"global":6,"alloc":149,"heap":182,"std":879}
 
 
@@ -241,8 +241,8 @@ def actual(output_base, reference, codec_reference, workspace, rattle, head, evi
     require(re.fullmatch(r"[0-9a-f]{40}",head) is not None,"wrong expected head")
     require(git(workspace,"rev-parse","HEAD").decode("ascii").strip()==head,"wrong workspace head")
     source,proof=load_pins()
-    providers=manifest(source["provider"]["files"],183)
-    codec_root=manifest(source["codec_root"]["files"],109)
+    providers=manifest(source["provider"]["files"],186)
+    codec_root=manifest(source["codec_root"]["files"],116)
     codec_local=manifest(source["codec_local"],15)
     git_head(reference,PROVIDER_COMMIT,PROVIDER_TREE)
     git_head(codec_reference,CODEC_COMMIT,CODEC_TREE)

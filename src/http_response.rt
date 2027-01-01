@@ -5,9 +5,8 @@
 
 use fang::{App, ApplicationError, ContextLayer, ErrorClass, ErrorHandlers, Request,
     RequestValues, Response};
-use crate::REFERENCE_VERSION;
+use crate::RESPONSE_HEADERS;
 
-const CLACKS: &[u8] = b"GNU Terry Pratchett, Kris Nova";
 const FALLBACK_BODY: &[u8] = b"404 not found";
 const FALLBACK_MEDIA: &[u8] = b"text/plain; charset=utf-8";
 
@@ -16,10 +15,10 @@ const FALLBACK_MEDIA: &[u8] = b"text/plain; charset=utf-8";
 // The outer caller discards the edited draft on failure: a matched post
 // returns an error, and a stock error/miss policy declines its own copy.
 fn outer(response: &mut Response) -> Result<(), ApplicationError> {
-    response.add_header(b"Atuin-Version", REFERENCE_VERSION)
-        .map_err(|_| ApplicationError::Internal)?;
-    response.add_header(b"X-Clacks-Overhead", CLACKS)
-        .map_err(|_| ApplicationError::Internal)
+    for &(name, value) in RESPONSE_HEADERS {
+        response.add_header(name, value).map_err(|_| ApplicationError::Internal)?;
+    }
+    Ok(())
 }
 
 fn matched(_: &Request, _: &mut RequestValues, response: &mut Response)

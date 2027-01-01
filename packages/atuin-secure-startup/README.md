@@ -22,7 +22,7 @@ Configuration is explicit. No connection is opened if the initial settings or sc
 
 ### Password files
 
-Both roles use the same [Fang private file reader](https://github.com/hvckfy/Rattle-Fang/blob/f4a8a45a70974bd6ada4189917d6c2d03d83d159/packages/fang-secrets/README.md#linux-file-policy). Provision a separate regular file for each role under trusted, stable parent directories. The effective service UID must own the file. It must have a single hard link and mode `0400` or `0600`. Symbolic links in any path component are refused. Linux `openat2` and access to a trusted `/proc/self/fd` are required. If either is unavailable, startup fails.
+Both roles use the same [Fang private file reader](https://github.com/hvckfy/Rattle-Fang/blob/eb3c017963684453df0273cc1ec884357ebb72ba/packages/fang-secrets/README.md#linux-file-policy). Provision a separate regular file for each role under trusted, stable parent directories. The effective service UID must own the file. It must have a single hard link and mode `0400` or `0600`. Symbolic links in any path component are refused. Linux `openat2` and access to a trusted `/proc/self/fd` are required. If either is unavailable, startup fails.
 
 Supply 1–1024 printable ASCII bytes. The loader preserves every byte, so a trailing newline causes the secure PostgreSQL configuration to reject the password. The caller checks the returned length and reserves one overflow byte within the 1025-byte budget. The loader checks file identity, size and metadata during the read. Keep files immutable while starting the service.
 
@@ -34,7 +34,7 @@ One explicit `Config` and dedicated `Session<SecureTransport>` are established w
 
 The original authenticated no-pool startup remains the default when all three pool variables are absent; partial configuration, zero, noncanonical or greater-than-100 capacities are errors, never silently clamped or downgraded. The explicit local cap matches the original Atuin PostgreSQL setting, not a new Fang default; merged [Fang #504](https://github.com/hvckfy/Rattle-Fang/pull/504) retains its original 1–32 constructors and adds the 1–128 opt-in constructor. This root uses `pool_extended` only with the explicit 1–100 profile. Construction is lazy: one real verified checkout and fixed catalog identity/role/TLS probe before listener admission, acknowledged `DISCARD ALL` release back to Idle, no eager 100 connections. Budget actual server slots, file descriptors, per-connection memory and concurrent application demand separately.
 
-After the owner passes final-schema admission, the retained connector owns only the separate service-role credential. Provision a distinct login and private password file. The [service pool](src/service_pool.rt) requests [Fang v0.2.1 readiness](https://github.com/hvckfy/Rattle-Fang/blob/f4a8a45a70974bd6ada4189917d6c2d03d83d159/packages/fang-postgres-secure/src/readiness.rt) with the configured database, the service login as both session and effective role, `TlsEvidence::Required` and `with_dedicated_login(owner)`.
+After the owner passes final-schema admission, the retained connector owns only the separate service-role credential. Provision a distinct login and private password file. The [service pool](src/service_pool.rt) requests [Fang v0.3.0 readiness](https://github.com/hvckfy/Rattle-Fang/blob/eb3c017963684453df0273cc1ec884357ebb72ba/packages/fang-postgres-secure/src/readiness.rt) with the configured database, the service login as both session and effective role, `TlsEvidence::Required` and `with_dedicated_login(owner)`.
 
 Fang checks the exact command tag, seven column names and types, one row, a positive backend PID, database and role identities, database owner, TLS evidence and Idle state. A dedicated login must have no elevated flags or direct role memberships. The query qualifies the catalogue objects and comparison operators with `pg_catalog` and reads no account or record rows. It does not audit object grants or security-definer functions.
 
@@ -46,7 +46,7 @@ Keep maintenance exclusion in effect throughout `run`. The admitted object owns 
 
 ## Optional dependency graph
 
-The [module](MODULE.bazel) pins Fang v0.2.1 and its optional packages to `f4a8a45a70974bd6ada4189917d6c2d03d83d159`. The isolated OpenSSL and system-provider profiles share the same service code. The only additional foreign import is the pinned private file reader `fang_secrets::ffi::fang_secret_read_private`. The [build targets](BUILD.bazel) grant that exact selector and the existing `fang_tls_openssl::ffi::*` selector. The [verdict checker](fixtures/check_verdict.py) requires exactly the reader and the ten TLS adapter symbols for each image.
+The [module](MODULE.bazel) pins Fang v0.3.0 and its optional packages to `eb3c017963684453df0273cc1ec884357ebb72ba`. The isolated OpenSSL and system-provider profiles share the same service code. The only additional foreign import is the pinned private file reader `fang_secrets::ffi::fang_secret_read_private`. The [build targets](BUILD.bazel) grant that exact selector and the existing `fang_tls_openssl::ffi::*` selector. The [verdict checker](fixtures/check_verdict.py) requires exactly the reader and the ten TLS adapter symbols for each image.
 
 ## Hosted acceptance and verified evidence
 

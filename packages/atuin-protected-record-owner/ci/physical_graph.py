@@ -12,7 +12,7 @@ PIN = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 COMPILER = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 RATTLE = "external/rattle+/"
 CALLS = "external/rattle++call_table+call_table/src/"
-FANG_PIN="f4a8a45a70974bd6ada4189917d6c2d03d83d159"
+FANG_PIN="eb3c017963684453df0273cc1ec884357ebb72ba"
 LOCAL = "external/atuin_record_codec+/"
 FANG_ROLES={"fang":"",**{x:"packages/"+x.replace("_","-")+"/" for x in (
     "fang_uuid","fang_api_auth","fang_crypto","fang_session","fang_session_store","fang_postgres",
@@ -203,7 +203,7 @@ def generated_calls(upstream):
 def fang_source(root):
     require(root==root.resolve(strict=True) and root.is_dir() and
             git(root,"rev-parse","HEAD")==(FANG_PIN+"\n").encode() and
-            git(root,"rev-parse","HEAD^{tree}")==b"d4d06bdb2ceddf139752ebc5270a5e78d574d4af\n" and
+            git(root,"rev-parse","HEAD^{tree}")==b"e1e1fdfbd4839f946da62ddcaec0e1b108489432\n" and
             git(root,"diff","--exit-code","HEAD","--")==b"","wrong exact clean Fang pin")
     return root,tree(root,FANG_PIN,directories=True)
 

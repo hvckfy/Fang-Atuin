@@ -7,78 +7,26 @@ use std::io;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration,Instant};
 
-fn positive_number(value: &[u8], maximum: u32, invalid: &'static str,
-    range: &'static str) -> io::Result<u32> {
-    if value.is_empty() || value.len() > 5 || (value.len() > 1 && value[0] == b'0') {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, invalid));
-    }
-    let mut result = 0u32;
-    // At most five decimal digits, so each intermediate result is <= 99,999.
-    // Read the original bytes and report only fixed field error categories.
-    for &byte in value {
-        if !byte.is_ascii_digit() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, invalid));
-        }
-        result = result * 10 + (byte - b'0') as u32;
-    }
-    if result == 0 || result > maximum {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, range));
-    }
-    Ok(result)
-}
-
-// Collect at most six raw slices: start, two option/value pairs, and one
-// extra token that necessarily makes this grammar invalid. Non-start argv
-// stays on the historical path. The validated port never changes the host.
-fn explicit_start_port(host: &[u8], env_port: &[u8]) -> io::Result<Option<u32>> {
+fn main() -> io::Result<()> {
+    // One bounded argv pass for presentation and listener configuration.
+    // The sixth token always disqualifies start, even with more input.
     let mut args = std::env::args();
     let _ = args.next_bytes();
-    let Some(command) = args.next_bytes() else { return Ok(None); };
-    if command != b"start" { return Ok(None); }
     let mut roster: [&[u8]; 6] = [b"".as_slice(); 6];
-    roster[0] = command;
-    let mut count = 1usize;
+    let mut count = 0usize;
     while count < roster.len() {
         let Some(value) = args.next_bytes() else { break; };
         roster[count] = value;
         count += 1;
     }
-    fang_atuin_core::listener_config::start_override(host, env_port, &roster[..count])
-        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))
-}
-
-fn main() -> io::Result<()> {
-    // Only the exact top-level presentation flags and start-help pair
-    // return before the existing entry point. Other argv is unchanged.
-    {
-        let mut args = std::env::args();
-        let _ = args.next_bytes();
-        if let Some(first) = args.next_bytes() {
-            let output = if let Some(second) = args.next_bytes() {
-                if args.next_bytes().is_none() {
-                    fang_atuin_core::cli_presentation::render_args(&[first, second])
-                } else { None }
-            } else {
-                fang_atuin_core::cli_presentation::render_args(&[first])
-            };
-            if let Some(output) = output {
-                return io::write_all(1, &output);
-            }
-        }
+    let argv = &roster[..count];
+    if let Some(output) = fang_atuin_core::cli_presentation::render_args(argv) {
+        return io::write_all(1, &output);
     }
-    // The service remains loopback only. These are small
-    // non-secret environment subsets of the upstream host/port settings, not
-    // general server.toml, CLI, TLS, or database configuration.
     let host = std::env::var_bytes(b"ATUIN_HOST").unwrap_or(b"");
-    if !host.is_empty() && host != b"127.0.0.1" {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsupported listen host"));
-    }
-    let port = std::env::var_bytes(b"ATUIN_PORT").unwrap_or(b"");
-    let env_port = port;
-    let port = if port.is_empty() { 8888 } else {
-        positive_number(port, 65535, "invalid listen port", "listen port out of range")?
-    };
-    let port = explicit_start_port(host, env_port)?.unwrap_or(port);
+    let env_port = std::env::var_bytes(b"ATUIN_PORT").unwrap_or(b"");
+    let port = fang_atuin_core::listener_config::listener_port(host, env_port, argv)
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
     let address = format!("127.0.0.1:{}", port);
 
     // Read the original bytes so invalid UTF-8 cannot fall back to root.
@@ -127,8 +75,11 @@ use fang_workers::{Executor,ExecutorConfig,Submitter};
 use std::sync::{Arc,Mutex};
 use std::thread;
 
-const MAX:usize=1048576;
-const WAIT:Duration=Duration::from_secs(5);
+const MAX:usize=atuin_record_codec::MAX_PROFILE_DOCUMENT_BYTES;
+const PAGE_SIZE:usize=atuin_record_codec::MAX_NEXT_PAGE_RECORDS;
+const SMALL_REPLY:usize=4096;
+const WAIT_MS:u64=5000;
+const WAIT:Duration=Duration::from_millis(WAIT_MS);
 // The previous retry loop requested up to 59 sleeps of 100 microseconds.
 const ADMISSION_WAIT:Duration=Duration::from_micros(5_900);
 const MAX_QUEUED:usize=32;
@@ -143,6 +94,9 @@ fn secret(path:&str,size:usize)->io::Result<Secret>{
 #[derive(Clone,Copy)]
 enum Route { Health,Caps,User,Register,Login,Me,Logout,Change,Delete,Index,Next,Upload,Reset }
 // Timing is opt-in. Never include request data, account or session IDs.
+fn trace_enabled()->bool{
+    std::env::var_bytes(b"FANG_ATUIN_TRACE_STAGES")==Some(b"1".as_slice())
+}
 struct Stages(Option<Instant>);
 impl Stages {
     fn mark(&mut self,label:&'static str) {
@@ -218,8 +172,9 @@ impl Service {
 
 fn headers(sender:&mut CompletionSender,status:Status,json:bool)->Result<(),ApplicationError>{
     if !sender.set_status(status){return Err(ApplicationError::Internal);}
-    sender.add_header(b"Atuin-Version",fang_atuin_core::REFERENCE_VERSION).map_err(|_|ApplicationError::Internal)?;
-    sender.add_header(b"X-Clacks-Overhead",b"GNU Terry Pratchett, Kris Nova").map_err(|_|ApplicationError::Internal)?;
+    for &(name,value) in fang_atuin_core::RESPONSE_HEADERS {
+        sender.add_header(name,value).map_err(|_|ApplicationError::Internal)?;
+    }
     if json {sender.content_type(b"application/json").map_err(|_|ApplicationError::Internal)?;}
     Ok(())
 }
@@ -231,19 +186,19 @@ fn send(mut sender:CompletionSender,status:Status,body:&[u8])->Result<(),Applica
 }
 
 // CompletionSender copies these bytes. Wipe the original even on refusal.
-fn send_copy(sender:CompletionSender,mut body:Vec<u8>)->Result<(),ApplicationError>{
-    let result=send(sender,Status::Ok,&body);
+fn send_copy(sender:CompletionSender,status:Status,mut body:Vec<u8>)->Result<(),ApplicationError>{
+    let result=send(sender,status,&body);
     cleanse(body.as_mut_slice());
     result
 }
 
-// Only encrypted pages and indexes use the 1 MiB route cap. The Vec may
-// have grown past the cap during escaping even if its length still fits.
-fn send_page(mut sender:CompletionSender,body:Vec<u8>)->Result<(),ApplicationError>{
-    if body.capacity()>MAX {
-        return send_copy(sender,body);
+// Move public error bodies and encrypted pages directly into the draft.
+// Escaping can grow capacity beyond the cap even if the body still fits.
+fn send_owned(mut sender:CompletionSender,status:Status,body:Vec<u8>,cap:usize)->Result<(),ApplicationError>{
+    if body.capacity()>cap {
+        return send_copy(sender,status,body);
     }
-    headers(&mut sender,Status::Ok,true)?;
+    headers(&mut sender,status,true)?;
     if !sender.set_body_owned(body){return Err(ApplicationError::Internal);}
     sender.publish().map(|_|()).map_err(|_|ApplicationError::Internal)
 }
@@ -252,17 +207,20 @@ fn refuse(sender:CompletionSender,reason:Reason)->Result<(),ApplicationError>{
         400=>Status::BadRequest,401=>Status::Unauthorized,403=>Status::Forbidden,
         404=>Status::NotFound,_=>Status::InternalServerError,
     };
-    send(sender,status,&reason.body().map_err(|_|ApplicationError::Internal)?)
+    send_owned(sender,status,reason.body().map_err(|_|ApplicationError::Internal)?,SMALL_REPLY)
 }
 
-fn worker(service:&Service,mut job:Job){
+fn worker(service:&Service,mut job:Job,queued:Duration){
     if job.sender.is_cancelled(){return;}
-    job.stages.mark("queue");
+    if service.trace {
+        println!("sync queue us={}",queued.as_micros());
+        job.stages=Stages(Instant::try_now().ok());
+    }
     match account::handle(service,&mut job){
         Ok(data) if matches!(job.route,Route::Next|Route::Index)=>{
-            let _=send_page(job.sender,data);
+            let _=send_owned(job.sender,Status::Ok,data,MAX);
         }
-        Ok(data)=>{let _=send_copy(job.sender,data);}
+        Ok(data)=>{let _=send_copy(job.sender,Status::Ok,data);}
         Err(reason)=>{let _=refuse(job.sender,reason);}
     }
 }
@@ -288,7 +246,7 @@ fn dispatch(service:&Service,queue:&Submitter<Pending>,route:Route,req:&Request,
     match route{
         Route::User=>{
             let name=req.param(b"name").ok_or(ApplicationError::BadRequest)?;
-            if name.len()>128{return refuse(job.sender,Reason::UserNotFound);}
+            if name.len()>atuin_auth_codec::MAX_LOOKUP_USERNAME_BYTES{return refuse(job.sender,Reason::UserNotFound);}
             job.copy_body(name)?;
         }
         Route::Register|Route::Login|Route::Change|Route::Delete=>{
@@ -305,7 +263,7 @@ fn dispatch(service:&Service,queue:&Submitter<Pending>,route:Route,req:&Request,
             job.copy_body(req.body())?;
         }
         Route::Next=>{
-            let limit=atuin_record_codec::NextPageLimit::new(100).map_err(|_|ApplicationError::Internal)?;
+            let limit=atuin_record_codec::NextPageLimit::new(PAGE_SIZE).map_err(|_|ApplicationError::Internal)?;
             match atuin_record_codec::extract_next_query(req,limit){
                 Ok(page)=>job.page=Some(page),
                 Err(_)=>return send(job.sender,Status::BadRequest,b"{}"),
@@ -313,7 +271,7 @@ fn dispatch(service:&Service,queue:&Submitter<Pending>,route:Route,req:&Request,
         }
         Route::Upload=>{
             let limit=atuin_record_codec::RecordDocumentLimit::new(MAX).map_err(|_|ApplicationError::Internal)?;
-            let limits=atuin_record_http_response::UploadLimits::new(100,limit).map_err(|_|ApplicationError::Internal)?;
+            let limits=atuin_record_http_response::UploadLimits::new(PAGE_SIZE,limit).map_err(|_|ApplicationError::Internal)?;
             match atuin_record_http_response::extract_upload(req,&atuin_record_codec::FangUuidCodec,limits){
                 Ok(rows)=>job.records=Some(rows),
                 Err(_)=>return send(job.sender,Status::BadRequest,b"{}"),
@@ -321,7 +279,6 @@ fn dispatch(service:&Service,queue:&Submitter<Pending>,route:Route,req:&Request,
         }
         _=>()
     }
-    if service.trace {job.stages=Stages(Some(Instant::now()));}
     // Only a busy lock can spend ADMISSION_WAIT, which counts towards WAIT.
     // Refusal returns the original sender for one terminal response.
     match queue.submit_within(Pending(Some(job)),1,WAIT,ADMISSION_WAIT,Pending::disconnected){
@@ -339,7 +296,8 @@ fn required(name:&[u8],limit:usize)->io::Result<&'static str>{
 fn worker_count(name:&[u8],default:usize,maximum:u32)->io::Result<usize>{
     match std::env::var_bytes(name){
         None=>Ok(default),
-        Some(value)=>Ok(positive_number(value,maximum,"invalid worker count","worker count out of range")? as usize),
+        Some(value)=>fang_atuin_core::listener_config::worker_count(value,maximum)
+            .map_err(|message|io::Error::new(io::ErrorKind::InvalidInput,message)),
     }
 }
 
@@ -394,7 +352,7 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     let cpus=thread::available_parallelism().map(|n|n.get()).unwrap_or(4);
     let workers=worker_count(b"FANG_ATUIN_HTTP_WORKERS",cpus.min(4),4)?;
     let handlers=worker_count(b"FANG_ATUIN_SYNC_WORKERS",8,8)?;
-    let trace=std::env::var_bytes(b"FANG_ATUIN_TRACE_STAGES")==Some(b"1".as_slice());
+    let trace=trace_enabled();
     if trace {println!("sync cpus={} workers={} handlers={}",cpus,workers,handlers);}
     let service=Arc::new(Service{pool,key,locks,trace,scoped,
         passwords:PasswordGate::new(8,8*fang_password::MEMORY_KIB).map_err(|_|invalid())?});
@@ -405,7 +363,7 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
         // WAIT bounds queue admission. Once running, the HTTP completion
         // and the database operation keep their own cancellation budgets.
         if context.is_cancelled(){return;}
-        if let Some(job)=pending.0.take(){worker(&state,job);}
+        if let Some(job)=pending.0.take(){worker(&state,job,context.queue_time());}
     }).map_err(|_|io::Error::new(io::ErrorKind::Other,"sync worker startup failed"))?;
     let mut routes=RouterBuilder::new(&[]);
     let patterns:[(&[u8],&[u8],Route);13]=[
@@ -420,7 +378,7 @@ fn serve(address:&str,dir:&str)->io::Result<()>{
     for &(method,path,route) in &patterns{
         let state=service.clone();
         let queue=executor.submitter();
-        let limit=if matches!(route,Route::Index|Route::Next){MAX}else{4096};
+        let limit=if matches!(route,Route::Index|Route::Next){MAX}else{SMALL_REPLY};
         routes.add_pattern_with_completion(method,path,limit,move |request,_,sender|
             dispatch(&state,&queue,route,request,sender),&[]).map_err(|_|invalid())?;
     }

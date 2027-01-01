@@ -881,8 +881,8 @@ def main():
         result.update(phase=phase,head_sha=head,base_sha=None if base=="-" else base,provider=mode,
                       raw_graph_sha256=hashlib.sha256(raw).hexdigest(),
                       rattle_commit="3237c1496bb7566637d2bacf51c67d8c984d4e56",
-                      provider_commit="f4a8a45a70974bd6ada4189917d6c2d03d83d159",
-                      root_codec_commit="f4a8a45a70974bd6ada4189917d6c2d03d83d159")
+                      provider_commit="eb3c017963684453df0273cc1ec884357ebb72ba",
+                      root_codec_commit="eb3c017963684453df0273cc1ec884357ebb72ba")
         Path(report_path).write_text(json.dumps(result,sort_keys=True,indent=2)+"\n",encoding="ascii")
         print("Exact conditional proof graph "+phase+" verified; scoped roles "+str(result["role_count"]),flush=True)
     except AssertionError as exc:

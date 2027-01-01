@@ -46,7 +46,7 @@ fn prepare(scope:pg::WriteScope,records:Vec<codec::Record>,cancelled:&AtomicBool
 // authorization nor the account lock.
 pub(super) fn read(db:&mut Db<'_>,job:&Job)->Result<Vec<u8>,Reason>{
     let error=Reason::DatabaseError;
-    let rt=pg::ScopedReadTimeout::from_millis(5000).ok_or(error)?;
+    let rt=pg::ScopedReadTimeout::from_millis(WAIT_MS).ok_or(error)?;
     let result=if matches!(job.route,Route::Index){
         match pg::session_status(db,job.digest()?,rt).map_err(|_|error)?{
             Some(rows)=>{
@@ -61,7 +61,7 @@ pub(super) fn read(db:&mut Db<'_>,job:&Job)->Result<Vec<u8>,Reason>{
         }
     }else{
         let q=job.page.as_ref().ok_or(error)?;
-        let profile=pg::JsonPageProfile::new(100,MAX).map_err(|_|error)?;
+        let profile=pg::JsonPageProfile::new(PAGE_SIZE,MAX).map_err(|_|error)?;
         pg::session_page(db,job.digest()?,q.host(),q.tag(),q.start(),q.count(),profile,rt).map_err(|_|error)?
     };
     result.ok_or(Reason::SessionNotFound)
@@ -89,7 +89,7 @@ pub(super) fn handle(db:Db<'_>,user:i64,job:&mut Job,scoped:bool)->account::Repl
 fn write(db:Db<'_>,user:i64,job:&mut Job,scoped:bool,stats:&mut Option<SessionStats>)
     ->Result<Vec<u8>,Reason>{
     let error=Reason::DatabaseError;
-    let wt=pg::ScopedWriteTimeout::from_millis(5000).ok_or(error)?;
+    let wt=pg::ScopedWriteTimeout::from_millis(WAIT_MS).ok_or(error)?;
     let cancelled=AtomicBool::new(job.sender.is_cancelled());
     match job.route{
         Route::Reset=>{
@@ -103,9 +103,8 @@ fn write(db:Db<'_>,user:i64,job:&mut Job,scoped:bool,stats:&mut Option<SessionSt
             let records=job.records.take().ok_or(error)?;
             let batch=prepare(scope,records,&cancelled)?;
             if job.sender.is_cancelled(){return Err(error);}
-            // As in scoped_upload_response, reserve the fixed success response
-            // before mutation. Nothing after an acknowledged commit can retry.
-            let _response=fang::Response::new(Status::Ok,Vec::new()).ok_or(error)?;
+            // The route already owns its CompletionSender. Only finish()
+            // can authorize an empty success after the driver confirms COMMIT.
             job.stages.mark("prepare");
             let digest=job.digest.as_ref().ok_or(error)?.bytes();
             let stages=&mut job.stages;

@@ -430,6 +430,10 @@ fn exact_metadata_and_payload_witness_no_count_or_byte_mismatch() {
 // Direct exact PG binary response to the new two-query snapshot. The scripted
 // peer rejects ANY extra Parse, so a refused preflight cannot fetch payload.
 fn binary_result(bytes:&mut Vec<u8>,result:QueryResult) {
+    binary_reply(bytes,result,b'T');
+}
+
+fn binary_reply(bytes:&mut Vec<u8>,result:QueryResult,state:u8) {
     frame(bytes,b'1',b"");
     frame(bytes,b'2',b"");
     let mut description=Vec::new();
@@ -465,7 +469,7 @@ fn binary_result(bytes:&mut Vec<u8>,result:QueryResult) {
     let mut tag=result.command;
     tag.push(0);
     frame(bytes,b'C',&tag);
-    frame(bytes,b'Z',b"T");
+    frame(bytes,b'Z',&[state]);
 }
 
 #[test]
@@ -727,4 +731,91 @@ fn borrowed_page_checks_tenant_order_bytes_and_completion() {
     let mut metadata=page_result(Vec::new());
     metadata.command=b"SELECT 1".to_vec();
     assert_eq!(rows::borrowed_page(metadata,records,2,witness,used).err(),Some(Error::Limit));
+}
+
+fn complete_tails(data:Vec<Vec<Field>>)->QueryResult {
+    let mut result=tail_result(data);
+    result.command=b"SELECT ".to_vec();
+    result.command.extend_from_slice(result.rows.len().to_string().as_bytes());
+    result
+}
+
+// Use an unregistered lease so the adapter itself must validate command
+// counts. The real backend fixture also exercises the cached statement.
+fn status_script(bytes:Vec<u8>,commands:Vec<&'static [u8]>)->Result<Option<Vec<SeriesTail>>,Error> {
+    let wait=Duration::from_secs(5);
+    let pool=fang_postgres::SessionPool::with_connector(1,wait,move |_| {
+        Ok(peer(bytes.clone(),commands.clone()))
+    }).unwrap();
+    let mut db=pool.checkout(wait).unwrap();
+    let reply=session_status(&mut db,&[7;32],scoped_timeout());
+    if !matches!(&reply,Err(Error::Finish)) {
+        assert_eq!(db.transaction_status(),Some(TransactionStatus::Idle));
+    }
+    reply
+}
+
+fn status_reply(result:QueryResult,state:u8)->Result<Option<Vec<SeriesTail>>,Error> {
+    let mut bytes=Vec::new();
+    binary_reply(&mut bytes,result,state);
+    status_script(bytes,vec![SESSION_STATUS_SQL.as_bytes()])
+}
+
+#[test]
+fn session_status_borrows_rows_and_checks_the_complete_reply() {
+    let mut data=vec![point(11,0,b"history",0)];
+    for i in 1..MAX_SERIES {data.push(point(11,i as u8,b"other",i as i64));}
+    let tails=status_reply(complete_tails(data),b'I').unwrap().unwrap();
+    assert_eq!(tails.len(),MAX_SERIES);
+    assert_eq!(tails[0].host(),&identity(0));
+    assert_eq!(tails[0].tag(),b"history");
+    assert_eq!(tails[MAX_SERIES-1].tag(),b"other");
+    assert_eq!(tails[MAX_SERIES-1].idx(),(MAX_SERIES-1) as i64);
+
+    let unordered=vec![point(11,2,b"x",6),point(11,1,b"y",7),point(11,2,b"y",9)];
+    let tails=status_reply(complete_tails(unordered),b'I').unwrap().unwrap();
+    assert_eq!(tails[0].host(),&identity(2));
+    assert_eq!(tails[1].host(),&identity(1));
+
+    // An early duplicate must not stop the drain or hide the limit.
+    let mut excess=Vec::new();
+    for _ in 0..MAX_SERIES+1 {excess.push(point(11,1,b"x",7));}
+    assert_eq!(status_reply(complete_tails(excess),b'I').err(),Some(Error::Limit));
+    for bad in [point(22,3,b"x",0),point(11,1,b"x",9)] {
+        let rows=vec![point(11,1,b"x",6),point(11,2,b"y",7),bad];
+        assert_eq!(status_reply(complete_tails(rows),b'I').err(),Some(Error::RowScope));
+    }
+    for bad in [point(11,1,b"x",-1),point(11,1,&vec![b'x';MAX_LABEL_BYTES+1],0)] {
+        assert_eq!(status_reply(complete_tails(vec![bad]),b'I').err(),Some(Error::RowShape));
+    }
+    let mut wrong=complete_tails(vec![point(11,1,b"x",6)]);
+    wrong.command=b"SELECT 0".to_vec();
+    assert_eq!(status_reply(wrong,b'I').err(),Some(Error::RowShape));
+    let mut empty=complete_tails(Vec::new());
+    empty.columns[0].name=b"other".to_vec();
+    assert_eq!(status_reply(empty,b'I').err(),Some(Error::RowShape));
+    let valid=complete_tails(vec![point(11,1,b"x",6)]);
+    assert_eq!(status_reply(valid,b'T').err(),Some(Error::Finish));
+}
+
+#[test]
+fn session_status_confirms_empty_or_retries_a_changed_snapshot() {
+    for empty in [true,false] {
+        let mut bytes=Vec::new();
+        let mut commands=vec![SESSION_STATUS_SQL.as_bytes(),SESSION_EMPTY_STATUS_SQL.as_bytes()];
+        binary_reply(&mut bytes,complete_tails(Vec::new()),b'I');
+        binary_reply(&mut bytes,QueryResult{
+            columns:columns(&[(b"readable",16),(b"empty",16)]),
+            rows:vec![vec![Field::Bool(true),Field::Bool(empty)]],command:b"SELECT 1".to_vec(),
+        },b'I');
+        if !empty {
+            commands.push(SESSION_STATUS_SQL.as_bytes());
+            binary_reply(&mut bytes,complete_tails(vec![point(11,1,b"new",7)]),b'I');
+        }
+        let tails=status_script(bytes,commands).unwrap().unwrap();
+        if empty {assert!(tails.is_empty());} else {
+            assert_eq!(tails.len(),1);
+            assert_eq!(tails[0].tag(),b"new");
+        }
+    }
 }

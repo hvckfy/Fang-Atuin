@@ -48,9 +48,14 @@ pub(super) fn page(result:QueryResult,user_id:i64,host:&[u8;16],tag:&[u8],start:
 fn page_metadata(result:&QueryResult,actual:usize,count:usize,witness:Witness)->Result<(),Error> {
     columns(&result.columns,&PAGE_COLUMNS)?;
     if !policy::profile_rows(actual,count,witness.count) {return Err(Error::Limit);}
-    let mut expected=b"SELECT ".to_vec();
-    expected.extend_from_slice(actual.to_string().as_bytes());
-    if result.command!=expected {return Err(Error::RowShape);}
+    select_count(result,actual)
+}
+
+pub(super) fn select_count(result:&QueryResult,actual:usize)->Result<(),Error> {
+    let prefix=b"SELECT ";
+    if !result.command.starts_with(prefix) || &result.command[prefix.len()..]!=actual.to_string().as_bytes() {
+        return Err(Error::RowShape);
+    }
     Ok(())
 }
 
@@ -119,28 +124,64 @@ pub(super) fn borrowed_page(result:QueryResult,records:Vec<Record>,count:usize,
     Ok(records)
 }
 
-fn tail(row:Vec<Field>,user_id:i64)->Result<SeriesTail,Error> {
-    if row.len()!=4 {return Err(Error::RowShape);}
-    let mut fields=row.into_iter();
-    check_user(fields.next(),user_id)?;
-    match (fields.next(),fields.next(),fields.next()) {
-        (Some(Field::Uuid(host)),Some(Field::Text(tag)),Some(Field::I64(idx)))=>{
-            if idx<0 || checked_tag(&tag).is_err() {return Err(Error::RowShape);}
-            Ok(SeriesTail{host,tag,idx})
+pub(super) fn status_metadata(result:&QueryResult,count:usize)->Result<(),Error> {
+    columns(&result.columns,&STATUS_COLUMNS)?;
+    if !policy::series_count(count) {return Err(Error::Limit);}
+    Ok(())
+}
+
+fn check_tail(tag:&[u8],idx:i64)->Result<(),Error> {
+    if idx<0 || checked_tag(tag).is_err() {return Err(Error::RowShape);}
+    Ok(())
+}
+
+// Check only after the driver has returned. Both SQL templates order by
+// UUID bytes and C-collated tags. Still detect nonadjacent duplicates if
+// a transport supplies a different order, without reordering the result.
+pub(super) fn unique_tails(points:Vec<SeriesTail>)->Result<Vec<SeriesTail>,Error> {
+    let mut ordered=true;
+    for i in 1..points.len() {
+        let previous=&points[i-1];
+        let current=&points[i];
+        let key=(current.host(),current.tag());
+        let last=(previous.host(),previous.tag());
+        if key<=last {ordered=false;}
+        if !ordered && points[..i].iter().any(|old|(old.host(),old.tag())==key) {
+            return Err(Error::RowScope);
         }
-        _=>Err(Error::RowShape),
     }
+    Ok(points)
+}
+
+// The session statement selects one live owner. Bind all later rows to
+// the first one and retain only the checked tag from the borrowed frame.
+pub(super) fn borrow_tail(points:&mut Vec<SeriesTail>,owner:&mut Option<i64>,
+    fields:&[FieldRef<'_>])->Result<(),Error> {
+    let [FieldRef::I64(user),host,tag,idx]=fields else {return Err(Error::RowShape);};
+    match *owner {
+        Some(expected) if expected!=*user=>return Err(Error::RowScope),
+        None=>*owner=Some(*user),
+        _=>(),
+    }
+    let (FieldRef::Uuid(host),FieldRef::Text(tag),FieldRef::I64(idx))=(host,tag,idx)
+        else {return Err(Error::RowShape);};
+    check_tail(tag,*idx)?;
+    points.push(SeriesTail{host:*host,tag:tag.to_vec(),idx:*idx});
+    Ok(())
 }
 
 pub(super) fn tails(result:QueryResult,user_id:i64)->Result<Vec<SeriesTail>,Error> {
-    columns(&result.columns,&STATUS_COLUMNS)?;
-    if !policy::series_count(result.rows.len()) {return Err(Error::Limit);}
+    status_metadata(&result,result.rows.len())?;
     let mut points:Vec<SeriesTail>=Vec::with_capacity(result.rows.len());
     for row in result.rows {
-        let point=tail(row,user_id)?;
-        if points.iter().any(|old| old.host==point.host && old.tag==point.tag) {return Err(Error::RowScope);}
-        points.push(point);
+        if row.len()!=4 {return Err(Error::RowShape);}
+        let mut fields=row.into_iter();
+        check_user(fields.next(),user_id)?;
+        let (Some(Field::Uuid(host)),Some(Field::Text(tag)),Some(Field::I64(idx)))=
+            (fields.next(),fields.next(),fields.next()) else {return Err(Error::RowShape);};
+        check_tail(&tag,idx)?;
+        points.push(SeriesTail{host,tag,idx});
     }
-    Ok(points)
+    unique_tails(points)
 }
 

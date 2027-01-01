@@ -175,14 +175,17 @@ jobs:
       - run: |
           python3 -I -m py_compile benchmarks/health.py benchmarks/prepare_client.py benchmarks/test_health.py
           python3 -I -m unittest discover -s benchmarks -p test_health.py
+      # Use the same standalone Go generator as health-benchmark.yml.
+      # Later Fang releases replaced benchmarks/client/main.go with a C client.
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: hvckfy/Rattle-Fang
-          ref: f4a8a45a70974bd6ada4189917d6c2d03d83d159
+          ref: 3ff181b7f5d45a7ae5ef292235bf886aa212ddbc
           path: fang-reference
           persist-credentials: false
       - run: |
-          test "$(git -C fang-reference rev-parse HEAD)" = f4a8a45a70974bd6ada4189917d6c2d03d83d159
+          test "$(git -C fang-reference rev-parse HEAD)" = 3ff181b7f5d45a7ae5ef292235bf886aa212ddbc
+          test "$(git -C fang-reference hash-object benchmarks/client/main.go)" = a0fc8c67dcab416418a1ce19943afc6daf92fc6c
           python3 -I benchmarks/prepare_client.py fang-reference/benchmarks/client/main.go "$RUNNER_TEMP/health-client.go"
           grep -q 'case "atuin-health"' "$RUNNER_TEMP/health-client.go"
 

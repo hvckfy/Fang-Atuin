@@ -1,6 +1,6 @@
 #![dialect(Rust)]
 
-use super::listener_config::{selected_port, start_override, ListenerConfigError};
+use super::listener_config::{listener_port, selected_port, start_override, worker_count, ListenerConfigError};
 
 fn refused(host: &[u8], port: &[u8], args: &[&[u8]], expected: ListenerConfigError) {
     assert_eq!(selected_port(host, port, args), Err(expected));
@@ -171,4 +171,25 @@ fn decoded_file_listener_reference_keeps_absence_and_refusal_distinct() {
     }
     assert_eq!(project_decoded_file_listener(Some(""), Some(0)),
         Err(ListenerConfigError::UnsupportedHost));
+}
+
+#[test]
+fn executable_uses_one_listener_and_worker_grammar() {
+    let other = [b"other".as_slice(), b"--port", b"81"];
+    let command = [b"start".as_slice(), b"-p", b"81"];
+    assert_eq!(listener_port(b"", b"", &[]), Ok(8888));
+    assert_eq!(listener_port(b"", b"80", &other), Ok(80));
+    assert_eq!(listener_port(b"", b"80", &command), Ok(81));
+    for args in [&other, &command] {
+        assert_eq!(listener_port(b"::", b"00", args), Err("unsupported listen host"));
+        assert_eq!(listener_port(b"", b"+1", args), Err("invalid listen port"));
+        assert_eq!(listener_port(b"", b"65536", args), Err("listen port out of range"));
+    }
+    assert_eq!(worker_count(b"8", 8), Ok(8));
+    for value in [b"0".as_slice(), b"9", b"99999"] {
+        assert_eq!(worker_count(value, 8), Err("worker count out of range"));
+    }
+    for value in [b"".as_slice(), b"08", b"+2", b"1 ", b"100000", b"\xff"] {
+        assert_eq!(worker_count(value, 8), Err("invalid worker count"));
+    }
 }

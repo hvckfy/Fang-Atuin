@@ -1,6 +1,6 @@
 # Implementation plan
 
-The compatibility baseline is [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0) at `d57805f70157da858c3d7fb6644315cc7720f1dc`, with the unchanged client and existing database behavior. The [module roots](MODULE.bazel) select Fang v0.2.1 at `f4a8a45a70974bd6ada4189917d6c2d03d83d159`, Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` and Bazel 9.3.1.
+The compatibility baseline is [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0) at `d57805f70157da858c3d7fb6644315cc7720f1dc`, with the unchanged client and existing database behavior. The [module roots](MODULE.bazel) select Fang v0.3.0 at `eb3c017963684453df0273cc1ec884357ebb72ba`, Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` and Bazel 9.3.1.
 
 | Stage | Acceptance | Tracking | Benchmark gate |
 |---|---|---|---|
@@ -24,18 +24,22 @@ The [standalone listener environment subset](cmd/main.rt) is a source candidate 
 
 For [#3](https://github.com/hvckfy/Fang-Atuin/issues/3) and [#7](https://github.com/hvckfy/Fang-Atuin/issues/7), keep Fang pinned and compare [the two writers](docs/STAGE3.md#upload-batches) with 0.0.2 and Atuin 18.29.0. Measure 1, 10 and 100 records per POST alongside read and mixed controls. Recheck permissions after waiting for the account lock, verify all generated IDs, and acknowledge only a confirmed commit. The [dedicated report](benchmarks/postgres-upload/README.md) separates server, database and generator costs.
 
-The [upload measurements](benchmarks/postgres-upload/README.md) describe the earlier driver revision. Fang [#809](https://github.com/hvckfy/Rattle-Fang/issues/809) retained the optional combined BEGIN/read and removed prepared INSERT reuse after the control comparison. No application measurements are available on v0.2.1.
+The [upload measurements](benchmarks/postgres-upload/README.md) describe the earlier driver revision. Fang [#809](https://github.com/hvckfy/Rattle-Fang/issues/809) retained the optional combined BEGIN/read and removed prepared INSERT reuse after the control comparison. No application measurements are available on v0.3.0.
 
 ## Shared Fang packages
 
 [Issue #74](https://github.com/hvckfy/Fang-Atuin/issues/74) tracks this source integration. The [Debian comparison](benchmarks/stage3-shared/README.md) records the earlier 0.0.2 run. The current source needs fresh hosted acceptance.
 
+The v0.3.0 review followed each service call into its package, then checked the exported package APIs against the remaining local code. The optional HTTP/2 transport is outside this migration. The existing HTTP/1.1 listener stays in service.
+
 | Component | Shared API in use | What stays in Fang-Atuin |
 |---|---|---|
-| [Work queue](cmd/main.rt) | `Executor`, `submit_within` and `admission` | Worker configuration, 32 queued jobs, overload response, account locks and cancellation checks |
+| [Work queue](cmd/main.rt) | `Executor`, `submit_within`, `JobContext::queue_time` and `admission` | Worker configuration, 32 queued jobs, overload response, account locks and cancellation checks |
 | [Private files](README.md#shared-fang-packages) | `fang_secrets::Secret` for startup files, nonempty credentials and owned request data | Exact lengths, explicit empty values and file provisioning |
 | [Record pages](packages/atuin-record-codec/README.md#borrowed-page-encoding) and [uploads](packages/atuin-record-http-response/src/upload.rt) | `JsonBuffer`, `JsonStringRef`, `Request::indexed_json` and `JsonValue::borrow_string` | Field order, aliases, limits, typed errors and conflict rules |
-| [Internal IDs](cmd/store.rt) | `fang_uuid_random::generate_at` and `generate_batch_at` | One clock sample per record, duplicate checks and database collision handling |
+| [Status and account reads](cmd/account.rt) | `SessionLease::query_each`, `FieldRef`, `JsonBuffer` and `JsonWriter` | SQL, expected columns and tags, account ownership, duplicate series checks and Atuin response shapes |
+| [HTTP delivery](cmd/main.rt) | `CompletionSender::set_body_owned` for pages, status and fixed public errors | Shared version headers, route caps and wiping the original credential response after copying |
+| [Internal IDs](cmd/store.rt) | `fang_uuid_random::generate_at`, `generate_batch_at`, `Uuid::version` and `Uuid::format` | One clock sample per record, duplicate checks and database collision handling |
 | [Startup](cmd/account.rt) | `readiness::verify_lease` and a read-only `settle_transaction` on the same connection | Session-table access, scoped writer checks and the decision to start serving |
 | [Retained service pool](packages/atuin-secure-startup/src/service_pool.rt) | `readiness::verify_lease` | Dedicated login, expected schema owner, backend identity and lifetime |
 | [Account mutations](cmd/account.rt) | `settle_transaction` and `execute_returning` | Identity checks, locks, token publication and error mapping |
@@ -45,7 +49,9 @@ The driver now distinguishes ordinary refusal from explicit retirement [#808](ht
 
 ### Code retained for separate consumers
 
-- The [borrowed database adapters](packages/atuin-postgres-records/README.md#session-bound-sync-upload) let the caller retain the session. The standalone operations accept sessions without a pool. The HTTP response package still uses the borrowed page and write APIs.
+- [Listener configuration](src/listener_config.rt) checks the loopback host and decimal port once. The worker limits share the decimal parser. The application still selects which raw arguments override the environment and preserves the exact help and version behavior.
+- Idle lookups accept one typed column after the final command tag. A locked mutation must recheck the session inside its transaction. The second check protects against revocation while waiting.
+- The [borrowed database adapters](packages/atuin-postgres-records/README.md#session-bound-sync-upload) let the caller retain the session. Standalone insert and reset share a transaction wrapper for sessions without a pool. Only the owned lease can pass disposal to Fang. The HTTP response package still uses the borrowed page and write APIs.
 - The [legacy authentication fixture](fixtures/legacy-auth-ci/src/main.rt) and the [protected record owner](packages/atuin-protected-record-owner/README.md) keep local buffers in their test programs. Their checks pin independent dependency graphs. The fixtures need mutable negative-test inputs, fixed-width hexadecimal values and byte-exact synchronization files. These helpers are outside the server binary.
 
 ### Verification still required

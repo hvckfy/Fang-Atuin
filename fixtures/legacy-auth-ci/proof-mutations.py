@@ -292,7 +292,7 @@ def candidate_openssl_source_block(rejected,name,mode):
     if [index for index,_ in rejected]!=list(range(start,start+19)):
         return None
     lines=[line for _,line in rejected]
-    # Fang f4a8a45a uses mktemp -d /tmp/fang-verify.XXXXXXXXXX. Both
+    # Fang eb3c0179 uses mktemp -d /tmp/fang-verify.XXXXXXXXXX. Both
     # GnuPG lines must name the same private directory. Neither identifies
     # the configured repository, which we resolve from this workspace below.
     match=re.fullmatch(r"gpg: keybox '(/tmp/fang-verify\.[A-Za-z0-9]{10})/pubring\.kbx' created",lines[1])
@@ -396,7 +396,7 @@ def verify_mutation_openssl_source(work,keyring):
 
     # Load the existing exact source checker without writing import caches
     # into the checkout. Its manifest, canonical strip-prefix aliases and
-    # all 38 provider package files (including repository rule, pin, verify
+    # all 40 provider package files (including repository rule, pin, verify
     # script, and BUILD selection) are rechecked in this mutation workspace.
     source_path=ROOT/"check-source-faces.py"
     source_require(source_path.is_file() and not source_path.is_symlink(),"provider-source")
@@ -410,12 +410,12 @@ def verify_mutation_openssl_source(work,keyring):
     finally:
         sys.dont_write_bytecode=old_cache
     pins,_=gate.load_pins()
-    entries=gate.manifest(pins["provider"]["files"],183)
+    entries=gate.manifest(pins["provider"]["files"],186)
     prefix="packages/fang-openssl-backend/"
     rows={path[len(prefix):]:value for path,value in entries.items() if path.startswith(prefix)}
-    source_require(len(rows)==38,"provider-source")
+    source_require(len(rows)==40,"provider-source")
     try:
-        source_require(gate.strip_prefix(external/"fang_openssl_backend+","fang-openssl-backend",rows)==38,"provider-source")
+        source_require(gate.strip_prefix(external/"fang_openssl_backend+","fang-openssl-backend",rows)==40,"provider-source")
     except gate.Refused:
         raise SourceTranscriptRefused("provider-source") from None
     root=configured.resolve(strict=True)
