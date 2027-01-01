@@ -1,8 +1,14 @@
 name: Health calibration
+run-name: ${{ inputs.sync_74 && 'Sync 74 — main vs 0.0.2 vs Atuin 18.29.0' || 'Health calibration' }}
 on:
   pull_request:
     types: [labeled]
   workflow_dispatch:
+    inputs:
+      sync_74:
+        description: Compare the accepted main binary, 0.0.2 and upstream on one runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,7 +19,7 @@ concurrency:
 
 jobs:
   compare:
-    if: github.event_name == 'workflow_dispatch' || (github.event.label.name == 'benchmark-stage-1' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/9-health-calibration')
+    if: (github.event_name == 'workflow_dispatch' && !inputs.sync_74) || (github.event.label.name == 'benchmark-stage-1' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/9-health-calibration')
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -84,3 +90,207 @@ jobs:
           name: health-calibration
           path: results/
           if-no-files-found: warn
+
+  build_002:
+    if: github.event_name == 'workflow_dispatch' && inputs.sync_74 && github.ref == 'refs/heads/bench/74-main-vs-0.0.2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      BASELINE_SHA: ff71dfbabeee77678aabcd19f46c9eccc617bb0a
+    outputs:
+      digest: ${{ steps.binary.outputs.digest }}
+      baseline: ${{ steps.binary.outputs.baseline }}
+      attempt: ${{ steps.binary.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ env.BASELINE_SHA }}
+          persist-credentials: false
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - name: Restore standard library proofs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
+      - run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
+      - name: Check the service and standalone package Git pins
+        run: python3 -I -B tests/check_module_pins.py
+      - name: Build and verify exact pinned consumer
+        env:
+          EXPECTED_HEAD: ${{ env.BASELINE_SHA }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$RATTLE_COMMIT" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+          test "$(bazel --version)" = "bazel $(cat .bazelversion)"
+          bazel build --@fang_openssl_backend//:mode=isolated --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:fang_atuin
+          bazel test --@fang_openssl_backend//:mode=isolated --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:health_test
+          readelf -d bazel-bin/fang_atuin > "$RUNNER_TEMP/sync-linkage"
+          if grep -E '\(NEEDED\).*\[(libssl|libcrypto)[^]]*]' "$RUNNER_TEMP/sync-linkage"; then
+            echo "Stage 3 requires the isolated Argon2id provider"
+            exit 1
+          fi
+      - name: Exercise the actual command over loopback HTTP
+        run: bash tests/health.sh
+      - name: Record the tested 0.0.2 binary
+        id: binary
+        run: |
+          set -euo pipefail
+          echo "digest=$(sha256sum bazel-bin/fang_atuin | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "baseline=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: baseline-002-${{ github.run_attempt }}
+          path: bazel-bin/fang_atuin
+          if-no-files-found: error
+          retention-days: 2
+
+  sync_74:
+    needs: build_002
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CANDIDATE_SHA: 11feea126a0fdc9fa38b160a82eca1e7ab37d568
+      BASELINE_SHA: ${{ needs.build_002.outputs.baseline }}
+      ACCEPTANCE_RUN: '53210471578'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the exact baseline and the accepted main binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_DIGEST: ${{ needs.build_002.outputs.digest }}
+          BASELINE_ATTEMPT: ${{ needs.build_002.outputs.attempt }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse 'refs/tags/0.0.2^{commit}')" = "$BASELINE_SHA"
+          git merge-base --is-ancestor "$CANDIDATE_SHA" HEAD
+          git diff --exit-code "$CANDIDATE_SHA" HEAD -- . \
+            ':(exclude).github/workflows/health-benchmark.yml' \
+            ':(exclude)fixtures/upstream-client-reference/compare_74.py' \
+            ':(exclude)benchmarks/README.md'
+          gh run download "$GITHUB_RUN_ID" -n "baseline-002-$BASELINE_ATTEMPT" -D bazel-bin
+          mv bazel-bin/fang_atuin bazel-bin/original
+          echo "$BASELINE_DIGEST  bazel-bin/original" | sha256sum --check
+          # Never substitute a different build if the chosen main run fails.
+          url="repos/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN"
+          for check in {1..120}; do
+            run="$(gh api "$url")"
+            jq -e --arg head "$CANDIDATE_SHA" '
+              .head_sha == $head and .head_branch == "main" and
+              .path == ".github/workflows/ci.yml" and .event == "workflow_dispatch"
+            ' <<< "$run" >/dev/null
+            if [[ "$(jq -r .status <<< "$run")" == completed ]]; then break; fi
+            sleep 30
+          done
+          jq -e '.conclusion == "success"' <<< "$run" >/dev/null
+          attempt="$(jq -er .run_attempt <<< "$run")"
+          gh api "$url/attempts/$attempt/jobs" --jq '.jobs[] | [.name,.conclusion] | @tsv' > "$RUNNER_TEMP/main-jobs"
+          for job in health status_owner_native benchmark_harness compare_stage3; do
+            grep -Fx "$job"$'\t'success "$RUNNER_TEMP/main-jobs"
+          done
+          gh run download "$ACCEPTANCE_RUN" -n "accepted-fang-atuin-$attempt" -D bazel-bin
+          gh run download "$ACCEPTANCE_RUN" -n "atuin-stage3-$ACCEPTANCE_RUN-$attempt" -D "$RUNNER_TEMP/receipt"
+          jq -e --arg head "$CANDIDATE_SHA" --arg digest "$(sha256sum bazel-bin/fang_atuin | cut -d' ' -f1)" '
+            .head == $head and .server_sha256 == $digest and .pages == [100,100,1]
+            and .strict_default == true and .scoped_inserts == true and .lifecycle == true
+          ' "$RUNNER_TEMP/receipt/candidate.json" >/dev/null
+          echo "ACCEPTANCE_ATTEMPT=$attempt" >> "$GITHUB_ENV"
+          chmod 700 bazel-bin/original bazel-bin/fang_atuin
+      - name: Prepare exact disposable PG17.6 and pinned stock archives
+        env:
+          POSTGRES_IMAGE: postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/fang-atuin-stock-client"
+          test ! -e "$dir"
+          install -d -m 700 "$dir" "$RUNNER_TEMP/fang-atuin-stock-client-evidence"
+          install -d -m 755 "$dir/certs"
+          for name in bootstrap-password service-password; do printf '%s' "$(openssl rand -hex 32)" > "$dir/$name"; done
+          install -m 600 "$dir/bootstrap-password" "$dir/bootstrap-server"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Fang stock client CI CA' -keyout "$dir/ca.key" -out "$dir/ca.pem" >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout "$dir/certs/server.key" -out "$dir/server.csr" >/dev/null 2>&1
+          printf '%s\n' 'subjectAltName=DNS:localhost' 'extendedKeyUsage=serverAuth' > "$dir/extensions"
+          openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" -CAcreateserial -days 1 -extfile "$dir/extensions" -out "$dir/certs/server.crt" >/dev/null 2>&1
+          docker pull "$POSTGRES_IMAGE"
+          pg_uid="$(docker run --rm "$POSTGRES_IMAGE" id -u postgres)"
+          pg_gid="$(docker run --rm "$POSTGRES_IMAGE" id -g postgres)"
+          chmod 644 "$dir/certs/server.crt"
+          sudo chown "$pg_uid:$pg_gid" "$dir/certs/server.key" "$dir/bootstrap-server"
+          docker run --detach --cidfile "$dir/pg.cid" --name fang-atuin-stock-client-pg --publish 127.0.0.1:15439:5432 \
+            --mount "type=bind,source=$dir/certs,target=/certs,readonly" \
+            --mount "type=bind,source=$dir/bootstrap-server,target=/pg-password,readonly" \
+            -e POSTGRES_USER=fang_stock_fixture_admin -e POSTGRES_DB=postgres -e POSTGRES_HOST_AUTH_METHOD=scram-sha-256 \
+            -e 'POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust' \
+            -e POSTGRES_PASSWORD_FILE=/pg-password "$POSTGRES_IMAGE" \
+            -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key \
+            -c log_statement=none -c log_min_messages=panic -c log_error_verbosity=terse -c log_min_error_statement=panic \
+            -c log_parameter_max_length=0 -c log_parameter_max_length_on_error=0 >/dev/null
+          cid="$(cat "$dir/pg.cid")"
+          [[ "$cid" =~ ^[0-9a-f]{64}$ ]]
+          test "$(docker inspect --format '{{.Name}}' "$cid")" = /fang-atuin-stock-client-pg
+          ready=false
+          for i in $(seq 1 60); do
+            if docker exec "$cid" pg_isready -h 127.0.0.1 -U fang_stock_fixture_admin -d postgres >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
+            https://github.com/atuinsh/atuin/releases/download/v18.29.0/atuin-server-x86_64-unknown-linux-gnu.tar.gz \
+            -o "$dir/server.tar.gz"
+          curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
+            https://github.com/atuinsh/atuin/releases/download/v18.29.0/atuin-x86_64-unknown-linux-gnu.tar.gz \
+            -o "$dir/client.tar.gz"
+          echo "ed0031df2c4b641b9b172c92fdcb46fa03a2abb330024d910b3f9805f4fe0b45  $dir/server.tar.gz" | sha256sum --check
+          echo "5cfb3fdd75cbc5ca17c3d709381d67fc2dcc83f34234c957264dad0a15d3cca6  $dir/client.tar.gz" | sha256sum --check
+      - name: Run six balanced blocks and collect driver diagnostics
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/receipt/candidate.json" "$RUNNER_TEMP/fang-atuin-stock-client-evidence/accepted-main.json"
+          python3 -B -u fixtures/upstream-client-reference/compare_74.py --compare --matrix74
+      - name: Remove only exact disposable container and all private stock state
+        id: cleanup
+        if: always()
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/fang-atuin-stock-client"
+          cleanup_ok=true
+          if test -f "$dir/pg.cid" && test ! -L "$dir/pg.cid"; then
+            if cid="$(cat "$dir/pg.cid")" && [[ "$cid" =~ ^[0-9a-f]{64}$ ]] &&
+               test "$(docker inspect --format '{{.Id}} {{.Name}}' "$cid" 2>/dev/null)" = "$cid /fang-atuin-stock-client-pg"; then
+              docker rm -f "$cid" >/dev/null 2>&1 || cleanup_ok=false
+            else
+              cleanup_ok=false
+            fi
+          fi
+          # Even a failed prepare or missing CID must not leave the exact
+          # reserved name behind. Never delete an unbound/unknown container.
+          if names="$(docker container ls -a --format '{{.Names}}' 2>/dev/null)"; then
+            if printf '%s\n' "$names" | grep -Fx 'fang-atuin-stock-client-pg' >/dev/null; then cleanup_ok=false; fi
+          else
+            cleanup_ok=false
+          fi
+          if test -d "$dir" && test ! -L "$dir"; then sudo rm -rf -- "$dir" || cleanup_ok=false; fi
+          test ! -e "$dir" && test ! -L "$dir" || cleanup_ok=false
+          test "$cleanup_ok" = true
+      - name: Preserve raw timings even on an incomplete comparison
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: raw-sync-74-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fang-atuin-stock-client-evidence/*.json
+          retention-days: 30

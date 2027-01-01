@@ -12,6 +12,28 @@ Each row covers the application and dependency revisions named in its
 report. The current [Fang v0.3.0 integration](https://github.com/hvckfy/Rattle-Fang/commit/eb3c017963684453df0273cc1ec884357ebb72ba)
 still needs its own measurements.
 
+## Manual sync comparison for #74
+
+The [comparison harness](../fixtures/upstream-client-reference/compare_74.py)
+uses the binary from [main acceptance](https://github.com/hvckfy/Fang-Atuin/actions/runs/53210471578)
+at `11feea1`, a matching isolated build of `0.0.2` at `ff71dfb`, and the
+official Atuin 18.29.0 archive. The optional `sync_74` dispatch in
+[the benchmark workflow](../.github/workflows/health-benchmark.yml)
+checks the run, client receipt and binary digests before measurement.
+The benchmark commit identifies the harness separately from both builds.
+
+One runner hosts all five targets. Each Fang-Atuin build runs with the
+strict and scoped writers. Six blocks alternate the target order and
+rotate upload, download and mixed workloads. Each trial uses four
+keep-alive streams with 512 timed requests each. A full run includes 90
+trials and 184,320 requests. The driver counters come from separate
+serial requests with tracing enabled.
+
+The job summary reports the median of the six paired RPS changes against
+the same writer at 0.0.2 and against upstream. The `raw-sync-74` artifact
+includes the CPU allocation, timings by stream, database counters and
+binary identities. A partial run cannot establish a performance change.
+
 ## Health benchmark calibration
 
 Only `GET /healthz` is comparable at the initial stage. Both processes return identical JSON/media type and Atuin protocol headers over HTTP/1.1. The original Atuin server must initialize a disposable SQLite database, whereas the health-only mode of the candidate opens no database. Health requests themselves do not access the database. Therefore process RSS includes different initialized functionality; it is **not** a production application or sync benchmark and must not be used to claim lower complete-service memory.
