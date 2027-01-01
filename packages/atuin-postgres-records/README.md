@@ -157,8 +157,9 @@ consumer and disposable PostgreSQL fixtures.
 ### Lost commit acknowledgement
 
 The [writer fixture](tests/write_backend.rt) exercises the service's
-`settle_records_session` with both strict and scoped writers. Its test
-transport reads a successful COMMIT and idle confirmation from the
+`settle_records_session` with both strict and scoped writers. Both
+use the same process-lifetime SQL lists as the ordinary session tests.
+The test transport reads a successful COMMIT and idle confirmation from the
 disposable PostgreSQL server, then drops the reply before Fang sees it.
 The adapter must report `CommitUnknown`, retire the session, omit the
 success stage and avoid reconnecting. An explicit checkout must open a
