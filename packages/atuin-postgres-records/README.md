@@ -14,7 +14,9 @@ Each transaction-based read uses a caller-owned idle session, explicit repeatabl
 
 The service uses `session_page` and `session_status` on a dedicated controlled lease. Both take the 32-byte digest of a session token, not an account, and read `sync_private.sessions` ([definition](../../docs/sync-role.sql)) and `public.store` in one statement and one snapshot. They return `None` without a live session. Register `SESSION_PAGE_SQL`, `SESSION_STATUS_SQL`, `SESSION_EMPTY_PAGE_SQL` and `SESSION_EMPTY_STATUS_SQL` as controlled reads. Both reads refuse a non-UTF8 database and active row security. The page statement compares the bytes of the tag and refuses a field over its limit. The encoder applies the document limit as rows arrive, so up to 100 bounded rows can be received before an oversized page is refused. An empty selection costs one more statement. In a snapshot of its own it tells a live session without matching rows from a missing one, and the read is repeated if rows have appeared in the meantime, at most twice.
 
-`add_prepared_records_cached` takes the same digest. The first statement of its transaction returns the account of the live session together with the settings and the record ID check. A missing session or another account rolls back with `WriteError::Session`.
+The [session-bound upload](#session-bound-sync-upload) takes the same digest.
+Its first read checks the locked account, settings and internal record IDs.
+A missing session or a different account causes a refusal and rollback.
 
 ## Stage 3 leased pages
 
@@ -109,9 +111,22 @@ The new scripted consumer fixtures admit ordinary synchronized ERROR plus exact 
 
 ## Scoped writes and resets (stage 3 candidate)
 
-The caller supplies a single-use `PreparedRecordWrite` with an authorized scope, typed records and internal IDs. Standalone callers can prepare the batch before checkout. The sync service already holds the lease used for authorization and prepares the batch before BEGIN. The batch retains no database connection or credential. `ScopedWriteTimeout` bounds each operation individually to 1–60,000 ms.
+The caller supplies a single-use `PreparedRecordWrite` with an authorized scope, typed records and internal IDs. Standalone callers can prepare the batch before checkout. The sync service already holds the lease used for authorization and prepares the batch before BEGIN. The batch retains no database connection or credential. The borrowed adapters apply `ScopedWriteTimeout` per operation. The managed adapters use it as one budget from BEGIN through COMMIT (1–60,000 ms).
 
-The [shared write adapter](src/write.rt) applies the same transaction boundaries to per-row inserts, batched uploads and [reset](src/reset.rt). It borrows the session so the application can release a healthy connection after a missing-session refusal and deliberately discard one after an internal error. The latter includes a rejected settings check even if rollback restored idle status. [Fang #790](https://github.com/hvckfy/Rattle-Fang/issues/790) tracks this distinction for managed transactions. The service uses `SessionLease::transaction` for its separate [read-only startup checks](../../cmd/account.rt).
+The live service consumes one lease with [`settle_records_session`](src/write.rt)
+or [`settle_store_reset`](src/reset.rt). The account lock covers the full call.
+The scoped writer combines BEGIN with one registered read. The strict
+writer starts separately and sets local policy in its SELECT. Reset always
+selects a strict transaction. Empty uploads recheck the session under the
+lock and skip this API. A missing session can return a healthy connection
+after rollback. Internal errors force retirement. The service preserves
+an acknowledged commit even when pool cleanup fails.
+
+The [HTTP response package](../atuin-record-http-response/src/upload_write.rt)
+still takes a borrowed session. Its caller owns disposal and can inspect
+the session after the operation. The standalone adapters also work without
+a pool. Replacing these APIs with a consuming lease would change their
+ownership, time limits and error contracts.
 
 The scoped writer preserves the existing SQL and binds, including explicit
 series conflict DO NOTHING, before/after visible internal-ID collision
@@ -134,6 +149,23 @@ files. The [new integration](../../PLAN.md#shared-fang-packages) requires fresh 
 native tests, proof and mutation checks, graph verification, an independent
 consumer and disposable PostgreSQL fixtures.
 
+
+### Lost commit acknowledgement
+
+The [writer fixture](tests/write_backend.rt) exercises the service's
+`settle_records_session` with both strict and scoped writers. Its test
+transport reads a successful COMMIT and idle confirmation from the
+disposable PostgreSQL server, then drops the reply before Fang sees it.
+The adapter must report `CommitUnknown`, retire the session, omit the
+success stage and avoid reconnecting. An explicit checkout must open a
+fresh connection and find the committed row. The fixture owner removes
+only that row.
+
+The [reset tests](src/write_tests.rt) call `settle_store_reset` with a
+scripted PostgreSQL peer. They end the reply before the first byte or
+after CommandComplete but before ReadyForQuery. Neither case may publish
+a deletion count, send another command or retry the transaction.
+These cases still require a hosted run on the new revision.
 
 ### Pending expanded evidence
 
@@ -168,8 +200,8 @@ move-as-copy, private records/scope/IDs and the Clone bound with exact
 compiler diagnostics, source span, owned action, counted footer and
 terminal build failure. Positive, equivalent and pristine restored builds
 are required; no mutated executable is run. Existing read, legacy
-fixtures and scalar proof gates remain. These changes are pinned to merged Fang #522 and remain pending fresh hosted
-evidence.
+fixtures and scalar proof gates remain. The original controls targeted Fang
+#522. The v0.2.1 integration still needs fresh hosted evidence.
 
 
 ### Exact proof-graph closure and diagnostic envelopes (pending)
@@ -254,6 +286,34 @@ claimed.
 ### Single-statement read candidate
 
 `CONTROLLED_PAGE_SQL` and `CONTROLLED_STATUS_SQL` were the first single-statement readers of the unified server. The [session statements](#session-statements) replace them. Both required an idle single-principal lease and rejected active RLS. A bounded CTE supplied page metadata and rows from the same statement snapshot. The session statements are compared with the [existing readers](#stage-3-leased-pages) on disposable PostgreSQL, including denial, overflow and lease reuse across tenants. See [Stage 3](../../docs/STAGE3.md#session-checks-inside-the-statements).
+
+### Session-bound sync upload
+
+For nonempty uploads the [service](../../cmd/store.rt) passes the idle
+lease, prepared batch and session digest to `settle_records_session`.
+It holds the account lock until the driver finishes the transaction and
+disposes of the lease. An empty upload repeats authorization under the
+lock and skips the transaction.
+
+| Writer | Required configuration | Start of transaction |
+|---|---|---|
+| `SessionWriter::Strict` | Ordinary strict write lease | Send BEGIN separately, then set the local search path and row security and verify settings, session and IDs |
+| `SessionWriter::Scoped` | Dedicated audited role and scoped inserts | Send BEGIN and the registered read in one exchange to verify role defaults, session and IDs |
+
+Register `SCOPED_FIRST_ID_SQL`, `SCOPED_BATCH_SQL`, `COLLISION_SQL` and
+`GROUP_IDS_SQL` as scoped reads and only `INSERT_SQL` for inserts.
+The lease must be idle at entry. All IDs are checked before the first
+insert. Any skipped IDs are checked again before commit. The service
+accepts a session refusal only after confirmed rollback and cleanup.
+The driver retires the connection on internal failure or an uncertain
+commit. See [lost commit acknowledgement](#lost-commit-acknowledgement).
+
+For callers retaining a mutable lease, `add_prepared_records_session`
+keeps BEGIN and the read separate, accepts a caller-authorized empty
+batch and leaves lease disposal to the caller. The
+[fixture](tests/write_backend.rt) checks refusal, expiry, future sessions,
+duplicate batches through 128 records, rollback, cancellation and reset
+counts. The service admits up to 100 records.
 
 ### Strict sync lease upload
 

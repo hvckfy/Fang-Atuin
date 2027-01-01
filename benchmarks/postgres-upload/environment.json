@@ -1,0 +1,82 @@
+{
+  "commit": "0e5d03b55e93ead49d40ea79c442c72e622e552c",
+  "kernel": "6.12.121+deb13-amd64",
+  "server": [
+    0,
+    1
+  ],
+  "postgres": [
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "generator": [
+    7
+  ],
+  "client": "18.29.0",
+  "pg_image": "postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3",
+  "pool_limit": 100,
+  "requests_per_connection": 64,
+  "sessions": 4,
+  "pairs": 3,
+  "orders": [
+    [
+      "upstream",
+      "original-strict",
+      "candidate-strict",
+      "original-scoped",
+      "candidate-scoped"
+    ],
+    [
+      "candidate-scoped",
+      "original-scoped",
+      "candidate-strict",
+      "original-strict",
+      "upstream"
+    ],
+    [
+      "original-scoped",
+      "candidate-scoped",
+      "upstream",
+      "original-strict",
+      "candidate-strict"
+    ]
+  ],
+  "tick_hz": 100,
+  "workloads": [
+    {
+      "mode": "upload",
+      "batch_size": 1,
+      "samples_per_stream": 512
+    },
+    {
+      "mode": "upload",
+      "batch_size": 10,
+      "samples_per_stream": 128
+    },
+    {
+      "mode": "upload",
+      "batch_size": 100,
+      "samples_per_stream": 32
+    },
+    {
+      "mode": "download",
+      "batch_size": 0,
+      "samples_per_stream": 512
+    },
+    {
+      "mode": "mixed",
+      "batch_size": 1,
+      "samples_per_stream": 512
+    }
+  ],
+  "track_wal_io_timing": true,
+  "fixture_sha256": "a6bea4e1ea6d5bfa9e6f73bce6e7d5b3e825f967cd8d67ae38d7b233b251b86e",
+  "binary_sha256": {
+    "original": "7a19586e296bc940c9fd2a135de3e9eb35574e67d06782f508e59cc78ec7ef30",
+    "candidate": "46c8304c562a7381c89e926614f33234f7b5e8c8cb8576096eac5538f9b8b25f"
+  },
+  "upstream_sha256": "4c10d9a923388adea91ccb6414bcca36c7c171981778ba3cf076520d0c541aa4"
+}

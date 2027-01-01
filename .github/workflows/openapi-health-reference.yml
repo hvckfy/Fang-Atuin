@@ -43,7 +43,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: hvckfy/Rattle-Fang
-          ref: d5c91a7e747cf04868068aad6b9d94c40efdba9e
+          ref: f4a8a45a70974bd6ada4189917d6c2d03d83d159
           path: generator
           persist-credentials: false
       - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316

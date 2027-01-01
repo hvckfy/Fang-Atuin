@@ -957,11 +957,13 @@ PINNED_BODY_SOURCES = {
         "src/http2_state.rt",
         "src/http2_state/admission.rt",
         "src/input_error.rt",
+        "src/input_error/list.rt",
         "src/input_error/report.rt",
         "src/json.rt",
         "src/json_bounds.rt",
         "src/json_record.rt",
         "src/json_record/summary.rt",
+        "src/json_scan.rt",
         "src/json_tree.rt",
         "src/lib.rt",
         "src/mime.rt",
@@ -1038,7 +1040,7 @@ PACKAGE_DIRECT={"fang_postgres":("core","std"),"fang":("core","std"),
                 "fang_uuid":("core","std"),"atuin_record_codec":("core","fang","fang_uuid","std")}
 OPTIONAL_PROOFS={
     "fang_postgres":("proofs/Invariants.antt","proofs/Lib.antt"),
-    "fang":("proofs/ContextSlots.antt","proofs/Cors.antt","proofs/Framing.antt","proofs/HeadLines.antt","proofs/Html.antt","proofs/InputErrors.antt","proofs/Invariants.antt","proofs/Lib.antt","proofs/Mime.antt","proofs/TextInput.antt","proofs/TrustedProxies.antt","proofs/Whitespace.antt"),
+    "fang":("proofs/ContextSlots.antt","proofs/Cors.antt","proofs/Framing.antt","proofs/HeadLines.antt","proofs/Html.antt","proofs/InputErrors.antt","proofs/Invariants.antt","proofs/JsonStrings.antt","proofs/Lib.antt","proofs/Mime.antt","proofs/TextInput.antt","proofs/TrustedProxies.antt","proofs/Whitespace.antt"),
     "fang_uuid":("proofs/Lib.antt",),"atuin_record_codec":("proofs/Lib.antt",),
 }
 
@@ -3964,8 +3966,8 @@ def check_graph(path, report_path):
             or pin != "3237c1496bb7566637d2bacf51c67d8c984d4e56"):
         raise AssertionError("invalid pinned graph association")
     report = {"head_sha": head, "base_sha": base or None, "rattle_commit": pin,
-              "bazel_version": "9.3.1", "fang_postgres_commit": "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
-              "fang_postgres_tree": "4ede39f9ac3c14d4eb18fd640d003b299e19b03e",
+              "bazel_version": "9.3.1", "fang_postgres_commit": "f4a8a45a70974bd6ada4189917d6c2d03d83d159",
+              "fang_postgres_tree": "d4d06bdb2ceddf139752ebc5270a5e78d574d4af",
               "raw_graph_sha256": digest, "checked_actions": records, "pinned_compiler_and_logic_makers": makers}
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 

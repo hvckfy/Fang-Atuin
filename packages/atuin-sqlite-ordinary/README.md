@@ -21,8 +21,8 @@ arbitrary SQL input or complete upstream migration ledger is used.
 
 ## Optional native target
 
-The independent module pins the existing reviewed Fang SQLite package at
-`3ff181b7f5d45a7ae5ef292235bf886aa212ddbc` (its existing SQLite 3.55.0
+The independent module pins the Fang SQLite package from Fang v0.2.1 at
+`f4a8a45a70974bd6ada4189917d6c2d03d83d159` (its existing SQLite 3.55.0
 foreign image) and Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56`,
 Bazel 9.3.1. It repeats that package's root-selected nightly foreign-image
 toolchain settings, with no second engine or new FFI declarations. The

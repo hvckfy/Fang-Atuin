@@ -44,7 +44,7 @@ def quantile(values, q):
     return sorted(values)[math.ceil(len(values) * q) - 1]
 
 
-def plan(source, mode, stream):
+def plan(source, mode, stream, *, samples=SAMPLES, batch_size=1):
     # Unique metadata for inserts. Encrypted contents are opaque to both
     # targets. Read requests validate the full unchanged 100-record page.
     path = BASE + "/next?" + urlencode(dict(host=source[0]["host"]["id"],
@@ -52,21 +52,26 @@ def plan(source, mode, stream):
     host = str(uuid.UUID(int=stream+1))
     seq = []
     idx = 0
-    for i in range(SAMPLES):
+    for i in range(samples):
         if mode == "download" or (mode == "mixed" and i % 2 == 0):
             seq.append(("GET", path, None))
         else:
-            row = dict(source[i % len(source)], idx=idx, host=dict(id=host, name=""),
-                       id=str(uuid.UUID(int=100000*(stream+1)+idx)))
-            idx += 1
-            seq.append(("POST", BASE, json.dumps([row], separators=(",", ":")).encode()))
+            rows = []
+            for offset in range(batch_size):
+                row = source[(i * batch_size + offset) % len(source)]
+                rows.append(dict(row, idx=idx, host=dict(id=host, name=""),
+                                 id=str(uuid.UUID(int=100000*(stream+1)+idx))))
+                idx += 1
+            seq.append(("POST", BASE, json.dumps(rows, separators=(",", ":")).encode()))
     return seq, idx
 
 
-def trial(proc, port, target, pair, mode, source, *, database_cpu=None):
+def trial(proc, port, target, pair, mode, source, *, database_cpu=None, plans=None, wal_snapshot=None):
     # The server has only answered its readiness probe at this point.
     idle = rss(proc.pid)
-    plans = [plan(source, mode, n) for n in range(STREAMS)]
+    matched = plans is not None
+    if not matched:
+        plans = [plan(source, mode, n) for n in range(STREAMS)]
     users = []
     for n in range(STREAMS):
         name = f"bench-{pair}-{mode}-{n}"
@@ -107,6 +112,12 @@ def trial(proc, port, target, pair, mode, source, *, database_cpu=None):
             try:
                 for _ in range(8):
                     execute("POST", BASE, b"[]")
+                if matched and mode != "download":
+                    # Exercise each writer on the already committed series.
+                    # No new indices, counters or timed operations.
+                    size = len(json.loads(next(body for method, _, body in plans[n][0]
+                                               if method == "POST")))
+                    execute("POST", BASE, json.dumps(source[:size], separators=(",", ":")).encode())
                 if mode != "upload":
                     execute(*plans[n][0][0])
                 conn.close()
@@ -148,6 +159,16 @@ def trial(proc, port, target, pair, mode, source, *, database_cpu=None):
                 if error and not isinstance(error, threading.BrokenBarrierError):
                     raise error
             raise
+        if matched:
+            # Short batch runs must not pay an extra RSS sampling interval.
+            finished = threading.Event()
+            def signal(_):
+                if all(f.done() for f in futures):
+                    finished.set()
+            for future in futures:
+                future.add_done_callback(signal)
+        if wal_snapshot:
+            wal_start = wal_snapshot()
         peak = rss(proc.pid)
         rss_total, rss_count = peak, 1
         db_start = database_cpu() if database_cpu else None
@@ -160,11 +181,16 @@ def trial(proc, port, target, pair, mode, source, *, database_cpu=None):
             peak = max(peak, current)
             rss_total += current
             rss_count += 1
-            time.sleep(.005)
+            if matched:
+                finished.wait(.005)
+            else:
+                time.sleep(.005)
         elapsed = time.perf_counter()-begin
         client_seconds = time.process_time()-generator
         seconds = cpu(proc.pid)-baseline
         db_end = database_cpu() if database_cpu else None
+        if wal_snapshot:
+            wal_end = wal_snapshot()
         results = [f.result() for f in futures]
     samples = [v for series, _ in results for v in series]
     errors = sum(e for _, e in results)
@@ -177,8 +203,18 @@ def trial(proc, port, target, pair, mode, source, *, database_cpu=None):
     if database_cpu:
         row.update(p50_ms=quantile(samples, .50)/1e6, p95_ms=quantile(samples, .95)/1e6,
                    mean_rss_bytes=rss_total/rss_count, pg_cpu_us_per_op=(db_end-db_start)/count)
+    suffix = ""
+    if matched:
+        posts = sum(method == "POST" for requests, _ in plans for method, _, _ in requests)
+        records = sum(total for _, total in plans)
+        batch = records // posts if posts else 0
+        row.update(batch_size=batch, posts=posts, uploaded_records=records,
+                   records_per_second=records/elapsed)
+        suffix = f"-b{batch}"
+    if wal_snapshot:
+        row["wal"] = {key: wal_end[key] - value for key, value in wal_start.items()}
     print(json.dumps(row), flush=True)
-    file = app.EVIDENCE / f"{pair}-{mode}-{target}.json"
+    file = app.EVIDENCE / f"{pair}-{mode}-{target}{suffix}.json"
     file.write_text(json.dumps(dict(row, latency_ns_by_stream=[r[0] for r in results])))
     need(errors == 0, "workload errors, comparison invalid")
     for n in range(STREAMS):
@@ -187,6 +223,8 @@ def trial(proc, port, target, pair, mode, source, *, database_cpu=None):
                         "ON s.user_id=u.id WHERE u.username="
                         f"'bench-{pair}-{mode}-{n}';")
         need(int(actual) == expected, "persisted count mismatch")
+    if matched:
+        row["verified_store_rows"] = STREAMS * 100 + records
     return row
 
 

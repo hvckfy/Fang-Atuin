@@ -601,6 +601,47 @@ fn scoped_reset_commands(last:&'static [u8])->Vec<&'static [u8]> {
     vec![SCOPED_WRITE,SCOPED_SETTINGS,RESET_SQL,last]
 }
 
+#[test]
+fn managed_reset_lost_commit_never_reports_a_count_or_replays() {
+    use fang_postgres::{Disposition,SessionPool,TransactionOutcome};
+    use std::sync::atomic::AtomicUsize;
+    for tag_received in [false,true] {
+        let connections=Arc::new(AtomicUsize::new(0));
+        let sent=Arc::new(AtomicBool::new(false));
+        let opened=connections.clone();
+        let completed=sent.clone();
+        let wait=Duration::from_secs(5);
+        let pool=SessionPool::with_connector(1,wait,move |_| {
+            let index=opened.fetch_add(1,Ordering::AcqRel);
+            assert!(index<2);
+            if index==1 {return Ok(peer(Vec::new(),Vec::new()));}
+            let mut bytes=scoped_reset_prefix(b"DELETE 3\0");
+            if tag_received {
+                // CommandComplete alone cannot establish synchronized idle.
+                frame(&mut bytes,b'1',b"");
+                frame(&mut bytes,b'2',b"");
+                frame(&mut bytes,b'n',b"");
+                frame(&mut bytes,b'C',b"COMMIT\0");
+            }
+            // EOF before the first reply byte or just before ReadyForQuery.
+            // Peer rejects any further SQL, including retry or rollback.
+            Ok(scripted_with_completion(bytes,scoped_reset_commands(b"COMMIT"),None,0,
+                Some(completed.clone())))
+        }).unwrap();
+        let scope=StoreResetScope::from_trusted_user_id(11).unwrap();
+        let stop=AtomicBool::new(false);
+        let report=settle_store_reset(pool.checkout(wait).unwrap(),scope,write_timeout(),&stop,||false);
+        assert!(sent.load(Ordering::Acquire));
+        assert!(matches!(report.outcome,TransactionOutcome::CommitUnknown(_)));
+        assert_eq!(report.disposition,Disposition::Retired);
+        assert_eq!(connections.load(Ordering::Acquire),1);
+        let fresh=pool.checkout(wait).unwrap();
+        assert_eq!(connections.load(Ordering::Acquire),2);
+        assert_eq!(fresh.transaction_status(),Some(TransactionStatus::Idle));
+        drop(fresh);
+    }
+}
+
 fn insert_commands(last:&'static [u8])->Vec<&'static [u8]> {
     vec![SCOPED_WRITE,SCOPED_SETTINGS,COLLISION_QUERY,INSERT_QUERY,last]
 }

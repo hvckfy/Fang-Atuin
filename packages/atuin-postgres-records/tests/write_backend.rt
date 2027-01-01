@@ -4,10 +4,17 @@
 mod scoped_observer;
 use scoped_observer::{Observed,Stage,configured,expected,database_error};
 use atuin_postgres_records::{add_records,next_records,series_tails,InternalUuidV7Source,ReadScope,WriteScope,WriteError,
-    prepare_record_write,add_prepared_records_cached,SCOPED_FIRST_ID_SQL,COLLISION_SQL,GROUP_IDS_SQL,INSERT_SQL,
-    add_prepared_records_leased,add_prepared_records_scoped,ScopedWriteTimeout,next_records_scoped,ScopedReadTimeout};
+    prepare_record_write,add_prepared_records_cached,SessionWriter,SCOPED_FIRST_ID_SQL,SCOPED_BATCH_SQL,
+    COLLISION_SQL,GROUP_IDS_SQL,INSERT_SQL,
+    add_prepared_records_session,add_prepared_records_leased,add_prepared_records_scoped,settle_records_session,
+    ScopedWriteTimeout,next_records_scoped,ScopedReadTimeout};
 use atuin_record_codec::Record;
 use fang_postgres::{Connection,Pool,TransactionStatus,SessionOperations,CountedSessionOperations};
+use fang_postgres::{Disposition,Field,Parameter,TransactionOutcome};
+use fang_postgres::{AuthResponse,Authenticator,Session,SessionPool,Transport};
+use std::io::{self,Read,Write};
+use std::net::{SocketAddr,TcpStream};
+use std::sync::Arc;
 use std::time::Duration;
 use std::sync::atomic::{AtomicBool,AtomicUsize,Ordering};
 use std::thread;
@@ -161,7 +168,354 @@ fn leased_batch_fixture() {
 
 // The service's pool on a role with the service's defaults. The session
 // check and the insert share one transaction, so a refusal stores nothing.
-fn session_fixture() {
+const SESSION_READS:&[&str]=&[SCOPED_FIRST_ID_SQL,SCOPED_BATCH_SQL,COLLISION_SQL,GROUP_IDS_SQL];
+const SESSION_INSERTS:&[&str]=&[INSERT_SQL];
+
+fn session_fixture(scoped:bool) {
+    let wait=Duration::from_secs(5);
+    let pool=Pool::loopback_trust(15433,"fang_sync","fang",1,wait).unwrap()
+        .with_controlled_reads(SESSION_READS,SESSION_READS.len()).unwrap();
+    let pool=if scoped {pool.with_scoped_inserts(SESSION_INSERTS).unwrap()} else {pool};
+    let writer=if scoped {SessionWriter::Scoped} else {SessionWriter::Strict};
+    let base=if scoped {30u8} else {40u8};
+    let data=if scoped {b"session".as_slice()} else {b"strict session".as_slice()};
+    let user=WriteScope::from_trusted_user_id(166).unwrap();
+    let timeout=ScopedWriteTimeout::from_millis(5000).unwrap();
+    let stop=AtomicBool::new(false);
+    let mut previous=None;
+    // The expired and future digests belong to 110. Use their real account
+    // so the owner comparison alone cannot make either case pass.
+    for (session,owner,live) in [(166u8,166i64,true),(177,166,false),(201,110,false),
+        (202,110,false),(203,166,false)] {
+        let scope=WriteScope::from_trusted_user_id(owner).unwrap();
+        for count in [0usize,1,3] {
+            let mut rows=Vec::new();
+            let mut ids=Vec::new();
+            for i in 0..count {
+                rows.push(record(99,base as i64+(count+i) as i64,data));
+                ids.push(v7(base+30+(count+i) as u8));
+            }
+            let batch=prepare_record_write(scope,rows,&mut source(ids),&stop).unwrap();
+            let mut lease=pool.checkout(wait).unwrap();
+            if previous.is_some() {assert_eq!(lease.stats(),previous);}
+            if !scoped && live && count==3 {
+                lease.query("SET search_path TO public, pg_catalog",&[]).unwrap();
+                lease.query("SET row_security TO on",&[]).unwrap();
+            }
+            let resets=lease.stats().unwrap().resets;
+            let before=lease.stats().unwrap().exchanges;
+            let mut committed=false;
+            let stage=|label:&'static str|{if label=="commit" {committed=true;}};
+            let result=add_prepared_records_session(&mut lease,batch,&[session;32],writer,timeout,&stop,stage);
+            let expected=if live || count==0 {Ok(count)} else {Err(WriteError::Session)};
+            assert_eq!(result.map(|report|report.inserted()),expected);
+            assert_eq!(committed,live && count>0);
+            let exchanges=if count==0 {0} else if !live {3} else {4};
+            assert_eq!(lease.stats().unwrap().exchanges-before,exchanges);
+            assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+            let stats=lease.release_with_stats().unwrap();
+            assert_eq!(stats.resets,if scoped || count==0 {resets} else {resets+1});
+            previous=Some(stats);
+        }
+    }
+    // The series already exists. Recheck all unused IDs even when the
+    // driver needs two batches to send the inserts.
+    for count in [2usize,100,101,128] {
+        let mut rows=Vec::new();
+        let mut ids=Vec::new();
+        for i in 0..count {
+            rows.push(record(99,base as i64+1,b"retry"));
+            ids.push(v7(100+i as u8));
+        }
+        let batch=prepare_record_write(user,rows,&mut source(ids),&stop).unwrap();
+        let mut lease=pool.checkout(wait).unwrap();
+        assert_eq!(lease.stats(),previous);
+        let before=lease.stats().unwrap().exchanges;
+        let report=add_prepared_records_session(&mut lease,batch,&[166;32],writer,timeout,&stop,|_|{}).unwrap();
+        assert_eq!(report.inserted(),0);
+        assert_eq!(report.duplicates(),count);
+        assert_eq!(lease.stats().unwrap().exchanges-before,if count<=100 {5} else {6});
+        previous=Some(lease.release_with_stats().unwrap());
+    }
+
+    // A duplicate series key must not hide a collision in the last ID.
+    for ids in [vec![v7(base+31)],vec![v7(80),v7(base+31)]] {
+        let mut rows=Vec::new();
+        for _ in &ids {rows.push(record(99,base as i64+1,b"collision"));}
+        let batch=prepare_record_write(user,rows,&mut source(ids),&stop).unwrap();
+        let mut lease=pool.checkout(wait).unwrap();
+        let before=lease.stats().unwrap().exchanges;
+        let result=add_prepared_records_session(&mut lease,batch,&[166;32],writer,timeout,&stop,|stage|{
+            assert_ne!(stage,"insert");
+            assert_ne!(stage,"commit");
+        });
+        assert_eq!(result,Err(WriteError::IdCollision));
+        assert_eq!(lease.stats().unwrap().exchanges-before,3);
+        assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+        drop(lease);
+    }
+
+    // Cancellation after the combined check must prevent both inserts.
+    let batch=prepare_record_write(user,vec![record(99,38,b"cancelled"),record(99,39,b"cancelled")],
+        &mut source(vec![v7(80),v7(81)]),&stop).unwrap();
+    let mut lease=pool.checkout(wait).unwrap();
+    let result=add_prepared_records_session(&mut lease,batch,&[166;32],writer,timeout,&stop,|stage|{
+        if stage=="settings_first_id" {stop.store(true,Ordering::Release);}
+        assert_ne!(stage,"insert");
+        assert_ne!(stage,"commit");
+    });
+    assert_eq!(result,Err(WriteError::Cancelled));
+    assert_eq!(lease.stats().unwrap().exchanges,3);
+    assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+    drop(lease);
+    stop.store(false,Ordering::Release);
+
+    // Cancel after the batch reached the server. One row was a duplicate,
+    // the other was new. The latter must disappear before the slot is reused.
+    let batch=prepare_record_write(user,vec![record(99,base as i64+1,b"duplicate"),record(99,38,b"cancelled")],
+        &mut source(vec![v7(80),v7(81)]),&stop).unwrap();
+    let mut lease=pool.checkout(wait).unwrap();
+    assert_eq!(lease.stats().unwrap().exchanges,0);
+    let stage=|label:&'static str|{
+        assert_ne!(label,"commit");
+        if label=="insert" {stop.store(true,Ordering::Release);}
+    };
+    let result=add_prepared_records_session(&mut lease,batch,&[166;32],writer,timeout,&stop,stage);
+    assert_eq!(result,Err(WriteError::Cancelled));
+    assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
+    // The service deliberately discards leases on internal write errors.
+    drop(lease);
+    let mut replacement=pool.checkout(wait).unwrap();
+    assert_eq!(replacement.stats().unwrap().exchanges,0);
+    let result=replacement.query("SELECT count(*) FROM public.store WHERE user_id = 166 AND idx IN (38,39)",&[]).unwrap();
+    assert_eq!(result.rows,vec![vec![fang_postgres::Field::I64(0)]]);
+    let result=replacement.query("SELECT count(*) FROM public.store WHERE user_id = 166 AND data = 'strict session'",&[]).unwrap();
+    assert_eq!(result.rows,vec![vec![fang_postgres::Field::I64(4)]]);
+    let result=replacement.query("SELECT count(*) FROM public.store WHERE user_id <> 166 AND data = 'strict session'",&[]).unwrap();
+    assert_eq!(result.rows,vec![vec![fang_postgres::Field::I64(0)]]);
+    replacement.release().unwrap();
+    managed_session(&pool,writer);
+    lost_upload_commit(writer);
+}
+
+// Disposable loopback database only. The driver receives every real
+// response up to COMMIT. Consume its successful reply here, so the caller
+// cannot tell whether the insert committed. No SQL or row is synthesized.
+struct FixtureTrust;
+impl Authenticator for FixtureTrust {
+    fn respond(&mut self,body:&[u8])->Result<AuthResponse,fang_postgres::Error> {
+        if body==b"\0\0\0\0" {Ok(AuthResponse::Complete)}
+        else {Err(fang_postgres::Error::AuthenticationFailed)}
+    }
+}
+
+struct CommitLoss {
+    socket:TcpStream,
+    left:usize,
+    armed:bool,
+    lost:Arc<AtomicBool>,
+}
+
+impl Transport for CommitLoss {
+    fn write_with_timeout(&mut self,bytes:&[u8],timeout:Duration)->io::Result<usize> {
+        if self.left==0 {
+            // A second command (including rollback) on the faulted session
+            // would be a bug. Short writes continue the same request.
+            assert!(!self.armed);
+            self.armed=bytes.len()>=13 && bytes[0]==b'P' && bytes[5]==0
+                && &bytes[6..13]==b"COMMIT\0";
+        }
+        self.socket.set_write_timeout(Some(timeout))?;
+        let sent=self.socket.write(bytes)?;
+        self.left=bytes.len()-sent;
+        Ok(sent)
+    }
+
+    fn read_with_timeout(&mut self,buffer:&mut [u8],timeout:Duration)->io::Result<usize> {
+        self.socket.set_read_timeout(Some(timeout))?;
+        if !self.armed {return self.socket.read(buffer);}
+        assert_eq!(self.left,0);
+        // CommandComplete("COMMIT") followed by ReadyForQuery(Idle).
+        // Bound the read and tolerate a reply split across TCP segments.
+        let mut reply=[0u8;128];
+        let mut used=0;
+        while !reply[..used].ends_with(b"C\0\0\0\x0bCOMMIT\0Z\0\0\0\x05I") {
+            assert!(used<reply.len());
+            let count=self.socket.read(&mut reply[used..])?;
+            assert!(count>0);
+            used+=count;
+        }
+        assert!(!self.lost.swap(true,Ordering::AcqRel));
+        Err(io::ErrorKind::ConnectionReset.into())
+    }
+}
+
+fn lost_upload_commit(writer:SessionWriter) {
+    let wait=Duration::from_secs(5);
+    let connections=Arc::new(AtomicUsize::new(0));
+    let lost=Arc::new(AtomicBool::new(false));
+    let opened=connections.clone();
+    let cut=lost.clone();
+    let pool=SessionPool::with_connector(1,wait,move |_| {
+        assert!(opened.fetch_add(1,Ordering::AcqRel)<2);
+        let address:SocketAddr="127.0.0.1:15433".parse().unwrap();
+        let socket=TcpStream::connect_timeout(&address,wait).unwrap();
+        let transport=CommitLoss{socket,left:0,armed:false,lost:cut.clone()};
+        Session::authenticate(transport,"fang_sync","fang",&mut FixtureTrust,wait,wait)
+    }).unwrap();
+    let scoped=matches!(writer,SessionWriter::Scoped);
+    let pool=pool.with_controlled_reads(SESSION_READS,SESSION_READS.len()).unwrap();
+    let pool=if scoped {pool.with_scoped_inserts(SESSION_INSERTS).unwrap()} else {pool};
+    let stop=AtomicBool::new(false);
+    let scope=WriteScope::from_trusted_user_id(166).unwrap();
+    let id=if scoped {98u8} else {97u8};
+    let batch=prepare_record_write(scope,vec![record(id,59,b"lost reply")],
+        &mut source(vec![v7(id)]),&stop).unwrap();
+    let mut stages=Vec::new();
+    let report=settle_records_session(pool.checkout(wait).unwrap(),batch,&[166;32],writer,
+        ScopedWriteTimeout::from_millis(5000).unwrap(),&stop,|stage|stages.push(stage)).unwrap();
+    assert!(lost.load(Ordering::Acquire));
+    assert_eq!(connections.load(Ordering::Acquire),1);
+    let start=if scoped {"begin_read"} else {"begin"};
+    assert_eq!(stages,vec![start,"settings_first_id","insert"]);
+    assert!(matches!(report.outcome,TransactionOutcome::CommitUnknown(_)));
+    assert_eq!(report.disposition,Disposition::Retired);
+
+    // The slot is free. Only this explicit checkout may reconnect.
+    // An independent session observes the committed row, despite the error.
+    let mut next=pool.checkout(wait).unwrap();
+    assert_eq!(connections.load(Ordering::Acquire),2);
+    let result=next.query("SELECT idx,data FROM public.store WHERE user_id=166 AND id=$1",
+        &[Parameter::Uuid(v7(id))]).unwrap();
+    assert_eq!(result.rows,vec![vec![Field::I64(59),Field::Text(b"lost reply".to_vec())]]);
+    next.release().unwrap();
+    // Restore only the test row through the fixture owner. The service
+    // role never receives DELETE privileges.
+    let mut owner=Connection::connect_loopback_trust(15433,"fang","fang",wait).unwrap();
+    let removed=owner.query("DELETE FROM public.store WHERE user_id=166 AND idx=59 AND id=$1 RETURNING idx",
+        &[Parameter::Uuid(v7(id))]).unwrap();
+    assert_eq!(removed.rows,vec![vec![Field::I64(59)]]);
+    owner.close().unwrap();
+}
+
+// Use the very same one-slot service pool. A rejected digest rolls back
+// without throwing away the backend. A failed writer must give up its slot.
+fn managed_session(pool:&Pool,writer:SessionWriter) {
+    let wait=Duration::from_secs(5);
+    let timeout=ScopedWriteTimeout::from_millis(5000).unwrap();
+    let user=WriteScope::from_trusted_user_id(166).unwrap();
+    let stop=AtomicBool::new(false);
+    let scoped=matches!(writer,SessionWriter::Scoped);
+    let mut observer=Connection::connect_loopback_trust(15433,"fang","fang",wait).unwrap();
+    let mut first=pool.checkout(wait).unwrap();
+    let pid=first.query("SELECT pg_backend_pid()",&[]).unwrap().rows;
+    let mut previous=first.release_with_stats().unwrap();
+
+    // Both the guessed account and the actual account try the same ID.
+    // Only the latter may commit. The ID is unused despite the first try.
+    for session in [177u8,166] {
+        let batch=prepare_record_write(user,vec![record(90,55,b"managed")],
+            &mut source(vec![v7(90)]),&stop).unwrap();
+        let lease=pool.checkout(wait).unwrap();
+        assert_eq!(lease.stats(),Some(previous));
+        let mut stages=Vec::new();
+        let report=settle_records_session(lease,batch,&[session;32],writer,timeout,&stop,
+            |label|stages.push(label)).unwrap();
+        assert_eq!(report.cleanup,Ok(()));
+        assert_eq!(report.failure,None);
+        assert_eq!(report.disposition,Disposition::Returned);
+        let start=if scoped {"begin_read"} else {"begin"};
+        let stats=report.stats.unwrap();
+        assert_eq!(stats.resets-previous.resets,if scoped {0} else {1});
+        // The strict total includes the reset after COMMIT or ROLLBACK.
+        let settled=if scoped {2} else {4};
+        if session==177 {
+            assert_eq!(report.outcome,TransactionOutcome::Refused(WriteError::Session));
+            assert_eq!(stages,vec![start]);
+            assert_eq!(stats.exchanges-previous.exchanges,settled);
+        } else {
+            let TransactionOutcome::Committed(counts)=report.outcome else {panic!("managed insert failed");};
+            assert_eq!(counts.inserted(),1);
+            assert_eq!(counts.duplicates(),0);
+            assert_eq!(stages,vec![start,"settings_first_id","insert","commit"]);
+            assert_eq!(stats.exchanges-previous.exchanges,settled+1);
+        }
+        previous=stats;
+    }
+
+    // Retry an existing series position and insert a new position in the
+    // same batch. The ignored record must not replace the first payload.
+    let batch=prepare_record_write(user,vec![record(91,55,b"ignored"),record(92,56,b"managed")],
+        &mut source(vec![v7(91),v7(92)]),&stop).unwrap();
+    let lease=pool.checkout(wait).unwrap();
+    assert_eq!(lease.stats(),Some(previous));
+    let report=settle_records_session(lease,batch,&[166;32],writer,timeout,&stop,|_|{}).unwrap();
+    assert_eq!(report.cleanup,Ok(()));
+    assert_eq!(report.failure,None);
+    assert_eq!(report.disposition,Disposition::Returned);
+    let TransactionOutcome::Committed(counts)=report.outcome else {panic!("managed batch failed");};
+    assert_eq!(counts.inserted(),1);
+    assert_eq!(counts.duplicates(),1);
+    let mut reused=pool.checkout(wait).unwrap();
+    assert_eq!(reused.stats(),report.stats);
+    assert_eq!(reused.query("SELECT pg_backend_pid()",&[]).unwrap().rows,pid);
+    reused.release().unwrap();
+
+    // Observe cancellation *after* PostgreSQL accepted the write. Rollback
+    // must finish and the connection must retire, even if it is now idle.
+    let batch=prepare_record_write(user,vec![record(93,57,b"cancelled"),record(94,58,b"cancelled")],
+        &mut source(vec![v7(93),v7(94)]),&stop).unwrap();
+    let result=settle_records_session(pool.checkout(wait).unwrap(),batch,&[166;32],writer,timeout,&stop,|label|{
+        if label=="insert" {stop.store(true,Ordering::Release);}
+        assert_ne!(label,"commit");
+    }).unwrap();
+    assert!(stop.load(Ordering::Acquire));
+    assert_eq!(result.outcome,TransactionOutcome::Refused(WriteError::Cancelled));
+    assert_eq!(result.cleanup,Ok(()));
+    assert_eq!(result.disposition,Disposition::Retired);
+    let mut next=pool.checkout(wait).unwrap();
+    assert_eq!(next.stats().unwrap().exchanges,0);
+    assert_ne!(next.query("SELECT pg_backend_pid()",&[]).unwrap().rows,pid);
+    next.release().unwrap();
+
+    // A disconnect during the last duplicate-ID check must still prevent
+    // the accompanying new record from being committed.
+    stop.store(false,Ordering::Release);
+    let batch=prepare_record_write(user,vec![record(93,55,b"ignored"),record(94,57,b"cancelled")],
+        &mut source(vec![v7(93),v7(94)]),&stop).unwrap();
+    let result=settle_records_session(pool.checkout(wait).unwrap(),batch,&[166;32],writer,timeout,&stop,|label|{
+        if label=="recheck_ids" {stop.store(true,Ordering::Release);}
+        assert_ne!(label,"commit");
+    }).unwrap();
+    assert!(stop.load(Ordering::Acquire));
+    assert_eq!(result.outcome,TransactionOutcome::Refused(WriteError::Cancelled));
+    assert_eq!(result.cleanup,Ok(()));
+    assert_eq!(result.disposition,Disposition::Retired);
+
+    // A colliding internal ID in the final row must reject the entire
+    // batch before the first insert, including on the pipelined path.
+    stop.store(false,Ordering::Release);
+    let batch=prepare_record_write(user,vec![record(95,57,b"new"),record(96,58,b"collision")],
+        &mut source(vec![v7(95),v7(90)]),&stop).unwrap();
+    let rejected=settle_records_session(pool.checkout(wait).unwrap(),batch,&[166;32],writer,timeout,&stop,
+        |label|assert!(label=="begin" || label=="begin_read")).unwrap();
+    assert_eq!(rejected.outcome,TransactionOutcome::Refused(WriteError::IdCollision));
+    assert_eq!(rejected.failure,None);
+    assert_eq!(rejected.cleanup,Ok(()));
+    assert_eq!(rejected.disposition,Disposition::Retired);
+    let rows=observer.query("SELECT idx,data FROM public.store WHERE user_id=166 AND idx BETWEEN 55 AND 58 ORDER BY idx",&[]).unwrap();
+    assert_eq!(rows.rows,vec![vec![Field::I64(55),Field::Text(b"managed".to_vec())],
+        vec![Field::I64(56),Field::Text(b"managed".to_vec())]]);
+    // Restore only the two disposable rows created above. The service
+    // role still has no DELETE grant, and all prior fixture rows remain.
+    let removed=observer.query("DELETE FROM public.store WHERE user_id=166 AND id IN ($1,$2) RETURNING idx",
+        &[Parameter::Uuid(v7(90)),Parameter::Uuid(v7(92))]).unwrap();
+    assert_eq!(removed.rows.len(),2);
+    observer.close().unwrap();
+}
+
+// Existing consumers retain their original prepared read list.
+fn cached_compatibility_fixture() {
     let wait=Duration::from_secs(5);
     let reads:&'static [&'static str;3]=Box::leak(Box::new([SCOPED_FIRST_ID_SQL,COLLISION_SQL,GROUP_IDS_SQL]));
     let inserts:&'static [&'static str;1]=Box::leak(Box::new([INSERT_SQL]));
@@ -170,65 +524,13 @@ fn session_fixture() {
     let user=WriteScope::from_trusted_user_id(166).unwrap();
     let timeout=ScopedWriteTimeout::from_millis(5000).unwrap();
     let stop=AtomicBool::new(false);
-    let mut previous=None;
-    // The account's own, another account's, an expired and an unknown session.
-    for (session,live) in [(166u8,true),(177,false),(201,false),(203,false)] {
-        for count in [0usize,1,3] {
-            let mut rows=Vec::new();
-            let mut ids=Vec::new();
-            for i in 0..count {
-                rows.push(record(99,30+(count+i) as i64,b"session"));
-                ids.push(v7(60+(count+i) as u8));
-            }
-            let batch=prepare_record_write(user,rows,&mut source(ids),&stop).unwrap();
-            let mut lease=pool.checkout(wait).unwrap();
-            if previous.is_some() {assert_eq!(lease.stats(),previous);}
-            let before=lease.stats().unwrap().exchanges;
-            let mut committed=false;
-            let result=add_prepared_records_cached(&mut lease,batch,&[session;32],timeout,&stop,|stage|{
-                if stage=="commit" {committed=true;}
-            });
-            let expected=if live || count==0 {Ok(count)} else {Err(WriteError::Session)};
-            assert_eq!(result.map(|report|report.inserted()),expected);
-            assert_eq!(committed,live && count>0);
-            let exchanges=if count==0 {0} else if !live {3} else if count==1 {4} else {5};
-            assert_eq!(lease.stats().unwrap().exchanges-before,exchanges);
-            assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
-            let stats=lease.release_with_stats().unwrap();
-            assert_eq!(stats.resets,0);
-            previous=Some(stats);
-        }
-    }
-    // A duplicate series key must not hide an internal ID collision.
-    let batch=prepare_record_write(user,vec![record(99,31,b"collision")],&mut source(vec![v7(61)]),&stop).unwrap();
-    let mut lease=pool.checkout(wait).unwrap();
-    assert_eq!(lease.stats(),previous);
-    let result=add_prepared_records_cached(&mut lease,batch,&[166;32],timeout,&stop,|stage|{
-        assert_ne!(stage,"commit");
-    });
-    assert_eq!(result,Err(WriteError::IdCollision));
-    assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
-    drop(lease);
-
-    // Cancel after the batch reached the server. One row was a duplicate,
-    // the other was new. The latter must disappear before the slot is reused.
-    let batch=prepare_record_write(user,vec![record(99,31,b"duplicate"),record(99,38,b"cancelled")],
+    let batch=prepare_record_write(user,vec![record(99,31,b"retry"),record(99,33,b"retry")],
         &mut source(vec![v7(80),v7(81)]),&stop).unwrap();
     let mut lease=pool.checkout(wait).unwrap();
-    assert_eq!(lease.stats().unwrap().exchanges,0);
-    let result=add_prepared_records_cached(&mut lease,batch,&[166;32],timeout,&stop,|stage|{
-        assert_ne!(stage,"commit");
-        if stage=="insert" {stop.store(true,Ordering::Release);}
-    });
-    assert_eq!(result,Err(WriteError::Cancelled));
-    assert_eq!(lease.transaction_status(),Some(TransactionStatus::Idle));
-    // The service deliberately discards leases on internal write errors.
-    drop(lease);
-    let mut replacement=pool.checkout(wait).unwrap();
-    assert_eq!(replacement.stats().unwrap().exchanges,0);
-    let result=replacement.query("SELECT count(*) FROM public.store WHERE user_id = 166 AND idx = 38",&[]).unwrap();
-    assert_eq!(result.rows,vec![vec![fang_postgres::Field::I64(0)]]);
-    replacement.release().unwrap();
+    let report=add_prepared_records_cached(&mut lease,batch,&[166;32],timeout,&stop,|_|{}).unwrap();
+    assert_eq!(report.duplicates(),2);
+    assert_eq!(lease.stats().unwrap().exchanges,6);
+    assert_eq!(lease.release_with_stats().unwrap().resets,0);
 }
 
 fn scoped_fixture(db:&mut Connection) {
@@ -399,7 +701,7 @@ fn main() {
             first_payload(&mut db,read);
         }
         "scoped"=>{scoped_fixture(&mut db);leased_batch_fixture();}
-        "sessions"=>session_fixture(),
+        "sessions"=>{session_fixture(false);session_fixture(true);cached_compatibility_fixture();}
         "scoped-race"=>{scoped_race(&mut db);}
         "after"=>{
             first_payload(&mut db,read);

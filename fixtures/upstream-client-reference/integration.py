@@ -137,6 +137,7 @@ def lost_settings(port, source):
 def lifecycle(port, source):
     user = "lifecycle"
     taken = ref.pg(CID, "SELECT min(username) FROM public.users;").decode().strip()
+    taken_email = ref.pg(CID, "SELECT min(email) FROM public.users;").decode().strip()
     password = secrets.token_hex(24)
     new = secrets.token_hex(24)
     credentials = dict(username=user, password=password)
@@ -155,6 +156,7 @@ def lifecycle(port, source):
         call(port, "POST", "/login", 404, data=dict(credentials, username="missing"))
         call(port, "DELETE", "/account", 403, token, dict(password=password))
         call(port, "POST", "/register", 400, data=dict(credentials, username=taken, email="t@example.invalid"))
+        call(port, "POST", "/register", 400, data=dict(credentials, username="unused", email=taken_email))
         need(ref.pg_state(CID) == before, "a refused session changed the store")
         need(sessions and backends() == sessions, "a refusal replaced a healthy database session")
     a = call(port, "POST", "/register", 200, data=dict(credentials, email="d@example.invalid"))["session"]

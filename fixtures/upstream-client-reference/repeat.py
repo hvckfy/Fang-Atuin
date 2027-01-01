@@ -49,15 +49,19 @@ def sequence(block, versions):
     return targets
 
 
-def diagnose(port, source, log):
+def diagnose(port, source, log, *, batches=False):
     # Serial requests outside timed runs. Skip setup and eight warmups.
     token = app.call(port, "POST", "/register", 200, data=dict(
         username="diagnostic", email="diag@example.invalid",
         password=os.urandom(24).hex()))["session"]
     app.call(port, "POST", bench.BASE, 200, token, source)
     result = {}
-    for mode in ("upload", "download"):
-        plans, _ = bench.plan(source, mode, 0)
+    cases = [("upload", 1), ("download", 0)]
+    if batches:
+        cases.extend([("upload", 10), ("upload", 100)])
+    for mode, batch in cases:
+        stream = {0: 0, 1: 0, 10: 1, 100: 2}[batch]
+        plans, _ = bench.plan(source, mode, stream, samples=40, batch_size=batch)
         for i, (method, path, body) in enumerate(plans[:40]):
             if i == 8:
                 start = log.tell()
@@ -74,7 +78,8 @@ def diagnose(port, source, log):
         for label, duration in re.findall(r"sync ([a-z_-]+) us=(\d+)", trace):
             stages.setdefault(label, []).append(int(duration))
         keys = ["exchanges", "hits", "tls_reads", "resets", "exchange_ns"]
-        result[mode] = dict(samples=len(counts), mean=dict(zip(
+        name = f"upload-{batch}" if batch > 1 else mode
+        result[name] = dict(samples=len(counts), mean=dict(zip(
             keys, (statistics.mean(map(int, col)) for col in zip(*counts)))),
             stage_median_us={key: statistics.median(v) for key, v in stages.items()})
     return result

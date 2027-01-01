@@ -1,6 +1,6 @@
 # Implementation plan
 
-The compatibility baseline is [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0) at `d57805f70157da858c3d7fb6644315cc7720f1dc`, with the unchanged client and existing database behavior. The [module roots](MODULE.bazel) select Fang `d5c91a7e747cf04868068aad6b9d94c40efdba9e`, Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` and Bazel 9.3.1.
+The compatibility baseline is [Atuin v18.29.0](https://github.com/atuinsh/atuin/releases/tag/v18.29.0) at `d57805f70157da858c3d7fb6644315cc7720f1dc`, with the unchanged client and existing database behavior. The [module roots](MODULE.bazel) select Fang v0.2.1 at `f4a8a45a70974bd6ada4189917d6c2d03d83d159`, Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` and Bazel 9.3.1.
 
 | Stage | Acceptance | Tracking | Benchmark gate |
 |---|---|---|---|
@@ -20,27 +20,39 @@ The merged [outer HTTP response envelope](src/http_response.rt) moves the existi
 
 The [standalone listener environment subset](cmd/main.rt) is a source candidate for [#5](https://github.com/hvckfy/Fang-Atuin/issues/5): preserve the default IPv4 loopback health endpoint, allow only a bounded numeric stock-named `ATUIN_PORT`, refuse non-loopback `ATUIN_HOST` and malformed values, and retain the benchmark backlog range without a non-UTF-8 fallback. It uses the existing ordinary [health command fixture](tests/health.sh), not a new check family. No production listener, secret, TOML file, proxy, metric, webhook or database configuration is introduced. Upstream service-link and full deployment compatibility remain unimplemented; fresh hosted evidence is pending and #5 remains open.
 
+## PostgreSQL upload comparison
+
+For [#3](https://github.com/hvckfy/Fang-Atuin/issues/3) and [#7](https://github.com/hvckfy/Fang-Atuin/issues/7), keep Fang pinned and compare [the two writers](docs/STAGE3.md#upload-batches) with 0.0.2 and Atuin 18.29.0. Measure 1, 10 and 100 records per POST alongside read and mixed controls. Recheck permissions after waiting for the account lock, verify all generated IDs, and acknowledge only a confirmed commit. The [dedicated report](benchmarks/postgres-upload/README.md) separates server, database and generator costs.
+
+The [upload measurements](benchmarks/postgres-upload/README.md) describe the earlier driver revision. Fang [#809](https://github.com/hvckfy/Rattle-Fang/issues/809) retained the optional combined BEGIN/read and removed prepared INSERT reuse after the control comparison. No application measurements are available on v0.2.1.
+
 ## Shared Fang packages
 
-[Issue #74](https://github.com/hvckfy/Fang-Atuin/issues/74) tracks this source integration. The [Debian comparison](benchmarks/stage3-shared/README.md) records the dedicated integration run. Full hosted acceptance remains pending.
+[Issue #74](https://github.com/hvckfy/Fang-Atuin/issues/74) tracks this source integration. The [Debian comparison](benchmarks/stage3-shared/README.md) records the earlier 0.0.2 run. The current source needs fresh hosted acceptance.
 
 | Component | Shared API in use | What stays in Fang-Atuin |
 |---|---|---|
-| [Work queue](cmd/main.rt) | `fang_workers::Executor` and `try_submit` | Worker configuration, 32 queued jobs, overload response, account locks and cancellation checks |
+| [Work queue](cmd/main.rt) | `Executor`, `submit_within` and `admission` | Worker configuration, 32 queued jobs, overload response, account locks and cancellation checks |
 | [Private files](README.md#shared-fang-packages) | `fang_secrets::Secret` for startup files, nonempty credentials and owned request data | Exact lengths, explicit empty values and file provisioning |
-| [Record pages](packages/atuin-record-codec/README.md#borrowed-page-encoding) and [uploads](packages/atuin-record-http-response/src/upload.rt) | `JsonBuffer`, `JsonStringRef` and `Request::indexed_json` | Field order, aliases, limits, typed errors and conflict rules |
-| [Internal IDs](cmd/store.rt) | `fang_uuid_random::generate_batch_at` | One clock sample per record, duplicate checks and database collision handling |
-| [Startup](cmd/account.rt) | Secure PostgreSQL `readiness::probe` and a separate read-only `SessionLease::transaction` | Session-table access, scoped writer checks and the decision to start serving |
+| [Record pages](packages/atuin-record-codec/README.md#borrowed-page-encoding) and [uploads](packages/atuin-record-http-response/src/upload.rt) | `JsonBuffer`, `JsonStringRef`, `Request::indexed_json` and `JsonValue::borrow_string` | Field order, aliases, limits, typed errors and conflict rules |
+| [Internal IDs](cmd/store.rt) | `fang_uuid_random::generate_at` and `generate_batch_at` | One clock sample per record, duplicate checks and database collision handling |
+| [Startup](cmd/account.rt) | `readiness::verify_lease` and a read-only `settle_transaction` on the same connection | Session-table access, scoped writer checks and the decision to start serving |
+| [Retained service pool](packages/atuin-secure-startup/src/service_pool.rt) | `readiness::verify_lease` | Dedicated login, expected schema owner, backend identity and lifetime |
+| [Account mutations](cmd/account.rt) | `settle_transaction` and `execute_returning` | Identity checks, locks, token publication and error mapping |
+| [Uploads and reset](packages/atuin-postgres-records/src/write.rt) | `settle_transaction`, `settle_transaction_with_read`, `execute` and `execute_many` | Session recheck, writer settings, UUID collisions and duplicate counts |
 
-The worker queue still relies on an application retry policy for temporary lock contention. [Fang #793](https://github.com/hvckfy/Rattle-Fang/issues/793) tracks a shared solution.
+The driver now distinguishes ordinary refusal from explicit retirement [#808](https://github.com/hvckfy/Rattle-Fang/issues/808). The [held-lease check](https://github.com/hvckfy/Rattle-Fang/issues/791), [bounded admission](https://github.com/hvckfy/Rattle-Fang/issues/793) and [borrowed string accessor](https://github.com/hvckfy/Rattle-Fang/issues/817) replace the corresponding local code. A combined first read returns one owned row. Compare its allocation cost with the earlier borrowed callback when measurements resume.
 
-Three driver capabilities remain open.
+### Code retained for separate consumers
 
-- [Fang #790](https://github.com/hvckfy/Rattle-Fang/issues/790) tracks explicit retirement of a managed transaction's lease. [Record writes and resets](packages/atuin-postgres-records/src/write.rt) keep the caller in control of disposal. A rejected writer configuration requires retirement even when rollback restores an idle connection.
-- [Fang #791](https://github.com/hvckfy/Rattle-Fang/issues/791) tracks a readiness check on a lease the caller retains. The [secure startup fixture](packages/atuin-secure-startup/src/service_pool.rt) needs the identity of each held backend. The shared probe releases its slot by closing the observed connection.
-- [Fang #792](https://github.com/hvckfy/Rattle-Fang/issues/792) tracks bounded `RETURNING` results and data-changing common table expressions in managed transactions. [Account and session writes](cmd/account.rt) keep explicit transaction boundaries to check returned IDs and clean up related rows atomically.
+- The [borrowed database adapters](packages/atuin-postgres-records/README.md#session-bound-sync-upload) let the caller retain the session. The standalone operations accept sessions without a pool. The HTTP response package still uses the borrowed page and write APIs.
+- The [legacy authentication fixture](fixtures/legacy-auth-ci/src/main.rt) and the [protected record owner](packages/atuin-protected-record-owner/README.md) keep local buffers in their test programs. Their checks pin independent dependency graphs. The fixtures need mutable negative-test inputs, fixed-width hexadecimal values and byte-exact synchronization files. These helpers are outside the server binary.
 
-Before accepting the migration, check the package and protected fixture graphs, both PostgreSQL writer policies and the unchanged Atuin 18.29.0 client. Exercise 100/100/1 pages, retries, malformed requests, tenant isolation, refusal with reuse, cancellation, rollback and lost commit acknowledgement. Measure strict and scoped writers separately against the previous build. Retain the paired samples, throughput, P99, P99.9, CPU per operation, peak RSS, errors, database exchanges and resets.
+### Verification still required
+
+Run the package and protected fixture checks, both PostgreSQL writer policies and the unchanged Atuin 18.29.0 client. Exercise 100/100/1 pages, retries, malformed requests, tenant isolation, refusal with reuse, cancellation, rollback and [lost commit acknowledgements](packages/atuin-postgres-records/README.md#lost-commit-acknowledgement). The new fault cases cover a committed upload whose reply never reaches the driver and a reset with a missing or incomplete reply.
+
+Measure strict and scoped writers separately against the previous build. Retain the paired samples, throughput, P99, P99.9, CPU per operation, peak RSS, errors, database exchanges and resets.
 
 ## Stage 2 progress
 

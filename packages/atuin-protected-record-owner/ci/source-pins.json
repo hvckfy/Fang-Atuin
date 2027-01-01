@@ -1,8 +1,8 @@
 {
-  "scope": "stage3-fang-d5c91a7e-v1",
-  "base": "82c82e825d4c5e6a03d14533414e82b9d0c8f8cd",
-  "codec_tree": "705ea0408460e771df3cd78f2b534e77079f34a1",
-  "fang": "d5c91a7e747cf04868068aad6b9d94c40efdba9e",
+  "scope": "stage3-fang-f4a8a45a-v1",
+  "base": "ff71dfbabeee77678aabcd19f46c9eccc617bb0a",
+  "codec_tree": "e211a1126a2478041a813f6022d178721c3df915",
+  "fang": "f4a8a45a70974bd6ada4189917d6c2d03d83d159",
   "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
   "bazel": "9.3.1",
   "catalogue": {
@@ -19,7 +19,7 @@
   },
   "status_sql": {
     "path": "packages/atuin-postgres-records/src/lib.rt",
-    "blob": "21f4cb307560967dbaeacc31e28063ccc5107154",
+    "blob": "2d617e353219e7a6a27cd6dc12b11251efa727a8",
     "literal": "SELECT user_id, pg_catalog.uuid_send(host) AS host, tag, MAX(idx) AS idx FROM public.store WHERE user_id = $1 GROUP BY user_id, host, tag ORDER BY pg_catalog.uuid_send(host), tag COLLATE pg_catalog.\"C\" LIMIT $2",
     "sha256": "ba7b06f634c10a06cb585d5aef95cbbf71288511cf247d8f5418fea1fb7ed90e",
     "git": "914453ad4be427acd96829624fc220c4dd77034c",
@@ -68,7 +68,7 @@
     },
     {
       "path": "F:MODULE.bazel",
-      "blob": "d0bf398fec93f8ad27c0f5162b434bf5d50a9843"
+      "blob": "5385b89a835a21f04e6bdec8f83357a18fdbc381"
     },
     {
       "path": "F:packages/fang-api-auth/MODULE.bazel",
@@ -80,15 +80,15 @@
     },
     {
       "path": "A:packages/atuin-postgres-records/MODULE.bazel",
-      "blob": "991973d5d4fee07ca0308e279820350a72dabd58"
+      "blob": "5129b60ea389cd35660c0a6a44d7c94801925f16"
     },
     {
       "path": "A:packages/atuin-record-codec/MODULE.bazel",
-      "blob": "c950d1171a7525045b0e99418711aac575d7471a"
+      "blob": "f0f3b05c81d0c1ff59e08c0bf277d7546ce50fbc"
     },
     {
       "path": "A:packages/atuin-secure-startup/MODULE.bazel",
-      "blob": "d820304cb9e2edefddacdd6546178e8cac569792"
+      "blob": "8d9d84856610915c25f9221f038b882b9f201b0c"
     },
     {
       "path": "A:packages/atuin-protected-auth-flow/MODULE.bazel",

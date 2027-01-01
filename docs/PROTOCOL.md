@@ -66,22 +66,28 @@ The merged [explicit retained PostgreSQL service-role pool](../packages/atuin-se
 
 ### Shared package integration
 
-The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) uses [Fang `d5c91a7e`](https://github.com/hvckfy/Rattle-Fang/commit/d5c91a7e747cf04868068aad6b9d94c40efdba9e). The [earlier revision](STAGE3.md#fang-3ff181b7-repeat) has separate historical evidence. Verification of the current service is pending.
+The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) uses [Fang v0.2.1 (`f4a8a45a`)](https://github.com/hvckfy/Rattle-Fang/commit/f4a8a45a70974bd6ada4189917d6c2d03d83d159). The [earlier revision](STAGE3.md#fang-3ff181b7-repeat) has separate historical evidence. Verification of the current service is pending.
 
 | Boundary | Behavior in the PostgreSQL sync profile |
 |---|---|
-| Startup | The [Linux credential loader](../README.md#shared-fang-packages) requires effective-UID ownership, one regular file link, mode `0400` or `0600` and no symlink traversal. The readiness probe requires the configured database, session and effective role `fang_sync`, TLS evidence and an idle connection. |
-| Listener admission | A second checkout runs a repeatable-read, read-only transaction. It checks access to `sync_private.sessions` and, when enabled, the scoped writer policy. Serving requires an acknowledged commit and successful release. Each check observes its own connection. [Fang #791](https://github.com/hvckfy/Rattle-Fang/issues/791) covers retained-lease verification. |
+| Startup | The [Linux credential loader](../README.md#shared-fang-packages) requires effective-UID ownership, one regular file link, mode `0400` or `0600` and no symlink traversal. [Checkout and verification](../cmd/main.rt) share five seconds. Fang checks the database, login and effective role `fang_sync`, TLS evidence and idle state. |
+| Listener admission | On that same connection, a [read-only, repeatable-read transaction](../cmd/account.rt) checks access to `sync_private.sessions` and the optional scoped writer policy. The listener starts only after an acknowledged commit and successful release. The independent [retained-pool fixture](../packages/atuin-secure-startup/README.md) also checks the expected database owner. |
 | Authorization | `Request::unique_header` distinguishes a missing Authorization field from duplicates. Both cause HTTP 400 with different reasons. The exact `Token ` prefix remains case-sensitive. An unknown session gives HTTP 403. |
-| Admission | Health and capabilities respond directly. Other accepted jobs use the shared executor with at most 32 queued. Overload or expiry before execution returns HTTP 503 with `{}` while the completion is still live. Temporary lock contention allows up to 64 attempts with four initial yields and short sleeps. The five-second admission budget includes these retries and time in the queue. A full or closed queue refuses immediately. |
-| Upload | `Request::indexed_json` preserves document errors even after the index fills. A well-formed document that exceeds the index receives a codec error. The handler maps extraction errors to HTTP 400. Each admitted upload allows up to 100 records and 1 MiB. |
+| Admission | Health and capabilities respond directly. Other accepted jobs use the shared executor with at most 32 queued. Overload or expiry before execution returns HTTP 503 with `{}` while the completion is still live. Only temporary lock contention allows waiting for up to 5.9 ms through `submit_within`. Waiting and time queued share one five-second budget. A full or closed queue refuses immediately. |
+| Upload | `Request::indexed_json` preserves document errors even after the index fills. A well-formed document that exceeds the index receives a codec error. The handler maps extraction errors to HTTP 400. Plain strings use `borrow_string`. Escaped values go through the full decoder. The queued job owns all required bytes. Each admitted upload allows up to 100 records and 1 MiB. |
 | Pages | Fang's `JsonBuffer` writes the complete canonical record array, including escaped fields and closing delimiters. A record page is limited to 100 rows and 1 MiB. An oversized result fails as a whole. |
 
-The service caches one prepared statement per registered read on each physical connection: four exact account lookups, two bounded sync reads and their two confirmations of an empty result. Session validity and credential data are never cached. A page or status request [checks the session in the statement that reads the records](STAGE3.md#session-checks-inside-the-statements). Every other account request checks it again in PostgreSQL after taking the account lock, and a scoped upload does so inside its transaction. The transaction-based reader remains a reference for equivalence.
+Each connection can cache the four account lookups, two bounded sync reads and their two confirmations of an empty result. The optional scoped writer registers two session and settings probes and two collision queries as well. Session validity and credential data are never cached. A page or status request [checks the session in the statement that reads the records](STAGE3.md#session-checks-inside-the-statements). A nonempty upload checks it before locking and again inside the transaction. An empty upload repeats the check under the lock without starting a transaction.
 
-An ordinary [session refusal](STAGE3.md#refused-requests-keep-their-session) allows a synchronized connection to return to the pool. On an internal record error, the caller discards the lease even if the driver reports idle. Until [Fang #790](https://github.com/hvckfy/Rattle-Fang/issues/790), uploads and reset keep explicit transaction boundaries so that the application can make this decision.
+An ordinary [session refusal](STAGE3.md#refused-requests-keep-their-session) allows a synchronized connection to return to the pool after rollback. An invalid writer configuration or internal upload error requests retirement even if rollback succeeds. Fang reports the transaction outcome separately from cleanup.
 
-[Account and session writes](../cmd/account.rt) check the IDs returned by `RETURNING` and use data-changing common table expressions for cleanup. They keep explicit transactions pending [Fang #792](https://github.com/hvckfy/Rattle-Fang/issues/792). The service returns a new session token only after PostgreSQL acknowledges the commit.
+| Upload or reset outcome | Service response and pool behavior |
+|---|---|
+| Confirmed commit | Return an empty HTTP 200. If cleanup fails, retire the connection and preserve the acknowledged result. |
+| Missing or expired session | Return HTTP 403 after a clean refusal. Failure to confirm rollback or cleanup becomes a database error. |
+| Lost commit reply or missing idle confirmation | Return a database error (HTTP 500), retire the connection and never replay the mutation. The database may already have applied it. |
+
+[Account and session writes](../cmd/account.rt) validate the cardinality, type and identity of returned IDs through `execute_returning`. A conflicting username or email yields zero inserted rows, rollback and HTTP 400. Session cleanup uses the same transaction as the account change. The service exposes the new token only after commit. Logout remains a single auto-commit DELETE.
 
 The [mounted health checks](../tests/path-prefix/README.md#unified-command) run without a sync directory. They cover health and fallback responses only. Client authentication and sync use the separate [PostgreSQL integration fixture](../fixtures/upstream-client-reference/integration.py).
 
@@ -105,15 +111,16 @@ explicitly when handing an owned result to Fang.
 ### Stage 3 sync implementation repeat
 
 The [upload handler](../cmd/store.rt) takes a Unix millisecond timestamp for
-each record and asks Fang for one UUIDv7 batch. Atuin checks the IDs for
+each record and asks Fang for a single UUIDv7 or a batch. Atuin checks the IDs for
 duplicates before BEGIN and for database collisions during the transaction.
 It checks the session before taking the account lock and again after it.
 An acknowledged upload is still an empty 200. No partial success or
 automatic replay is permitted. Grouped statements keep the original
 tuple conflict target and recheck internal IDs on skipped rows.
 
-The optional scoped upload profile reuses connections without a strict reset
-and repeats the session check inside the transaction instead of before it.
-It verifies the same effective transaction settings on the dedicated role.
-It does not cache session decisions or skip either authorization check.
-Reset and credential changes retain the strict path.
+For both writers the first query after BEGIN verifies the locked account,
+effective transaction settings and every generated ID in one snapshot.
+The strict writer sets transaction-local values and still resets the lease.
+The optional scoped writer verifies the dedicated role defaults and can
+reuse a synchronized connection. Reset and credential changes remain strict.
+See the [upload matrix](STAGE3.md#upload-batches).

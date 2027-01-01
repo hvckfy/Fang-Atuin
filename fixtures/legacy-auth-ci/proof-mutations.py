@@ -292,7 +292,7 @@ def candidate_openssl_source_block(rejected,name,mode):
     if [index for index,_ in rejected]!=list(range(start,start+19)):
         return None
     lines=[line for _,line in rejected]
-    # Fang d5c91a7e uses mktemp -d /tmp/fang-verify.XXXXXXXXXX. Both
+    # Fang f4a8a45a uses mktemp -d /tmp/fang-verify.XXXXXXXXXX. Both
     # GnuPG lines must name the same private directory. Neither identifies
     # the configured repository, which we resolve from this workspace below.
     match=re.fullmatch(r"gpg: keybox '(/tmp/fang-verify\.[A-Za-z0-9]{10})/pubring\.kbx' created",lines[1])

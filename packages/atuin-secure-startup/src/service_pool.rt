@@ -3,8 +3,10 @@
 //! Explicit lazy service-role pool. Reuses Fang's verified TLS/SCRAM and
 //! bounded lease/reset implementation. No schema-owner, user auth or data SQL.
 
-use fang_postgres::{Error as PgError, Field, Parameter, QueryResult, SessionLease, TransactionStatus};
-use fang_postgres_secure::{self as secure, Config, SecureTransport};
+use fang_postgres::{Error as PgError, TransactionStatus};
+use fang_postgres_secure::{self as secure, Config};
+use fang_postgres_secure::readiness::{verify_lease, Expectations, Report, TlsEvidence};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use super::{password, policy, required, Settings, StartupError, OPERATION_TIMEOUT};
 
@@ -54,42 +56,28 @@ impl PoolSettings {
     }
 }
 
-// Fixed catalog-only query. No user/application row access. Require exact
-// authenticated/effective role, configured database and owner, a direct
-// login without elevated role flags or membership, and actual TLS status.
-// All seven comparisons name pg_catalog operators explicitly: even an
-// explicitly earlier schema in the service role search_path cannot replace
-// those equality checks. This is a conservative role profile, NOT a proof of all grants/ACLs,
-// schema objects, SECURITY DEFINER functions or future data authorization.
-const PROBE_SQL:&str="SELECT pg_catalog.pg_backend_pid() AS backend_pid, pg_catalog.current_database()::pg_catalog.text AS database_name, session_user::pg_catalog.text AS session_role, current_user::pg_catalog.text AS effective_role, (r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls AND r.oid OPERATOR(pg_catalog.<>) d.datdba AND d.datdba OPERATOR(pg_catalog.=) (SELECT o.oid FROM pg_catalog.pg_roles o WHERE o.rolname OPERATOR(pg_catalog.=) $1::pg_catalog.name) AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member OPERATOR(pg_catalog.=) r.oid)) AS role_ok, EXISTS(SELECT 1 FROM pg_catalog.pg_stat_ssl s WHERE s.pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid() AND s.ssl) AS tls FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database() WHERE r.rolname OPERATOR(pg_catalog.=) current_user";
+// Require matching session and effective roles, a distinct owner, a direct
+// login without elevated flags or memberships, and server-side TLS evidence.
+fn expectations<'a>(database:&'a str,user:&'a str,owner:&'a str)->Result<Expectations<'a>,PoolError> {
+    Expectations::new(database,user,user,TlsEvidence::Required)
+        .and_then(|expected| expected.with_dedicated_login(owner))
+        .map_err(|_| PoolError::Probe)
+}
 
-fn observed(result:&QueryResult,database:&str,user:&str,idle:bool)->Result<i32,PoolError> {
-    let columns:[(&[u8],u32);6]=[(b"backend_pid",23),(b"database_name",25),(b"session_role",25),
-        (b"effective_role",25),(b"role_ok",16),(b"tls",16)];
-    if result.command.as_slice()!=b"SELECT 1" || result.columns.len()!=columns.len() {
+// Fang checks the catalogue row shape, names, owner and privileges before
+// returning this observation. Publish only one idle, verified backend.
+fn observed(report:Report,user:&str,owner:&str,idle:bool)->Result<i32,PoolError> {
+    let identity=report.backend_pid>0 && report.exchanges==1;
+    if !policy::probe_admitted(identity,user!=owner,report.tls_observed,idle) {
         return Err(PoolError::Probe);
     }
-    for (column,(name,oid)) in result.columns.iter().zip(columns.iter()) {
-        if column.name.as_slice()!=*name || column.oid!=*oid {return Err(PoolError::Probe);}
-    }
-    match result.rows.as_slice() {
-        [row]=>match row.as_slice() {
-            [Field::I32(pid),Field::Text(db),Field::Text(session),Field::Text(effective),
-                Field::Bool(role_ok),Field::Bool(tls)]=>{
-                let identity=*pid>0 && db.as_slice()==database.as_bytes()
-                    && session.as_slice()==user.as_bytes() && effective.as_slice()==user.as_bytes();
-                if policy::probe_admitted(identity,*role_ok,*tls,idle) {Ok(*pid)} else {Err(PoolError::Probe)}
-            }
-            _=>Err(PoolError::Probe),
-        },
-        _=>Err(PoolError::Probe),
-    }
+    Ok(report.backend_pid)
 }
 
 /// Fixed probe lease. Only release/reset or drop are exposed; there is no
 /// generic or unchecked SQL/session access and no HTTP exposure of the PID.
 pub struct ProbeLease<'a> {
-    lease:SessionLease<'a,SecureTransport>,
+    lease:secure::Lease<'a>,
     backend_pid:i32,
 }
 impl ProbeLease<'_> {
@@ -125,13 +113,17 @@ impl ServicePool {
 
     pub(super) fn capacity(&self)->usize {self.capacity}
 
-    pub(super) fn checkout(&self,timeout:Duration)->Result<ProbeLease<'_>,PoolError> {
-        let mut lease=self.pool.checkout(timeout).map_err(|error| {
+    pub(super) fn checkout(&self,timeout:Duration,cancelled:&AtomicBool)->Result<ProbeLease<'_>,PoolError> {
+        let expected=expectations(self.database,self.user,self.owner)?;
+        let lease=self.pool.checkout(timeout).map_err(|error| {
             if error==PgError::Timeout {PoolError::Timeout} else {PoolError::Checkout}
         })?;
-        if lease.transaction_status()!=Some(TransactionStatus::Idle) {return Err(PoolError::Probe);}
-        let result=lease.query(PROBE_SQL,&[Parameter::Text(self.owner)]).map_err(|_| PoolError::Probe)?;
-        let pid=observed(&result,self.database,self.user,lease.transaction_status()==Some(TransactionStatus::Idle))?;
+        // Keep the checkout wait and the existing five-second query budget
+        // separate. A failed observation drops the lease without a retry.
+        let (lease,report)=verify_lease(lease,&expected,OPERATION_TIMEOUT,cancelled)
+            .map_err(|_| PoolError::Probe)?;
+        let idle=lease.transaction_status()==Some(TransactionStatus::Idle);
+        let pid=observed(report,self.user,self.owner,idle)?;
         Ok(ProbeLease { lease, backend_pid:pid })
     }
 }
@@ -152,7 +144,6 @@ fn explicit_canonical_service_capacity() {
 
 #[test]
 fn exact_fixed_probe_shape_and_guard() {
-    use fang_postgres::Column;
     for identity in [false,true] {
         for role in [false,true] {
             for tls in [false,true] {
@@ -162,30 +153,25 @@ fn exact_fixed_probe_shape_and_guard() {
             }
         }
     }
-    fn example()->QueryResult {
-        QueryResult {
-            columns:vec![Column {name:b"backend_pid".to_vec(),oid:23},Column {name:b"database_name".to_vec(),oid:25},
-                Column {name:b"session_role".to_vec(),oid:25},Column {name:b"effective_role".to_vec(),oid:25},
-                Column {name:b"role_ok".to_vec(),oid:16},Column {name:b"tls".to_vec(),oid:16}],
-            rows:vec![vec![Field::I32(42),Field::Text(b"test_db".to_vec()),Field::Text(b"test_role".to_vec()),
-                Field::Text(b"test_role".to_vec()),Field::Bool(true),Field::Bool(true)]],
-            command:b"SELECT 1".to_vec(),
-        }
+    assert!(expectations("db","service","owner").is_ok());
+    for (db,user,owner) in [("","service","owner"),("db","","owner"),("db","service",""),
+        ("db","service","service"),("db","service","owner\0")] {
+        assert_eq!(expectations(db,user,owner).err(),Some(PoolError::Probe));
     }
-    let result=example();
-    assert_eq!(observed(&result,"test_db","test_role",true),Ok(42));
-    assert_eq!(observed(&result,"other_db","test_role",true).err(),Some(PoolError::Probe));
-    assert_eq!(observed(&result,"test_db","other_role",true).err(),Some(PoolError::Probe));
-    assert_eq!(observed(&result,"test_db","test_role",false).err(),Some(PoolError::Probe));
-    for field in [4usize,5] {
-        let mut changed=example();
-        changed.rows[0][field]=Field::Bool(false);
-        assert_eq!(observed(&changed,"test_db","test_role",true).err(),Some(PoolError::Probe));
+    let mut report=Report { backend_pid:42, tls_observed:true, exchanges:1, elapsed:Duration::ZERO };
+    assert_eq!(observed(report,"service","owner",true),Ok(42));
+    assert_eq!(observed(report,"owner","owner",true),Err(PoolError::Probe));
+    assert_eq!(observed(report,"service","owner",false),Err(PoolError::Probe));
+    for pid in [0,-1] {
+        report.backend_pid=pid;
+        assert_eq!(observed(report,"service","owner",true),Err(PoolError::Probe));
     }
-    let mut malformed=result;
-    malformed.columns[0].oid=20;
-    assert_eq!(observed(&malformed,"test_db","test_role",true).err(),Some(PoolError::Probe));
-    malformed.columns[0].oid=23;
-    malformed.command=b"SELECT 2".to_vec();
-    assert_eq!(observed(&malformed,"test_db","test_role",true).err(),Some(PoolError::Probe));
+    report.backend_pid=42;
+    for exchanges in [0,2] {
+        report.exchanges=exchanges;
+        assert_eq!(observed(report,"service","owner",true),Err(PoolError::Probe));
+    }
+    report.exchanges=1;
+    report.tls_observed=false;
+    assert_eq!(observed(report,"service","owner",true),Err(PoolError::Probe));
 }

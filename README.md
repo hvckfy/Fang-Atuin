@@ -8,6 +8,19 @@ The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh
 
 ## Comparison with Atuin 18.29.0
 
+These measurements predate the Fang v0.2.1 integration. The current source has no new benchmark results.
+
+The [PostgreSQL upload comparison](benchmarks/postgres-upload/README.md)
+covered 193,920 measured requests in two runs without errors. In the
+[longer upload control](benchmarks/postgres-upload/long/tables.md),
+the default strict writer handled 7.85%, 25.02% and 2.48% more requests
+per second than 0.0.2 at 1, 10 and 100 records per request. Against Atuin
+it trailed by 1.01% for a single record and led by 16.05% and 182.43%
+for larger batches. Large-batch [p99 remained variable](benchmarks/postgres-upload/README.md#large-batch-latency).
+These results apply to the dedicated four-client Debian setup.
+
+### Version 0.0.2
+
 The [0.0.2 repeat](benchmarks/stage3-shared/README.md) measured 258,048 requests on a Debian VM with zero errors. With the default strict writer, throughput was 8.55% lower on upload, 91.70% higher on download and 0.91% higher on mixed traffic relative to Atuin. With the [audited scoped writer](docs/STAGE3.md#optional-scoped-upload-experiment), upload was near parity (+0.25%), download was 85.77% higher and mixed throughput was 20.19% higher. The gain over 0.0.1 was much smaller. See the [paired changes and tail latencies](benchmarks/stage3-shared/tables.md).
 
 ### Earlier comparison
@@ -50,15 +63,18 @@ limit, and single-instance serialization of credential changes and sync.
 It does not implement the complete A3 administrative schema or support
 production databases. See [protocol differences](docs/PROTOCOL.md).
 
-Page and status queries [check the session in the statement that reads records](docs/STAGE3.md#session-checks-inside-the-statements). Uploads check it again after taking the account lock. The scoped writer includes this second check in its first transaction query for nonempty batches.
+Page and status queries [check the session in the statement that reads records](docs/STAGE3.md#session-checks-inside-the-statements). Uploads check it again after taking the account lock. For a nonempty batch both writers combine this second check with the transaction settings and all generated IDs. Empty uploads recheck the session without opening a transaction.
 
 ### Shared Fang packages
 
-The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) pins the service and its package consumers to [Fang `d5c91a7e`](https://github.com/hvckfy/Rattle-Fang/commit/d5c91a7e747cf04868068aad6b9d94c40efdba9e). The previous [`3ff181b7` comparison](docs/STAGE3.md#fang-3ff181b7-repeat) remains a baseline. The [new comparison](benchmarks/stage3-shared/README.md) includes the old server, a dependency-only control, both writers and the upstream release.
+The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) pins the service and its package consumers to [Fang v0.2.1 (`f4a8a45a`)](https://github.com/hvckfy/Rattle-Fang/commit/f4a8a45a70974bd6ada4189917d6c2d03d83d159). The previous [`3ff181b7` comparison](docs/STAGE3.md#fang-3ff181b7-repeat) remains a baseline. The [0.0.2 comparison](benchmarks/stage3-shared/README.md) includes the old server, a dependency-only control, both writers and the upstream release.
 
 - **Private files.** Use an absolute `FANG_ATUIN_SYNC_DIR` under trusted directories. The Linux service must own each private file by effective UID. Use regular files with one link, mode `0400` or `0600`, and no symlinks in any path component. Startup requires Linux `openat2` and trusted access to `/proc/self/fd`. The loader preserves every byte. Supply exactly 64 bytes for each password and 32 bytes for `session-key`. Keep `service-password` available only for empty-database initialization. The TLS provider reads `ca.pem` separately.
-- **Request handling.** Fang schedules up to 32 queued jobs. The service keeps account serialization, authorizes requests and chooses HTTP responses. The [record codec](packages/atuin-record-codec/README.md) uses Fang's bounded JSON writer. Uploads use one JSON index and a single UUIDv7 batch per nonempty upload.
-- **Database startup.** The secure readiness probe retires its connection. A separate read-only transaction checks access to the session table and the optional writer policy. The [plan](PLAN.md#shared-fang-packages) explains why the pool fixture still holds each lease and why account and record writes keep explicit transaction boundaries.
+- **Request handling.** `Submitter::submit_within` allows up to 5.9 ms for lock contention within the existing five-second queue budget. A full queue still refuses immediately. The service keeps account serialization and HTTP error mapping. The [record codec](packages/atuin-record-codec/README.md) borrows plain JSON strings and decodes escaped ones before validating UUIDs.
+- **Database startup.** The sync service checks TLS and login with `verify_lease`, then inspects grants and writer policy in a read-only transaction on that same connection. The [retained pool](packages/atuin-secure-startup/README.md) also uses `verify_lease` on each checked-out backend.
+- **Writes.** Fang owns transaction completion and connection disposal. The optional audited writer combines BEGIN with its first registered read. Strict uploads and store reset keep the strict reset policy. Account changes check typed `RETURNING` results. A lost commit reply never triggers automatic replay. See the [protocol inventory](docs/PROTOCOL.md#shared-package-integration).
+
+The v0.2.1 integration is pending [verification](PLAN.md#verification-still-required), including the new [lost COMMIT reply cases](packages/atuin-postgres-records/README.md#lost-commit-acknowledgement). The results below apply to earlier revisions.
 
 [Hosted acceptance](https://github.com/hvckfy/Fang-Atuin/actions/runs/52232371509)
 passed with the official 18.29.0 client on revision 9710a5e. The

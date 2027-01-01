@@ -1,5 +1,8 @@
 # PostgreSQL sync profile
 
+[Upload batch comparison](../benchmarks/postgres-upload/README.md) against
+0.0.2 and Atuin 18.29.0 with the same Fang dependency in both application builds.
+
 [Comparison with Atuin 18.29.0](../benchmarks/atuin-18.29.0-separate-machine/README.md)
 on a separate machine, for the release build and both writers
 
@@ -37,12 +40,12 @@ FANG_ATUIN_INIT_EMPTY=1 FANG_ATUIN_PG_SCHEMA_OWNER=atuin_owner ./fang_atuin
    Keep the service isolated. Registration is open to local clients.
    Do not automatically retry a failed migration.
 
-Before opening its listener the service checks the database, user, session
-identity and TLS on a short-lived connection. It uses a read-only transaction
-on the runtime pool to check session table access and, when requested, the
-scoped writer policy. An admission or cleanup failure stops startup. A failed
-writer policy during a request still retires that connection even if rollback
-succeeds.
+Before opening its listener the service checks out one runtime connection.
+`verify_lease` checks the database, login, effective role and TLS. A strict
+read-only transaction on that same connection checks session table access
+and, when requested, the scoped writer policy. An admission or cleanup
+failure stops startup. If a writer policy check fails during a request,
+the driver retires that connection even after successful rollback.
 
 Clients use legacy CLI sync, with unique sessions per login. Password
 change revokes all sessions. POST /logout revokes the presented token.
@@ -134,14 +137,15 @@ FANG_ATUIN_TRACE_STAGES=1 enables opt-in microsecond intervals, including
 queue, checkout, upload phases and release. `/api/v0/me`,
 logout, uploads and store reset also report authorization and stripe wait.
 The last operation interval excludes any separately reported upload phases.
-Counters cover the lease up to release, so they exclude its strict reset.
+In this earlier experiment the counters stopped before the strict reset.
+The [current diagnostic](../benchmarks/postgres-upload/tables.md#serial-driver-diagnostics)
+includes release.
 Tracing affects timings and must remain off for the paired comparison.
 
-A normal one-row insert folds the ID check into transaction setup.
-Larger uploads check remaining IDs in one bound query, batch the inserts
-and recheck skipped IDs. The 100-row fixture seed is outside the timer.
-The comparison times single-record uploads. Do not extrapolate one to the
-other or attribute a combined result to an individual change.
+That version folded the first ID check into transaction setup. Larger
+uploads checked remaining IDs separately before batching inserts and
+rechecking skipped IDs. That experiment timed single-record uploads only.
+The [batch comparison](#upload-batches) measures all three upload sizes.
 
 ### Fang 64b34403 repeat
 
@@ -175,10 +179,11 @@ collision result. Each upload verifies isolation, write permission and
 both effective settings before insertion. No setting-mutating statement
 is registered for reuse.
 
-The single pool still admits at most 100 physical connections. Only the
-audited INSERT is eligible for reuse after an exact transaction boundary.
-Store reset starts with an unregistered authorization query to require
-strict reset. Credential operations and logout also remain strict.
+The pool admits up to 100 physical connections. Audited uploads can
+preserve the prepared read cache across transactions. INSERT statements
+remain unnamed. A store reset rechecks authorization under the account
+lock and explicitly selects a strict write transaction. Credential
+changes and logout also require strict cleanup.
 Phase tracing now includes resets and driver elapsed nanoseconds through
 release. These diagnostics are disabled during the comparison. Compare
 against the strict control 9a19740 using the same paired workload.
@@ -212,10 +217,47 @@ rows (`[]`), a missing session (403) and unreadable rows (500). If it finds
 matching rows, for example from a concurrent upload, the service reads again
 and answers 500 after three attempts.
 
-An upload with FANG_ATUIN_SCOPED_INSERTS=1 repeats the session check in the
-first statement of its transaction, next to the settings and record ID
-checks. It compares the account with the one it locked and rolls back on a
-difference. The strict default still sends a separate statement.
+### Upload batches
+
+Both writers look up a live session before locking the account. For every
+nonempty upload the first query after BEGIN checks that the session still
+belongs to the locked account, verifies the settings and checks all internal
+IDs. PostgreSQL receives one binary UUID or a bound UUID array. Empty batches
+repeat the session lookup under the lock and skip BEGIN. The strict writer
+still applies local settings and resets the lease. The optional scoped
+writer checks the dedicated role defaults.
+
+With Fang v0.2.1 the audited writer uses `settle_transaction_with_read`.
+It sends BEGIN and the registered check together. The default strict
+writer sends them separately because its first SELECT changes local
+settings. Both receive one owned result row and validate its columns,
+command, settings, session and collision flag before inserting. The earlier
+borrowed adapter remains available to callers that retain their lease.
+Skipped inserts require a second collision probe. Every accepted
+nonempty batch waits for COMMIT, including a batch of duplicates. There is
+no automatic replay after a lost commit reply.
+
+A managed transaction has five seconds from BEGIN through COMMIT.
+Rollback and pool cleanup have separate driver budgets. A reset always
+uses a strict transaction, even if uploads use the scoped writer.
+Cancellation is cooperative and cannot interrupt a COMMIT already sent.
+
+In diagnostic mode `begin_read` covers the combined exchange. The strict
+path records `begin` separately. For duplicates, `recheck_ids` covers the
+extra collision check before the final cancellation decision. The managed
+`commit_release` and
+`reset_release` intervals include driver cleanup. Compare like intervals
+only. A shutdown trace reports the executor's aggregate admission counts.
+The published trials below used the previous revision.
+
+The [batch launcher](../fixtures/upstream-client-reference/batches.py)
+uses the disposable setup described below with `--compare --batches`,
+`bazel-bin/original` at 0.0.2, and the candidate in `bazel-bin/fang_atuin`.
+It truncates the dedicated fixture between targets. Only use a fresh
+loopback database. One account per stream receives 100 encrypted records.
+Before timing a write workload, each stream resubmits a prefix of those
+records at the measured batch size. The timed requests use fresh series.
+Trace-enabled serial diagnostics run separately after all 75 trials.
 
 ### Release build
 
@@ -277,7 +319,7 @@ also removes and restores the role settings of the scoped writer.
 
 ## Shared package comparison
 
-See the [dedicated Debian results and raw samples](../benchmarks/stage3-shared/README.md).
+The [dedicated Debian results and raw samples](../benchmarks/stage3-shared/README.md) apply to 0.0.2. The v0.2.1 dependency update has no benchmark results yet.
 
 The dedicated [repeat launcher](../fixtures/upstream-client-reference/repeat.py)
 uses the same disposable database and the unchanged Atuin 18.29.0 client as

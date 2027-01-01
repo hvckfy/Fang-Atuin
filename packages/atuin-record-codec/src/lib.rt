@@ -160,7 +160,11 @@ fn required<'a>(object: &JsonValue<'a>, name: &str, field: Field) -> Result<Json
 }
 
 fn string(value: JsonValue<'_>, field: Field) -> Result<Vec<u8>, Error> {
-    value.string().map_err(|e| input_error(field,e))
+    // The queued record owns these bytes after the request document is gone.
+    match value.borrow_string().map_err(|e| input_error(field,e))? {
+        Some(bytes)=>Ok(bytes.to_vec()),
+        None=>value.string().map_err(|e| input_error(field,e)),
+    }
 }
 
 fn aliased(object: &JsonValue<'_>, canonical: &str, legacy: &str, field: Field)
@@ -186,10 +190,17 @@ fn counter(value: JsonValue<'_>, field: Field) -> Result<i64, Error> {
 }
 
 fn uuid<C: UuidCodec>(value: JsonValue<'_>, field: Field, codec: &C) -> Result<[u8; 16], Error> {
-    let bytes=string(value,field)?;
+    if let Some(bytes)=value.borrow_string().map_err(|e| input_error(field,e))? {
+        return uuid_bytes(bytes,field,codec);
+    }
+    let bytes=value.string().map_err(|e| input_error(field,e))?;
+    uuid_bytes(&bytes,field,codec)
+}
+
+fn uuid_bytes<C: UuidCodec>(bytes: &[u8], field: Field, codec: &C) -> Result<[u8; 16], Error> {
     // Bound the trusted dependency's input without duplicating its parser.
     if !matches!(bytes.len(),32|36|38|45) { return Err(Error::Field(field,Kind::Invalid)); }
-    codec.decode(&bytes).ok_or(Error::Field(field,Kind::Invalid))
+    codec.decode(bytes).ok_or(Error::Field(field,Kind::Invalid))
 }
 
 fn record<C: UuidCodec>(value: JsonValue<'_>, codec: &C) -> Result<Record, Error> {
