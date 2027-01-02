@@ -36,6 +36,9 @@ and the files Bazel selected against the [source manifest](source-pins.json).
 The package inventory includes tests and the AES-GCM and SHA-256
 subpackages. The fixture still selects only the existing provider targets.
 The isolated provider uses a temporary GnuPG directory under `/tmp`.
+The exact 19-line transcript may contain one extra line immediately after
+the first key import, `gpg: no gpg-agent running in this session`, as in
+[run 53210741756](https://github.com/hvckfy/Fang-Atuin/actions/runs/53210741756/job/164778784470).
 Both transcript paths must match. The directory must be gone after
 verification. Archive and signature receipts must come from the mutation
 workspace's configured Bazel repository.

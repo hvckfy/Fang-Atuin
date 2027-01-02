@@ -8,7 +8,14 @@ The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh
 
 ## Comparison with Atuin 18.29.0
 
-These measurements predate the Fang v0.3.0 integration. The current source has no new benchmark results.
+Two [hosted comparisons on Fang v0.3.0](benchmarks/stage3-74/README.md)
+completed 368,640 requests without errors. Compared with Atuin, median
+paired read throughput was 76–77% higher. For one record per upload,
+the default strict writer trailed by 40.95% and the opt-in scoped writer
+led by 8.67%. Both improved over 0.0.2 on uploads. Scoped mixed performance
+against 0.0.2 varied between runs.
+
+### Earlier batch measurements
 
 The [PostgreSQL upload comparison](benchmarks/postgres-upload/README.md)
 covered 193,920 measured requests in two runs without errors. In the
@@ -75,7 +82,7 @@ The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) pins the ser
 - **Database startup.** The sync service checks TLS and login with `verify_lease`, then inspects grants and writer policy in a read-only transaction on that same connection. The [retained pool](packages/atuin-secure-startup/README.md) also uses `verify_lease` on each checked-out backend.
 - **Writes.** Fang owns transaction completion and connection disposal. The optional audited writer combines BEGIN with its first registered read. Strict uploads and store reset keep the strict reset policy. Account changes check typed `RETURNING` results. A lost commit reply never triggers automatic replay. See the [protocol inventory](docs/PROTOCOL.md#shared-package-integration).
 
-The v0.3.0 integration is pending [verification](PLAN.md#verification-still-required), including the new [lost COMMIT reply cases](packages/atuin-postgres-records/README.md#lost-commit-acknowledgement). The results below apply to earlier revisions.
+See the [v0.3.0 checks](PLAN.md#shared-package-verification), including the [lost COMMIT reply cases](packages/atuin-postgres-records/README.md#lost-commit-acknowledgement). The results below apply to earlier revisions.
 
 [Hosted acceptance](https://github.com/hvckfy/Fang-Atuin/actions/runs/52232371509)
 passed with the official 18.29.0 client on revision 9710a5e. The

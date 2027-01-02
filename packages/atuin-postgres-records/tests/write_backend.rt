@@ -168,14 +168,11 @@ fn leased_batch_fixture() {
 
 // The service's pool on a role with the service's defaults. The session
 // check and the insert share one transaction, so a refusal stores nothing.
-const SESSION_READS:&[&str]=&[SCOPED_FIRST_ID_SQL,SCOPED_BATCH_SQL,COLLISION_SQL,GROUP_IDS_SQL];
-const SESSION_INSERTS:&[&str]=&[INSERT_SQL];
-
-fn session_fixture(scoped:bool) {
+fn session_fixture(scoped:bool,reads:&'static [&'static str],inserts:&'static [&'static str]) {
     let wait=Duration::from_secs(5);
     let pool=Pool::loopback_trust(15433,"fang_sync","fang",1,wait).unwrap()
-        .with_controlled_reads(SESSION_READS,SESSION_READS.len()).unwrap();
-    let pool=if scoped {pool.with_scoped_inserts(SESSION_INSERTS).unwrap()} else {pool};
+        .with_controlled_reads(reads,reads.len()).unwrap();
+    let pool=if scoped {pool.with_scoped_inserts(inserts).unwrap()} else {pool};
     let writer=if scoped {SessionWriter::Scoped} else {SessionWriter::Strict};
     let base=if scoped {30u8} else {40u8};
     let data=if scoped {b"session".as_slice()} else {b"strict session".as_slice()};
@@ -295,7 +292,7 @@ fn session_fixture(scoped:bool) {
     assert_eq!(result.rows,vec![vec![fang_postgres::Field::I64(0)]]);
     replacement.release().unwrap();
     managed_session(&pool,writer);
-    lost_upload_commit(writer);
+    lost_upload_commit(writer,reads,inserts);
 }
 
 // Disposable loopback database only. The driver receives every real
@@ -350,7 +347,7 @@ impl Transport for CommitLoss {
     }
 }
 
-fn lost_upload_commit(writer:SessionWriter) {
+fn lost_upload_commit(writer:SessionWriter,reads:&'static [&'static str],inserts:&'static [&'static str]) {
     let wait=Duration::from_secs(5);
     let connections=Arc::new(AtomicUsize::new(0));
     let lost=Arc::new(AtomicBool::new(false));
@@ -364,8 +361,8 @@ fn lost_upload_commit(writer:SessionWriter) {
         Session::authenticate(transport,"fang_sync","fang",&mut FixtureTrust,wait,wait)
     }).unwrap();
     let scoped=matches!(writer,SessionWriter::Scoped);
-    let pool=pool.with_controlled_reads(SESSION_READS,SESSION_READS.len()).unwrap();
-    let pool=if scoped {pool.with_scoped_inserts(SESSION_INSERTS).unwrap()} else {pool};
+    let pool=pool.with_controlled_reads(reads,reads.len()).unwrap();
+    let pool=if scoped {pool.with_scoped_inserts(inserts).unwrap()} else {pool};
     let stop=AtomicBool::new(false);
     let scope=WriteScope::from_trusted_user_id(166).unwrap();
     let id=if scoped {98u8} else {97u8};
@@ -701,7 +698,16 @@ fn main() {
             first_payload(&mut db,read);
         }
         "scoped"=>{scoped_fixture(&mut db);leased_batch_fixture();}
-        "sessions"=>{session_fixture(false);session_fixture(true);cached_compatibility_fixture();}
+        "sessions"=>{
+            // Allocate both static SQL lists once for the lifetime of this test process.
+            // Keep the write fixture on the same proof graph without const evaluation.
+            let reads:&'static [&'static str;4]=Box::leak(Box::new([
+                SCOPED_FIRST_ID_SQL,SCOPED_BATCH_SQL,COLLISION_SQL,GROUP_IDS_SQL]));
+            let inserts:&'static [&'static str;1]=Box::leak(Box::new([INSERT_SQL]));
+            session_fixture(false,reads,inserts);
+            session_fixture(true,reads,inserts);
+            cached_compatibility_fixture();
+        }
         "scoped-race"=>{scoped_race(&mut db);}
         "after"=>{
             first_payload(&mut db,read);

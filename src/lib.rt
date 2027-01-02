@@ -19,10 +19,12 @@ use std::io;
 
 pub const REFERENCE_VERSION: &[u8] = b"18.29.0";
 /// The synchronous router and asynchronous completions share the wire fields.
-pub const RESPONSE_HEADERS: &[(&[u8], &[u8])] = &[
-    (b"Atuin-Version", REFERENCE_VERSION),
-    (b"X-Clacks-Overhead", b"GNU Terry Pratchett, Kris Nova"),
-];
+pub fn response_headers() -> [(&'static [u8], &'static [u8]); 2] {
+    [
+        (b"Atuin-Version", REFERENCE_VERSION),
+        (b"X-Clacks-Overhead", b"GNU Terry Pratchett, Kris Nova"),
+    ]
+}
 pub const HEALTH_BODY: &[u8] = b"{\"status\":\"healthy\"}";
 
 fn health() -> Result<Response, ApplicationError> {

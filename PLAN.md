@@ -28,7 +28,7 @@ The [upload measurements](benchmarks/postgres-upload/README.md) describe the ear
 
 ## Shared Fang packages
 
-[Issue #74](https://github.com/hvckfy/Fang-Atuin/issues/74) tracks this source integration. The [Debian comparison](benchmarks/stage3-shared/README.md) records the earlier 0.0.2 run. The current source needs fresh hosted acceptance.
+[Issue #74](https://github.com/hvckfy/Fang-Atuin/issues/74) tracks this source integration. The [Debian comparison](benchmarks/stage3-shared/README.md) records the earlier 0.0.2 run. The [hosted comparison](benchmarks/stage3-74/README.md) measures the integration against 0.0.2 and upstream.
 
 The v0.3.0 review followed each service call into its package, then checked the exported package APIs against the remaining local code. The optional HTTP/2 transport is outside this migration. The existing HTTP/1.1 listener stays in service.
 
@@ -45,7 +45,7 @@ The v0.3.0 review followed each service call into its package, then checked the 
 | [Account mutations](cmd/account.rt) | `settle_transaction` and `execute_returning` | Identity checks, locks, token publication and error mapping |
 | [Uploads and reset](packages/atuin-postgres-records/src/write.rt) | `settle_transaction`, `settle_transaction_with_read`, `execute` and `execute_many` | Session recheck, writer settings, UUID collisions and duplicate counts |
 
-The driver now distinguishes ordinary refusal from explicit retirement [#808](https://github.com/hvckfy/Rattle-Fang/issues/808). The [held-lease check](https://github.com/hvckfy/Rattle-Fang/issues/791), [bounded admission](https://github.com/hvckfy/Rattle-Fang/issues/793) and [borrowed string accessor](https://github.com/hvckfy/Rattle-Fang/issues/817) replace the corresponding local code. A combined first read returns one owned row. Compare its allocation cost with the earlier borrowed callback when measurements resume.
+The driver now distinguishes ordinary refusal from explicit retirement [#808](https://github.com/hvckfy/Rattle-Fang/issues/808). The [held-lease check](https://github.com/hvckfy/Rattle-Fang/issues/791), [bounded admission](https://github.com/hvckfy/Rattle-Fang/issues/793) and [borrowed string accessor](https://github.com/hvckfy/Rattle-Fang/issues/817) replace the corresponding local code. A combined first read returns one owned row. The throughput measurements do not isolate this allocation cost.
 
 ### Code retained for separate consumers
 
@@ -54,11 +54,30 @@ The driver now distinguishes ordinary refusal from explicit retirement [#808](ht
 - The [borrowed database adapters](packages/atuin-postgres-records/README.md#session-bound-sync-upload) let the caller retain the session. Standalone insert and reset share a transaction wrapper for sessions without a pool. Only the owned lease can pass disposal to Fang. The HTTP response package still uses the borrowed page and write APIs.
 - The [legacy authentication fixture](fixtures/legacy-auth-ci/src/main.rt) and the [protected record owner](packages/atuin-protected-record-owner/README.md) keep local buffers in their test programs. Their checks pin independent dependency graphs. The fixtures need mutable negative-test inputs, fixed-width hexadecimal values and byte-exact synchronization files. These helpers are outside the server binary.
 
-### Verification still required
+### Shared package verification
 
-Run the package and protected fixture checks, both PostgreSQL writer policies and the unchanged Atuin 18.29.0 client. Exercise 100/100/1 pages, retries, malformed requests, tenant isolation, refusal with reuse, cancellation, rollback and [lost commit acknowledgements](packages/atuin-postgres-records/README.md#lost-commit-acknowledgement). The new fault cases cover a committed upload whose reply never reaches the driver and a reset with a missing or incomplete reply.
+The [server check at 5246797](https://github.com/hvckfy/Fang-Atuin/actions/runs/53212656942)
+ran the unchanged Atuin 18.29.0 client on the scoped writer, checking
+100/100/1 pages, retries and account isolation. Separate HTTP lifecycle
+tests exercised both writers, including malformed login input, expired
+sessions and healthy lease reuse after a refusal.
+The [PostgreSQL record workflow](https://github.com/hvckfy/Fang-Atuin/actions/runs/53214909755)
+at `016f1be` covers the separate cancellation, rollback and
+[lost COMMIT reply cases](packages/atuin-postgres-records/README.md#lost-commit-acknowledgement).
+The latter changes only tests, test inputs and documentation relative to
+the measured server.
 
-Measure strict and scoped writers separately against the previous build. Retain the paired samples, throughput, P99, P99.9, CPU per operation, peak RSS, errors, database exchanges and resets.
+Package evidence is specific to each tested commit. The migration at
+`11feea1` has [record codec](https://github.com/hvckfy/Fang-Atuin/actions/runs/53210721618)
+and [protected owner](https://github.com/hvckfy/Fang-Atuin/actions/runs/53210749080)
+checks. The [startup profiles](https://github.com/hvckfy/Fang-Atuin/actions/runs/53213354406)
+use `5246797`. The [authentication codec](https://github.com/hvckfy/Fang-Atuin/actions/runs/53213489953)
+and [legacy session fixture](https://github.com/hvckfy/Fang-Atuin/actions/runs/53213492871)
+use the report-format fixes at `3cc1e08`.
+
+The [two hosted matrices](benchmarks/stage3-74/README.md) retain per-stream
+latencies, throughput, server and PostgreSQL CPU, RSS, errors and separate
+driver counters. Only single-record uploads were timed.
 
 ## Stage 2 progress
 
