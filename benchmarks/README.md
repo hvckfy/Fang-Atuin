@@ -2,7 +2,7 @@
 
 | Measurement | Environment | Result |
 |---|---|---|
-| [Fang v0.3.0 vs 0.0.2 and Atuin](stage3-74/README.md) | Two hosted runs, 12 paired blocks, both writers | Faster reads than Atuin. Single-record upload RPS vs Atuin was −40.95% with strict and +8.67% with scoped. |
+| [Fang v0.3.0 vs 0.0.2 and Atuin](stage3-74/README.md) | Two hosted runs, 12 paired blocks, both writers | The opt-in audited profile achieved +8.67% upload, +77.11% download and +38.12% mixed throughput vs stock. The default configuration did not match that profile; both complete baselines are in the report. |
 | [0.0.2 shared Fang packages](stage3-shared/README.md) | Debian VM, six paired blocks, both writers, 0.0.1 and dependency control | Faster downloads than upstream. Strict uploads trail upstream by 8.55%. Scoped uploads are near parity. |
 | [Comparison with Atuin 18.29.0](atuin-18.29.0-separate-machine/README.md) | Separate Linux machine, release builds, not hosted | Faster downloads, equal upload throughput and P99, less server CPU and memory. Mixed load is faster with the scoped writer and slower with the default writer |
 | [Hosted release repeat](stage3-52423002735/README.md) | GitHub-hosted runner, release build of `8175d6b8`, four pairs | Download RPS +75.3%, mixed +19.1%, upload −8.9%; lower median server CPU/op and peak RSS on all three workloads |
