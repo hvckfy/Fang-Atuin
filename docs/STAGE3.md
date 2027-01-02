@@ -319,7 +319,7 @@ also removes and restores the role settings of the scoped writer.
 
 ## Shared package comparison
 
-The [dedicated Debian results and raw samples](../benchmarks/stage3-shared/README.md) apply to 0.0.2. The v0.3.0 dependency update has no benchmark results yet.
+The [dedicated Debian results and raw samples](../benchmarks/stage3-shared/README.md) apply to 0.0.2. The [hosted v0.3.0 comparison](../benchmarks/stage3-74/README.md) used the same 0.0.2 and `5246797` binaries on two runners. In separate traced requests the new upload path removed one PostgreSQL exchange in each mode. Strict still resets the connection after a write. Scoped avoids this reset with a dedicated role.
 
 The current service uses `JobContext::queue_time()` for the queue trace. It measures from submission, including admission lock contention, until the executor takes the job. The next interval starts after the queue trace is written. Earlier traces timed the caller and handler directly, so their stage boundaries differ. Keep tracing off for throughput comparisons.
 

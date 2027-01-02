@@ -66,7 +66,7 @@ The merged [explicit retained PostgreSQL service-role pool](../packages/atuin-se
 
 ### Shared package integration
 
-The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) uses [Fang v0.3.0 (`eb3c0179`)](https://github.com/hvckfy/Rattle-Fang/commit/eb3c017963684453df0273cc1ec884357ebb72ba). The [earlier revision](STAGE3.md#fang-3ff181b7-repeat) has separate historical evidence. Verification of the current service is pending.
+The [#74 candidate](https://github.com/hvckfy/Fang-Atuin/issues/74) uses [Fang v0.3.0 (`eb3c0179`)](https://github.com/hvckfy/Rattle-Fang/commit/eb3c017963684453df0273cc1ec884357ebb72ba). The [earlier revision](STAGE3.md#fang-3ff181b7-repeat) has separate historical evidence. The [unchanged client check](https://github.com/hvckfy/Fang-Atuin/actions/runs/53212656942) passed at `5246797`. See [shared package verification](../PLAN.md#shared-package-verification) for the other tested revisions.
 
 | Boundary | Behavior in the PostgreSQL sync profile |
 |---|---|

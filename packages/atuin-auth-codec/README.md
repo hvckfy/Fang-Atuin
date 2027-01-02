@@ -186,8 +186,8 @@ theorem owners for 24 mutations, two equivalent guards and clean/restored
 native positives. The dedicated native self-check independently pins
 all 25 proposed names (the previously verified 22 and three detached-body
 test groups), cross-checks the declared source inventory, and rejects
-36 corrupt report/name/count/exit controls. The 25-name roster awaits
-fresh exact-head hosted results; historical #52 verified 22.
+36 corrupt report/name/count/exit controls. The [hosted check at 3cc1e08](https://github.com/hvckfy/Fang-Atuin/actions/runs/53213489953)
+verified the 25-name roster. Historical #52 verified 22.
 The forward Bazel summary permits one optional empty INFO separator
 before PASSED and up to three at the end, as observed in
 [run 53210728563](https://github.com/hvckfy/Fang-Atuin/actions/runs/53210728563/job/164778741384). The diagnostic checker retains its 12 corrupt output/exit

@@ -149,9 +149,9 @@ The earlier scoped write candidate used the merged Fang #522 commit
 `ba9374a4cc07d65de61f8b5d3fa1ba6a73e1d8b8` (tree `474640d90b3fd87a8463c6fb48fe722f437591c9`).
 That earlier candidate kept the core and UUID pins unchanged. Its driver
 and the merged driver had identical contents for all 32 tracked package
-files. The [new integration](../../PLAN.md#shared-fang-packages) requires fresh hosted
-native tests, proof and mutation checks, graph verification, an independent
-consumer and disposable PostgreSQL fixtures.
+files. The [record workflow for 016f1be](https://github.com/hvckfy/Fang-Atuin/actions/runs/53214909755)
+covers native tests, proof and mutation checks, graph verification,
+an independent consumer and disposable PostgreSQL fixtures.
 
 
 ### Lost commit acknowledgement
@@ -170,7 +170,8 @@ The [reset tests](src/write_tests.rt) call `settle_store_reset` with a
 scripted PostgreSQL peer. They end the reply before the first byte or
 after CommandComplete but before ReadyForQuery. Neither case may publish
 a deletion count, send another command or retry the transaction.
-These cases still require a hosted run on the new revision.
+The hosted record workflow runs the reset tests in the native harness and
+the upload cases in the disposable PostgreSQL writer fixture.
 
 ### Pending expanded evidence
 
@@ -206,7 +207,7 @@ compiler diagnostics, source span, owned action, counted footer and
 terminal build failure. Positive, equivalent and pristine restored builds
 are required; no mutated executable is run. Existing read, legacy
 fixtures and scalar proof gates remain. The original controls targeted Fang
-#522. The v0.3.0 integration still needs fresh hosted evidence.
+#522. See the [v0.3.0 verification inventory](../../PLAN.md#shared-package-verification).
 
 
 ### Exact proof-graph closure and diagnostic envelopes (pending)
