@@ -8,47 +8,42 @@ The compatibility target is upstream [Atuin v18.29.0](https://github.com/atuinsh
 
 ## Comparison with Atuin 18.29.0
 
-Two [hosted comparisons on Fang v0.3.0](benchmarks/stage3-74/README.md)
-completed 368,640 requests without errors. Compared with Atuin, median
-paired read throughput was 76–77% higher. For one record per upload,
-the default strict writer trailed by 40.95% and the opt-in scoped writer
-led by 8.67%. Both improved over 0.0.2 on uploads. Scoped mixed performance
-against 0.0.2 varied between runs.
+**Optimized PostgreSQL profile (opt-in).** Four clients used the
+[audited database configuration](docs/STAGE3.md#optional-scoped-upload-experiment)
+to compare Fang-Atuin `5246797` on Fang v0.3.0 with the stock server.
+These are whole-application results, including the database work.
+They are **not** out-of-the-box results.
+
+| Workload | Stock Atuin, req/s | Fang-Atuin, req/s | Paired throughput change |
+|---|---:|---:|---:|
+| Upload one record | 2,308 | 2,535 | +8.67% |
+| Download 100 records | 1,743 | 3,078 | +77.11% |
+| Mixed (half reads, half writes) | 1,883 | 2,603 | +38.12% |
+
+The rates are medians of 12 trials per target; percentages are medians of
+the paired ratios, not ratios of those medians. Across the two hosted
+runs all targets completed 368,640 requests in total with zero errors.
+Upload throughput led in 11 of 12 pairs; read and mixed throughput led
+in all 12. The benchmark is not a measurement of framework speed alone.
+
+Without the opt-in the server uses a different cleanup policy; it did
+**not** beat stock on upload or mixed throughput in these runs.
+See the [full baseline, both profiles, CPU, RSS, tails and raw samples](benchmarks/stage3-74/README.md)
+and [why the two profiles are not interchangeable](docs/POSTGRES_WRITER_PROFILES.md).
 
 ### Earlier batch measurements
 
-The [PostgreSQL upload comparison](benchmarks/postgres-upload/README.md)
-covered 193,920 measured requests in two runs without errors. In the
-[longer upload control](benchmarks/postgres-upload/long/tables.md),
-the default strict writer handled 7.85%, 25.02% and 2.48% more requests
-per second than 0.0.2 at 1, 10 and 100 records per request. Against Atuin
-it trailed by 1.01% for a single record and led by 16.05% and 182.43%
-for larger batches. Large-batch [p99 remained variable](benchmarks/postgres-upload/README.md#large-batch-latency).
-These results apply to the dedicated four-client Debian setup.
+[Batch sizes 1, 10 and 100: results, tail variability and controls](benchmarks/postgres-upload/README.md).
 
 ### Version 0.0.2
 
-The [0.0.2 repeat](benchmarks/stage3-shared/README.md) measured 258,048 requests on a Debian VM with zero errors. With the default strict writer, throughput was 8.55% lower on upload, 91.70% higher on download and 0.91% higher on mixed traffic relative to Atuin. With the [audited scoped writer](docs/STAGE3.md#optional-scoped-upload-experiment), upload was near parity (+0.25%), download was 85.77% higher and mixed throughput was 20.19% higher. The gain over 0.0.1 was much smaller. See the [paired changes and tail latencies](benchmarks/stage3-shared/tables.md).
+[Paired comparisons on the Debian VM, including both writer policies](benchmarks/stage3-shared/README.md).
 
 ### Earlier comparison
 
-These measurements predate the [shared Fang package changes](#shared-fang-packages). On a separate Linux machine, downloads reached about 1.5 times the throughput of the original server with a lower P99. Upload throughput and P99 showed no clear difference. Server CPU and memory use were lower on all three workloads. The scoped writer improved mixed throughput by different amounts across runs. The default writer was about 10% slower on mixed traffic.
-
-| Load | RPS | P99 ms | Server CPU µs/op | Peak RSS MiB | RPS change, scoped writer | RPS change, default writer |
-|---|---:|---:|---:|---:|---:|---:|
-| Download, 100 records | 2398 → 3737 | 2.61 → 1.87 | 728 → 432 | 37.9 → 14.0 | +54.6%, +50.9% | +54.8% |
-| Mixed | 1252 → 1437 | 8.13 → 7.65 | 612 → 394 | 37.8 → 14.1 | +13.8%, +4.5% | **−9.6%** |
-| Upload, 1 record | 719 → 728 | 9.58 → 9.57 | 537 → 411 | 36.5 → 12.3 | no clear difference | no clear difference |
-
-Cells show Atuin → Fang-Atuin, the medians of six paired trials with the scoped writer. The last two columns are mean paired changes. The scoped writer has two values because a second run of four pairs repeated it next to the default writer. The difference in mixed P99 is not clear in either run.
-
-- **Conditions.** Release builds of both servers, PostgreSQL 17.6 over TLS, four clients, two virtual CPUs for the server, no errors. These are separate-machine results. The [hosted release repeat](benchmarks/stage3-52423002735/README.md) is complete; its measurements are reported separately.
-- **Writer.** The scoped writer needs `FANG_ATUIN_SCOPED_INSERTS=1` and a [dedicated database role](docs/STAGE3.md#optional-scoped-upload-experiment). Without the setting, PostgreSQL uses about 50% more CPU on uploads and 35% more on mixed load than with the original server. [Both writers](benchmarks/atuin-18.29.0-separate-machine/README.md#writers) are compared in detail.
-- **Scope.** This compares two servers, not two frameworks. Part of the download gain comes from fewer SQL statements.
-
-[Method, intervals and limits](benchmarks/atuin-18.29.0-separate-machine/README.md) | [trials](benchmarks/atuin-18.29.0-separate-machine/trials.csv) | [writer trials](benchmarks/atuin-18.29.0-separate-machine/write-mode-trials.csv) | [latency samples](benchmarks/atuin-18.29.0-separate-machine/latency-samples.zip) | [environment](benchmarks/atuin-18.29.0-separate-machine/environment.json)
-
-In the [hosted release repeat](benchmarks/stage3-52423002735/README.md) on revision `8175d6b8`, compared with stock Atuin, download throughput was 75.3% higher and mixed throughput 19.1% higher; upload throughput was 8.9% lower. Median server CPU per operation and peak RSS were lower on all three workloads. The hosted and separate-machine measurements used different hardware and trial lengths; do not combine them.
+[Separate-machine results and raw samples](benchmarks/atuin-18.29.0-separate-machine/README.md)
+and [the earlier hosted release repeat](benchmarks/stage3-52423002735/README.md)
+used different revisions and environments. Do not pool them with the current results.
 
 ## Documentation
 
