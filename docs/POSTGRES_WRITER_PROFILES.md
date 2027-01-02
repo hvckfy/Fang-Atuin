@@ -77,3 +77,26 @@ installation separately from existing installations:
 
 Until this is demonstrated, the optimized results are opt-in results,
 not a new default or a claim of full application parity.
+
+## A safe ordinary-deployment performance step
+
+The pinned Fang driver exposes
+[`settle_transaction_with_read`](https://github.com/hvckfy/Rattle-Fang/blob/eb3c017963684453df0273cc1ec884357ebb72ba/packages/fang-postgres/src/transaction.rt#L395-L409)
+only in the audited scoped mode. The service's ordinary record writer
+already uses the same managed insertion and result checks, but makes its
+transaction start and first read separate driver operations. The
+[`release_once` policy](https://github.com/hvckfy/Rattle-Fang/blob/eb3c017963684453df0273cc1ec884357ebb72ba/packages/fang-postgres/src/pool.rt#L414-L430)
+requires a complete reset for an ordinary write.
+
+[Fang #850](https://github.com/hvckfy/Rattle-Fang/issues/850) tracks a
+separate driver improvement: evaluate one bounded combined start and
+first read **while retaining full connection cleanup**. The audited mode
+is not a substitute. Retain the same application checks, command
+acknowledgements, isolation, limits, failure handling and normal role
+configuration. Prove/check that the combined operation preserves the
+existing transaction and cleanup contract, then measure it versus the
+ordinary separate-command baseline. This could eliminate one exchange
+but does not by itself establish the audited profile's guarantees for a
+generic database, remove the full reset, or promise the optimized
+writer's original performance.
+
