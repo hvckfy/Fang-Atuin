@@ -60,13 +60,15 @@ CLAIMS = {
 
 # The conditional program is compiled as a shared .crate. Its source
 # steps see direct dependencies. Typing also sees transitive contracts.
-DIRECT = ("atuin_native_migrations", "fang_sqlx_postgres", "fang", "fang_uuid",
+DIRECT = ("atuin_native_migrations", "fang_sqlx_postgres", "fang",
+          "fang_secrets", "fang_workers", "fang_uuid_random", "fang_uuid",
           "atuin_record_codec", "atuin_postgres_records", "atuin_record_http_response",
           "atuin_auth_codec", "fang_postgres", "fang_postgres_secure", "fang_password",
           "fang_api_auth", "fang_tls_openssl")
 TRANSITIVE = DIRECT + ("fang_sqlx_profile", "fang_crypto")
 SERVICE_SOURCES = ("cmd/main.rt", "cmd/account.rt", "cmd/store.rt")
-SERVICE_AXIOMS = ["fang_tls_openssl::ffi::*", "fang_password::ffi::*"]
+PRIVATE_READER = "fang_secrets::ffi::fang_secret_read_private"
+SERVICE_AXIOMS = [PRIVATE_READER, "fang_tls_openssl::ffi::*", "fang_password::ffi::*"]
 
 
 def dependency(directory, name, suffix):
@@ -627,19 +629,20 @@ def check_graph_data(graph):
     return records
 
 
-# Canonical header, sorted declaration/type/signature triples and footer
-# from Fang b181d7a2 packages/fang-password/tests/check_proof_graph.py.
-# Ignore only blank separators and the order of the eleven complete blocks.
-LEDGER_SHA256 = "72138bd4f07c123534a711c3a5333f15091193ffc3ef9c1e79401d1ee77a400a"
+# Fang eb3c0179: the ten TLS/crypto declarations and one password
+# declaration are unchanged. The only addition is the private file reader.
+# Pin header, sorted declaration/type/signature triples and footer.
+LEDGER_BLOCKS = 12
+LEDGER_SHA256 = "95993f6fed901198b177f244cd9143e616579cb2237f7d4ccddf1e43b0df777d"
 
 
 def check_ledger(path):
     if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 16384:
         raise AssertionError("missing or unexpected unified service ledger")
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    if len(lines) != 36:
+    if len(lines) != 1 + 3 * LEDGER_BLOCKS + 2:
         raise AssertionError("unexpected external declaration count")
-    blocks = sorted(lines[i:i+3] for i in range(1, 34, 3))
+    blocks = sorted(lines[i:i+3] for i in range(1, len(lines) - 2, 3))
     canonical = "\n".join(lines[:1] + [line for block in blocks for line in block] + lines[-2:])
     if hashlib.sha256(canonical.encode()).hexdigest() != LEDGER_SHA256:
         raise AssertionError("unexpected conditional service import, type or declaration")
@@ -1045,6 +1048,9 @@ def check_graph_fixtures():
             refused(lambda bad, i=index, p=path: remove_input(bad, i, p))
     for allowance in SERVICE_AXIOMS:
         refused(lambda bad, a=allowance: params(bad, 8).__setitem__(params(bad, 8).index(a), "other::*"))
+    # An entire FFI namespace is broader than the one private reader.
+    refused(lambda bad: params(bad, 8).__setitem__(
+        params(bad, 8).index(PRIVATE_READER), "fang_secrets::ffi::*"))
     refused(lambda bad: remove_input(bad, 8, directory + "fang_atuin_image"))
     refused(lambda bad: params(bad, 8).remove("--image"))
     refused(lambda bad: bad["actions"][-1].__setitem__("mnemonic", "FileWrite"))

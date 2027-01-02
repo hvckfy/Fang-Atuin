@@ -2,7 +2,18 @@
 
 ## Unified command
 
-The hosted job checks the plain health harness without external assumptions and the unified `fang_atuin` executable in isolated OpenSSL mode. Both verdicts require explicit no-fallback. The server already links TLS and password code even when started without a sync directory. Only its verdict may select those two FFI namespaces. The checker binds the eleven declaration blocks, including types and signatures, to the pinned Fang ledger and compares the executable with the verdict output.
+The hosted job checks the plain health harness without external assumptions and the unified `fang_atuin` executable in isolated OpenSSL mode. Both verdicts require explicit no-fallback.
+The [service target](../../BUILD.bazel) links TLS, password and private file
+handling even when started without a sync directory. Its direct dependencies
+include `fang_secrets`, `fang_workers` and `fang_uuid_random` in the declared
+order. Only the service verdict may select the TLS and password namespaces
+and the single `fang_secrets::ffi::fang_secret_read_private` import.
+
+The checker pins all twelve declaration blocks, including the exact types
+and signatures. The [Fang v0.3.0 reader](https://github.com/hvckfy/Rattle-Fang/blob/eb3c017963684453df0273cc1ec884357ebb72ba/packages/fang-secrets/src/ffi.rt)
+is the only addition to the earlier eleven. A negative control rejects a
+wildcard for that namespace. The workflow compares the executable with
+the verdict output.
 
 The twelve selected graph actions cover the core, linked tests, harness and the service contracts, theorem, typing and verdict chain. Negative controls include missing command sources, detached interfaces and a substituted image. The mounted command exercises the original health profiles below. This check does not exercise the sync profile.
 

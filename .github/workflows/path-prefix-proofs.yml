@@ -69,7 +69,7 @@ jobs:
           python3 -I tests/path-prefix/check-verdict.py --proof-graph "$RUNNER_TEMP/prefix-proof-graph.json" \
             --proof-report "$RUNNER_TEMP/prefix-proof-evidence/graph.json"
           rm -f "$RUNNER_TEMP/prefix-proof-graph.json"
-          # The command is conditional on the pinned TLS/password imports.
+          # The command includes the pinned private reader, TLS and password imports.
           # The plain health harness must still have no foreign ledger.
           ledger=bazel-bin/health_test_harness.verdict.axioms
           test ! -e "$ledger" && test ! -L "$ledger"
